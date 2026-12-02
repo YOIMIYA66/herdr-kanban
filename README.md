@@ -15,7 +15,7 @@ Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Why Herdr Kanban](#why-herdr-kanban) · [Features](#features) · [Screenshots](#screenshots) · [Security](#security-invariants) · [Install](#installation) · [Shortcuts](#optional-keybindings)
+[Why Herdr Kanban](#why-herdr-kanban) · [Features](#features) · [Screenshots](#screenshots) · [Security](#security-invariants) · [Install](#installation) · [Shortcuts](#optional-keybindings) · [Recipe](RECIPE.md)
 
 <br />
 
@@ -29,20 +29,46 @@ Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero
 
 </div>
 
+<br />
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Persistent Task Flow + DAG Guardrails</strong><br />
+      Tasks outlive agent sessions across <code>Todo → In Progress → In Review → Done</code>, with cycle-safe dependencies and cross-column / same-column drag reorder.
+    </td>
+    <td width="50%" valign="top">
+      <strong>CI-Enforced Zero Network &amp; Zero <code>exec</code></strong><br />
+      No <code>fetch</code>, no <code>WebSocket</code>, no <code>exec</code>/<code>hc</code>, no third-party deps, and atomic local JSON only — statically enforced on every PR by GitHub Actions CI.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Stacked Dock + Clean Terminal Lifecycle</strong><br />
+      Live counts, inline <code>×</code> close, split, and 38px collapse — plus safe terminal cleanup on delete/archive and honest separation between <em>Turn done</em> and <em>Done</em>.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Zero-Config Multi-Agent &amp; Bilingual Craft</strong><br />
+      Auto-discovers every installed agent via <code>knownAgents()</code> + plain Shell, switches live between <code>EN / 简体中文</code>, and follows every dark &amp; light theme with solid layered surfaces.
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## Why Herdr Kanban?
 
-Herdr Desktop's official `board` layout tracks live running agents, while full web-based agent orchestrators typically require extra local servers, WebViews, or background daemons. **Herdr Kanban** bridges the gap as a single auditable native layout:
+In the Herdr ecosystem, boards naturally fall into three archetypes — **live agent status boards**, **GitHub PR/CI orchestrators**, and **persistent native task boards**. **Herdr Kanban** is purpose-built for the third:
 
-| Capability | Official `board` | Heavy Web Orchestrators | **Herdr Kanban** |
-|---|:---:|:---:|:---:|
-| Native GPUI rendering (no WebView / Electron) | Yes | No | **Yes** |
-| Persistent 4-column task backlog &amp; DAG dependencies | No | Yes | **Yes** |
-| Drag-and-drop across &amp; within columns | No | Yes | **Yes** |
-| Stacked, closable, collapsible live terminal dock | No | Varies | **Yes** |
-| Zero network, zero `exec`/`hc`, zero extra ports | Yes | No | **Yes** |
-| Built-in English &amp; 简体中文 toggle | No | Varies | **Yes** |
+| Dimension | Agent Status Boards<br /><sub>Live process monitors</sub> | PR / CI Orchestrators<br /><sub>GitHub pipeline suites</sub> | **Herdr Kanban**<br /><sub>Pure native task board</sub> |
+|---|---|---|---|
+| **Core Model** | Tracks running agents; cards disappear when sessions exit | Centers on PRs, CI checks, and fixed repo workflows | **Persistent 4-column backlog** (`Todo → In Progress → In Review → Done`) + **DAG dependency blocking** + **cross/same-column drag** |
+| **Trust &amp; Footprint** | Lightweight, sometimes tied to larger multi-mod suites | Typically invokes `exec("gh")`, network APIs, or external tools | **CI-guarded boundary**: zero network, zero `exec`/`hc`, zero 3rd-party deps, pure local JSON |
+| **Terminal Lifecycle** | Usually one-way focus switching | Tied to worktree / PR automation | **Stacked, closable, collapsible dock** + **safe auto-cleanup on delete/archive** (keeps single-tab Spaces intact) + **Turn done ≠ Done** |
+| **Setup &amp; Craft** | Often single-language | Higher configuration overhead | **Zero-config `knownAgents()` discovery** + **single-codebase `EN / 简体中文`** + **solid layered dark/light UI (no blur)** + **unit tests** |
+
+> [!TIP]
+> If you want a **persistent, zero-network, zero-exec task board** where tasks outlive agent runs, terminals never pile up as zombies, and every installed agent works out of the box — **Herdr Kanban** is built for you.
 
 ---
 
