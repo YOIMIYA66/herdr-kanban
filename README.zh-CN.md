@@ -175,6 +175,9 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 
 ```text
 herdr-kanban/
+├── RECIPE.md                    # Herdr 官方画廊配方说明（English）
+├── RECIPE.zh-CN.md              # Herdr 画廊配方说明（简体中文）
+├── preview.png                  # Herdr 官方画廊封面截图
 ├── layouts/kanban.json          # 纯原生三段式布局（顶栏 + 四列看板 + 底部终端停靠栏）
 ├── mods/kanban/
 │   ├── main.js                  # GPUI 视图（顶栏、看板、编辑弹窗、空间快切、停靠栏、窗格头）

@@ -175,6 +175,9 @@ Install scripts never overwrite your `keys.json`. Add any of these bindings to `
 
 ```text
 herdr-kanban/
+├── RECIPE.md                    # Official Herdr gallery recipe (English)
+├── RECIPE.zh-CN.md              # Herdr gallery recipe (简体中文)
+├── preview.png                  # Official Herdr gallery cover image
 ├── layouts/kanban.json          # Native 3-part layout (header + board + terminal dock)
 ├── mods/kanban/
 │   ├── main.js                  # GPUI views (header, board, editor, space-picker, dock, pane)
