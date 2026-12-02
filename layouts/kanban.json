@@ -1,0 +1,78 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "traffic_lights": [12, 16],
+  "preview": "mods/kanban/preview.svg",
+  "background": "canvas",
+  "terminal_padding": [12, 10],
+  "gap": 0,
+  "divider": {
+    "width": 1,
+    "color": "border",
+    "hover": "accent"
+  },
+  "children": [
+    {
+      "id": "kanban-header",
+      "type": "block",
+      "size": { "px": 52 },
+      "min": 52,
+      "max": 52,
+      "window_drag": true,
+      "content": { "mod": "kanban", "props": { "role": "header" } }
+    },
+    {
+      "id": "kanban-board",
+      "type": "block",
+      "size": { "weight": 58 },
+      "min": 180,
+      "background": "canvas",
+      "content": { "mod": "kanban" }
+    },
+    {
+      "id": "workspace",
+      "type": "column",
+      "size": { "weight": 42 },
+      "min": 52,
+      "padding": [8, 14],
+      "gap": 8,
+      "resizable": false,
+      "background": "canvas",
+      "children": [
+        {
+          "id": "workspace-title",
+          "type": "block",
+          "size": { "px": 38 },
+          "min": 38,
+          "max": 38,
+          "background": "chrome",
+          "radius": 10,
+          "border": { "width": 1, "color": "border" },
+          "content": { "mod": "kanban", "props": { "role": "terminals" } }
+        },
+        {
+          "id": "live-terminals",
+          "type": "block",
+          "content": {
+            "tab": "active",
+            "pane": {
+              "gap": 8,
+              "radius": 10,
+              "background": "background",
+              "lone": true,
+              "border": { "width": 1, "color": "border" },
+              "focus": { "width": 1, "color": "accent" },
+              "header": {
+                "content": { "mod": "kanban", "props": { "role": "pane" } },
+                "height": 30,
+                "position": "top",
+                "reveal": "always"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

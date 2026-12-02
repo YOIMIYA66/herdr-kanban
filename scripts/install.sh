@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+HERDR_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+
+LAYOUTS_DIR="$HERDR_HOME/layouts"
+MODS_DIR="$HERDR_HOME/mods"
+DST_LAYOUT="$LAYOUTS_DIR/kanban.json"
+DST_MOD="$MODS_DIR/kanban"
+
+mkdir -p "$LAYOUTS_DIR" "$MODS_DIR"
+
+if [ -f "$DST_LAYOUT" ] || [ -d "$DST_MOD" ]; then
+  STAMP=$(date +%Y%m%d-%H%M%S)
+  BACKUP_DIR="$HERDR_HOME/backups/kanban-$STAMP"
+  mkdir -p "$BACKUP_DIR"
+  [ -f "$DST_LAYOUT" ] && cp -f "$DST_LAYOUT" "$BACKUP_DIR/"
+  [ -d "$DST_MOD" ] && cp -R "$DST_MOD" "$BACKUP_DIR/"
+  printf 'Backed up previous kanban files to %s\n' "$BACKUP_DIR"
+fi
+
+cp -f "$REPO_ROOT/layouts/kanban.json" "$DST_LAYOUT"
+mkdir -p "$DST_MOD"
+for f in mod.json main.js i18n.js store.js preview.svg; do
+  cp -f "$REPO_ROOT/mods/kanban/$f" "$DST_MOD/$f"
+done
+
+if command -v herdr-app >/dev/null 2>&1; then
+  herdr-app check "$DST_MOD"
+fi
+
+printf '\nInstalled Herdr Kanban into %s\n' "$HERDR_HOME"
+printf 'Open Herdr Desktop -> Settings -> Look -> select "kanban" (or switch via Command Palette).\n'
