@@ -157,3 +157,29 @@ export function buildTabName(task) {
   const short = task.title.replace(/\s+/g, " ").trim().slice(0, 28);
   return `${task.id} ${short}`;
 }
+
+export const WORKSPACE_MODES = ["board", "split", "terminal"];
+
+export function normalizeWorkspaceMode(raw) {
+  return WORKSPACE_MODES.includes(raw) ? raw : "split";
+}
+
+export function normalizeDensity(raw) {
+  return raw === "compact" ? "compact" : "comfortable";
+}
+
+export function formatElapsedAge(sinceMs, nowMs = Date.now()) {
+  if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs) || sinceMs <= 0 || nowMs < sinceMs) return "";
+  const diffSec = Math.floor((nowMs - sinceMs) / 1000);
+  if (diffSec < 60) return "<1m";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+  return `${Math.floor(diffSec / 86400)}d`;
+}
+
+export function resolveLiveElapsedSince(live, isDoneCol = false) {
+  if (!live || isDoneCol || !live.status) return null;
+  if (live.status === "working") return live.workingSince ?? live.changedAt ?? null;
+  if (live.status === "blocked" || live.status === "done") return live.changedAt ?? null;
+  return null;
+}
