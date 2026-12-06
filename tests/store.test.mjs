@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import {
   normalizeStore,
   wouldCycle,
@@ -17,6 +18,10 @@ import {
   AI_PLAN_MODES,
   normalizeAiPlanMode,
   buildAiPlannerPrompt,
+  hasExceededDragDeadzone,
+  duplicateTaskInStore,
+  summarizeBoardActivity,
+  formatWindowTitle,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -291,6 +296,223 @@ test("buildAiPlannerPrompt specifies the v2 schema and all safety rules", () => 
   assert.ok(prompt.includes("Never create cycles or dangling references"));
   assert.ok(prompt.includes("Write valid UTF-8 JSON"));
   assert.ok(prompt.includes("brief summary of what changed"));
+});
+
+test("hasExceededDragDeadzone rejects invalid points and starts dragging at five pixels", () => {
+  assert.equal(hasExceededDragDeadzone(null, { x: 10, y: 10 }), false);
+  assert.equal(hasExceededDragDeadzone({ x: 0, y: 0 }, undefined), false);
+  assert.equal(hasExceededDragDeadzone({ x: NaN, y: 0 }, { x: 10, y: 10 }), false);
+  assert.equal(hasExceededDragDeadzone({ x: 0, y: 0 }, { x: Infinity, y: 10 }), false);
+  assert.equal(hasExceededDragDeadzone({ x: 0, y: 0 }, { x: 3, y: 3 }), false);
+  assert.equal(hasExceededDragDeadzone({ x: 0, y: 0 }, { x: 3, y: 4 }), true);
+  assert.equal(hasExceededDragDeadzone({ x: 10, y: 10 }, { x: 2, y: 2 }), true);
+});
+
+test("duplicateTaskInStore inserts a clean Todo copy and preserves task content", () => {
+  const store = normalizeStore({
+    nextSeq: 8,
+    tasks: [{
+      id: "T-3",
+      title: "Inspect parser",
+      description: "Check nested dependencies",
+      column: "in_review",
+      priority: "high",
+      role: "claude",
+      spaceId: "space-1",
+      spaceName: "Herdr",
+      folder: "/work/herdr",
+      dependsOn: ["T-2"],
+      tabName: "T-3 Inspect parser",
+      runCount: 4,
+      createdAt: 10,
+      updatedAt: 20,
+    }, { id: "T-2", title: "Dependency" }],
+  });
+  const source = store.tasks.find((task) => task.id === "T-3");
+  const copy = duplicateTaskInStore(store, "T-3", 1234);
+  assert.equal(store.nextSeq, 9);
+  assert.equal(store.tasks[0], copy);
+  assert.equal(copy.id, "T-8");
+  assert.equal(copy.column, "todo");
+  assert.equal(copy.tabName, "");
+  assert.equal(copy.runCount, 0);
+  assert.equal(copy.createdAt, 1234);
+  assert.equal(copy.updatedAt, 1234);
+  assert.equal(copy.title, source.title);
+  assert.equal(copy.description, source.description);
+  assert.equal(copy.priority, source.priority);
+  assert.equal(copy.role, source.role);
+  assert.equal(copy.spaceId, source.spaceId);
+  assert.equal(copy.spaceName, source.spaceName);
+  assert.equal(copy.folder, source.folder);
+  assert.deepEqual(copy.dependsOn, ["T-2"]);
+  assert.notEqual(copy.dependsOn, source.dependsOn);
+  assert.equal(duplicateTaskInStore(store, "T-404"), null);
+  assert.equal(store.nextSeq, 9);
+});
+
+test("summarizeBoardActivity counts only actionable live statuses outside Done", () => {
+  const tasks = [
+    { id: "T-1", column: "todo" },
+    { id: "T-2", column: "in_progress" },
+    { id: "T-3", column: "in_review" },
+    { id: "T-4", column: "in_progress" },
+    { id: "T-5", column: "done" },
+    { id: "T-6", column: "todo" },
+    { id: "T-7", column: "done" },
+  ];
+  const live = new Map([
+    ["T-1", { status: "working" }],
+    ["T-2", { status: "blocked" }],
+    ["T-3", { status: "done" }],
+    ["T-4", { status: "idle" }],
+    ["T-5", { status: "blocked" }],
+    ["T-6", { status: "working" }],
+    ["T-7", { status: "done" }],
+  ]);
+  assert.deepEqual(summarizeBoardActivity(tasks, live), { working: 2, blocked: 1, turnDone: 1 });
+  assert.deepEqual(summarizeBoardActivity([], live), { working: 0, blocked: 0, turnDone: 0 });
+});
+
+test("formatWindowTitle localizes activity and orders statuses by urgency", () => {
+  assert.equal(formatWindowTitle({ working: 0, blocked: 0, turnDone: 0 }, "en"), "Herdr Kanban");
+  assert.equal(formatWindowTitle({}, "zh"), "Herdr Kanban");
+  assert.equal(formatWindowTitle({ blocked: 2 }, "en"), "Herdr Kanban · 2 needs you");
+  assert.equal(formatWindowTitle({ working: 1 }, "zh"), "Herdr Kanban · 1 执行中");
+  assert.equal(formatWindowTitle({ turnDone: 3 }, "en"), "Herdr Kanban · 3 turn done");
+  assert.equal(
+    formatWindowTitle({ working: 4, blocked: 2, turnDone: 1 }, "en"),
+    "Herdr Kanban · 2 needs you · 4 working · 1 turn done",
+  );
+  assert.equal(
+    formatWindowTitle({ working: 4, blocked: 2, turnDone: 1 }, "zh"),
+    "Herdr Kanban · 2 待确认 · 4 执行中 · 1 回合结束",
+  );
+  assert.equal(formatWindowTitle({ blocked: 1 }, "fr"), "Herdr Kanban · 1 needs you");
+});
+
+test("card-menu move and run completions stay silent after the view closes", async () => {
+  const runtimeKey = "__kanbanDisposedViewTest";
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
+    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "setAgentOrder", "appHome",
+    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
+    "setBadge", "setWindowTitle",
+  ];
+  const herdrSource = `
+    const runtime = () => globalThis.${runtimeKey};
+    ${herdrExports.map((name) => `export const ${name} = (...args) => runtime().${name}(...args);`).join("\n")}
+  `;
+  const moduleUrls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl("export class View {}; export const div = () => {}; export const svg = () => {}; export const image = () => {};")],
+    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {};")],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const url = moduleUrls.get(specifier);
+      return url ? { url, shortCircuit: true } : nextResolve(specifier, context);
+    },
+  });
+
+  try {
+    const { default: Kanban } = await import("../mods/kanban/main.js?disposed-view-regression");
+    const task = {
+      id: "T-1",
+      title: "Ship fix",
+      description: "",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "",
+      spaceName: "",
+      folder: "/work/herdr",
+      dependsOn: [],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const runtime = {
+      raw: "",
+      writes: 0,
+      props: () => ({ lang: "en" }),
+      shared: () => undefined,
+      setShared: () => {},
+      checking: () => false,
+      appHome: () => "/tmp",
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_path, text) => {
+        runtime.raw = text;
+        runtime.writes += 1;
+      },
+      spaces: () => [],
+      panes: () => [],
+      knownAgents: async () => [],
+      layout: () => ({}),
+      run: () => {},
+    };
+    globalThis[runtimeKey] = runtime;
+    const jobs = [];
+    let notifications = 0;
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => { notifications += 1; },
+    };
+    const makeMenuView = () => {
+      const view = new Kanban();
+      view.role = "card-menu";
+      view.store = { tasks: [] };
+      view.executors = [];
+      return view;
+    };
+    const resetStore = () => {
+      runtime.raw = JSON.stringify({ version: 2, nextSeq: 2, tasks: [{ ...task }], archived: [] });
+      runtime.writes = 0;
+    };
+
+    resetStore();
+    const moveView = makeMenuView();
+    moveView.moveTask(cx, task.id, "done");
+    assert.equal(jobs.length, 1);
+    moveView.close();
+    await jobs.shift()(cx);
+    assert.equal(runtime.writes, 1);
+    assert.equal(notifications, 0);
+
+    resetStore();
+    const runView = makeMenuView();
+    runView.runOrFocusTask(cx, task, null, []);
+    assert.equal(jobs.length, 1);
+    runView.close();
+    await jobs.shift()(cx);
+    assert.equal(runtime.writes, 1);
+    assert.equal(notifications, 0);
+
+    // Also verify all four card-menu mutation failure paths stay silent when disposed
+    const missingTask = { ...task, id: "T-404" };
+    for (const invoke of [
+      (v) => v.setCardMenuPriority(cx, missingTask, "high"),
+      (v) => v.duplicateCardMenuTask(cx, missingTask),
+      (v) => v.unlinkCardMenuTask(cx, missingTask),
+      (v) => {
+        v.confirmDelete = true;
+        v.deleteCardMenuTask(cx, missingTask);
+      },
+    ]) {
+      resetStore();
+      const v = makeMenuView();
+      invoke(v);
+      assert.equal(jobs.length, 1);
+      v.close();
+      await jobs.shift()(cx);
+      assert.equal(notifications, 0);
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
 });
 
 test("normalizeWorkspaceMode passes valid modes and defaults to split", () => {

@@ -252,6 +252,36 @@ export function canMoveTask(tasks, taskId, targetCol) {
   return { ok: true, unmet: [] };
 }
 
+export function hasExceededDragDeadzone(startPos, curPos, threshold = 5) {
+  const validPoint = (point) => point && Number.isFinite(point.x) && Number.isFinite(point.y);
+  if (!validPoint(startPos) || !validPoint(curPos)) return false;
+  return Math.hypot(curPos.x - startPos.x, curPos.y - startPos.y) >= threshold;
+}
+
+export function duplicateTaskInStore(data, sourceTaskId, now = Date.now()) {
+  const source = data.tasks.find((task) => task.id === sourceTaskId);
+  if (!source) return null;
+  const copy = {
+    id: `T-${data.nextSeq}`,
+    title: source.title,
+    description: source.description,
+    column: "todo",
+    priority: source.priority,
+    role: source.role,
+    spaceId: source.spaceId,
+    spaceName: source.spaceName,
+    folder: source.folder,
+    dependsOn: [...(source.dependsOn ?? [])],
+    tabName: "",
+    runCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  data.nextSeq += 1;
+  data.tasks.unshift(copy);
+  return copy;
+}
+
 export function moveOrReorderTask(data, taskId, targetCol, beforeTaskId = null, now = Date.now()) {
   const check = canMoveTask(data.tasks, taskId, targetCol);
   if (!check.ok) return { changed: false, blocked: check.unmet };
@@ -327,6 +357,27 @@ export function formatElapsedAge(sinceMs, nowMs = Date.now()) {
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
   return `${Math.floor(diffSec / 86400)}d`;
+}
+
+export function summarizeBoardActivity(tasks, liveByTaskId) {
+  const counts = { working: 0, blocked: 0, turnDone: 0 };
+  for (const task of tasks ?? []) {
+    if (task.column === "done") continue;
+    const status = liveByTaskId?.get(task.id)?.status;
+    if (status === "working") counts.working += 1;
+    else if (status === "blocked") counts.blocked += 1;
+    else if (status === "done") counts.turnDone += 1;
+  }
+  return counts;
+}
+
+export function formatWindowTitle(counts, lang) {
+  const isZh = lang === "zh";
+  const parts = [];
+  if (counts?.blocked > 0) parts.push(isZh ? `${counts.blocked} 待确认` : `${counts.blocked} needs you`);
+  if (counts?.working > 0) parts.push(isZh ? `${counts.working} 执行中` : `${counts.working} working`);
+  if (counts?.turnDone > 0) parts.push(isZh ? `${counts.turnDone} 回合结束` : `${counts.turnDone} turn done`);
+  return parts.length > 0 ? `Herdr Kanban · ${parts.join(" · ")}` : "Herdr Kanban";
 }
 
 export function resolveLiveElapsedSince(live, isDoneCol = false) {
