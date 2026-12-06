@@ -59,7 +59,159 @@ export function normalizeStore(parsed) {
     if (m) maxNum = Math.max(maxNum, Number(m[1]));
   }
   const nextSeq = Math.max(Number(parsed.nextSeq) || 1, maxNum + 1);
+  sanitizeDependencies(tasks);
   return { version: 2, nextSeq, tasks, archived };
+}
+
+// Drops self, dangling, duplicate, and cycle-forming dependsOn edges in task order.
+export function sanitizeDependencies(tasks) {
+  if (!Array.isArray(tasks)) return tasks;
+  const validIds = new Set(tasks.map((t) => t.id));
+  const adj = new Map();
+  const reaches = (from, target) => {
+    const seen = new Set();
+    const stack = [from];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (cur === target) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      for (const next of adj.get(cur) ?? []) stack.push(next);
+    }
+    return false;
+  };
+  for (const task of tasks) {
+    const kept = [];
+    for (const depId of Array.isArray(task.dependsOn) ? task.dependsOn : []) {
+      if (typeof depId !== "string" || depId === task.id || !validIds.has(depId) || kept.includes(depId)) continue;
+      if (reaches(depId, task.id)) continue;
+      kept.push(depId);
+    }
+    task.dependsOn = kept;
+    adj.set(task.id, kept);
+  }
+  return tasks;
+}
+
+export function fingerprintText(text) {
+  const str = String(text ?? "");
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${str.length}:${hash.toString(16).padStart(8, "0")}`;
+}
+
+export function summarizeStoreDiff(prevStore, nextStore) {
+  const prev = new Map((prevStore?.tasks ?? []).map((t) => [t.id, t]));
+  const next = new Map((nextStore?.tasks ?? []).map((t) => [t.id, t]));
+  let added = 0;
+  let removed = 0;
+  let updated = 0;
+  for (const [id, task] of next) {
+    const old = prev.get(id);
+    if (!old) {
+      added += 1;
+      continue;
+    }
+    if (
+      old.title !== task.title ||
+      old.description !== task.description ||
+      old.column !== task.column ||
+      old.priority !== task.priority ||
+      old.role !== task.role ||
+      old.spaceId !== task.spaceId ||
+      JSON.stringify(old.dependsOn ?? []) !== JSON.stringify(task.dependsOn ?? [])
+    ) {
+      updated += 1;
+    }
+  }
+  for (const id of prev.keys()) {
+    if (!next.has(id)) removed += 1;
+  }
+  const prevOrder = (prevStore?.tasks ?? []).map((t) => t.id).join(",");
+  const nextOrder = (nextStore?.tasks ?? []).map((t) => t.id).join(",");
+  const reordered = added === 0 && removed === 0 && updated === 0 && prevOrder !== nextOrder;
+  return { added, removed, updated, reordered };
+}
+
+export const AI_PLAN_MODES = ["plan", "organize", "repo"];
+
+export function normalizeAiPlanMode(raw) {
+  return AI_PLAN_MODES.includes(raw) ? raw : "plan";
+}
+
+const AI_PLAN_OBJECTIVES = {
+  plan: "Decompose the user's goal or notes into concrete, prioritized `todo` tasks: clean titles, actionable prompt notes in `description`, a suitable `role`, and acyclic `dependsOn` links wherever order matters.",
+  organize:
+    "Review the existing board ({taskCount} tasks): deduplicate overlapping tasks, sharpen vague titles and descriptions, rebalance priorities, reorder tasks within their columns, and clean up `dependsOn` without losing active work.",
+  repo: "Inspect the current project workspace using your own native CLI tools (read the code, grep for TODOs, check `git status` and recent commits) and capture concrete, actionable `todo` tasks.",
+};
+
+export function buildAiPlannerPrompt({
+  mode,
+  instruction = "",
+  storeFilePath,
+  activeSpace = null,
+  executors = [],
+  taskCount = 0,
+} = {}) {
+  const m = normalizeAiPlanMode(mode);
+  const objective = AI_PLAN_OBJECTIVES[m].replace("{taskCount}", String(taskCount));
+  const executorLines = executors
+    .filter((e) => e && typeof e.key === "string" && e.key !== "shell")
+    .map((e) => `- ${e.key}${e.name ? ` (${e.name})` : ""}`);
+  const spaceLines = activeSpace
+    ? [
+        `Space: id "${activeSpace.id}", name "${activeSpace.name}"${activeSpace.folder ? `, folder "${activeSpace.folder}"` : ""}.`,
+        "Set spaceId, spaceName and folder of every new task to these values.",
+      ]
+    : ["No space is bound. Leave spaceId, spaceName and folder empty for new tasks."];
+  const userInstruction = String(instruction ?? "");
+  const boardCount = m === "plan" ? `The board currently holds ${taskCount} task(s).` : "";
+
+  return [
+    "You are the Herdr Kanban planner. Update the Kanban board file directly, then report back.",
+    "",
+    "Board file path:",
+    storeFilePath,
+    "",
+    `Mode: ${m}`,
+    objective,
+    ...(boardCount ? [boardCount] : []),
+    ...spaceLines,
+    "",
+    "User instruction:",
+    userInstruction || "(none — work from the mode objective alone)",
+    "",
+    "JSON contract — rewrite the board file with exactly this shape:",
+    '{ "version": 2, "nextSeq": <number>, "tasks": [ <task>, ... ], "archived": [ <task>, ... ] }',
+    "",
+    "Every task object has these fields:",
+    '- id: "T-<n>", unique, for example "T-12"',
+    "- title: short, specific, actionable",
+    "- description: prompt notes sent to the executor on Run",
+    "- column: one of todo | in_progress | in_review | done",
+    "- priority: one of high | medium | low",
+    "- role: one of the installed executor keys below, or \"shell\" for a plain terminal",
+    "- spaceId, spaceName, folder: workspace binding (see Space)",
+    "- dependsOn: array of task ids this task waits for; every id must exist in tasks",
+    "- tabName: linked terminal tab name; keep unchanged",
+    "- runCount: number of runs so far; keep unchanged",
+    "- createdAt, updatedAt: epoch milliseconds",
+    "",
+    "Installed executors (valid `role` values):",
+    ...(executorLines.length > 0 ? executorLines : ["- (none installed)"]),
+    '- shell (plain interactive terminal)',
+    "",
+    "Safety rules:",
+    `1. Read ${storeFilePath} first, before modifying anything.`,
+    '2. Preserve "version": 2 and "archived". Keep every existing task\'s id, tabName, runCount and createdAt unchanged (especially tasks with a live, non-empty tabName), unless the user explicitly asked to remove them.',
+    '3. Keep "nextSeq" strictly greater than the highest "T-N" number across both "tasks" and "archived".',
+    '4. Never create cycles or dangling references in "dependsOn".',
+    `5. Write valid UTF-8 JSON to ${storeFilePath} and reply in the terminal with a brief summary of what changed.`,
+  ].join("\n");
 }
 
 export function wouldCycle(tasks, taskId, candidateDepId) {

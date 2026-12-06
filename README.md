@@ -75,26 +75,31 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 ## Features
 
 ### Workflow &amp; Dependencies
-- **Disciplined 4-column board**: `Todo` → `In Progress` → `In Review` → `Done`. New tasks enter `Todo`; completed cards switch to an uncluttered archive state with 2-step **Archive Done** (preserving history inside `kanban-tasks.json`).
-- **Cross-column &amp; same-column drag-and-drop**: Drag cards across lanes or drop above another card in the same lane to reprioritize, with quiet ghost buttons as a click fallback.
-- **DAG dependency guardrails**: Prevents direct or transitive cycles when linking upstream tasks, and blocks starting or moving a task into `In Progress` until dependencies reach `Done`.
+- **Disciplined 4-column board + inline quick-add**: `Todo` → `In Progress` → `In Review` → `Done`. Click `+` in `Todo` for rapid single-line capture (`Enter` creates and keeps focus; `square-pen` promotes draft text to the full editor), and archive completed items with 2-step **Archive Done**.
+- **Cross-column &amp; same-column drag-and-drop**: Drag cards across lanes or drop above another card in the same lane to reprioritize, with tactile `.cursor_grab` / `.active` press feedback and quiet ghost buttons.
+- **DAG dependency guardrails**: Prevents direct or transitive cycles when linking upstream tasks, automatically sanitizes external/AI dependency edits on reload, and blocks starting or moving a task into `In Progress` until dependencies reach `Done`.
+
+### Pure-Native AI Plan &amp; Organize + Live File Sync
+- **AI Plan &amp; Organize (`✦` button / `kanban:ai_plan`)**: Launch any locally installed agent in the dock in three modes — **Plan** (turn notes into prioritized `Todo` tasks with DAG dependencies), **Organize** (deduplicate, tighten titles, rebalance priorities &amp; order), or **From Repo** (scan the active workspace for actionable work) — with zero network calls, zero `exec`, and zero API keys.
+- **Native `watchFolder` hot-reload &amp; 1-click Undo**: Editing `kanban-tasks.json` from any agent or external editor refreshes the board live without layout shift, protects against corrupt JSON without overwriting disk, and surfaces a slim bottom **Undo** strip backed by a memory-only snapshot.
 
 ### Zero-Config Multi-Agent &amp; Live Status
 - **Automatic agent discovery**: Uses Herdr's native `knownAgents()` API to list every installed agent (`Claude Code`, `Codex`, `Copilot`, `Qoder`, `Kiro`, plus any custom roles in `programs.json`) alongside plain `Shell`.
 - **Prompt or interactive launch**: Fill **Prompt / Notes** to pass an initial task message on **Run**, or leave it empty to open the agent interactively without spending tokens automatically.
 - **Multi-stage re-runs**: Use **Unlink terminal** in the task editor to switch executors on the same card across stages (for example, Plan → Dev → Review).
-- **Real-time 3-source status**: Combines `agents()`, `panes()`, and `terminals()` to display `Needs you`, `Working`, `Turn done`, `Idle`, `Starting`, or the live program name immediately — scoped by `spaceId` to avoid cross-project collisions.
+- **Real-time 3-source status + elapsed age + native `Peek`**: Combines `agents()`, `panes()`, and `terminals()` to display `Needs you`, `Working`, `Turn done`, `Idle`, `Starting`, or the live program name alongside live elapsed age (`<1m`, `4m`, `2h`) from `TabInfo.working_since` / `changed_at` (paused automatically when the window is hidden). Blocked cards surface a native **Peek** pill (`run("terminal.peek")`) to answer agents without leaving the board.
 
 ### Stacked Terminal Dock &amp; Clean Lifecycle
-- **Stacked, closable, collapsible dock**: Displays live terminal counts (`N active` / `X here · Y total`) with urgent status color, horizontally stacked terminal tabs with inline `×` close, right split, per-pane zoom/close, and 1-click collapse into a `38px` bottom bar (~90% vertical space for the board).
-- **Coupled task ↔ terminal cleanup**:
+- **3-mode workspace layout + card density**: Switch cleanly on the dock rail between **Board** (`54px` dock / ~90% board), **Split** (`58:42`), and **Term** (`28:72`), plus a **Comfortable / Compact** card density toggle for 15+ card backlogs — keeping the top header uncluttered.
+- **Stacked, closable dock &amp; coupled cleanup**:
+  - Live terminal counts (`N active` / `X here · Y total`), horizontally stacked tabs with inline `×` close, right split, and per-pane zoom/close.
   - Deleting a task with a running terminal prompts **Delete + close term** and closes its linked tab safely (automatically keeping the Space alive if it was the last tab).
   - Archiving `Done` tasks closes lingering terminals; `Done` cards with an open terminal show a `Terminal open` warning and 1-click **Close term**.
 
 ### Native Cross-Platform Polish
-- **Solid layered design**: Concentric radii (`14px` column wells, `10px` elevated cards), iOS-style solid segmented controls, zero frosted glass, and automatic adaptation to every Herdr dark &amp; light theme via `theme()`.
+- **Solid layered design**: Concentric radii (`14px` column wells, `10px` elevated cards), iOS-style solid segmented controls, pointer-down press feedback, zero frosted glass, and automatic adaptation to every Herdr dark &amp; light theme via `theme()`.
 - **Instant bilingual switching**: Live `EN / 中` header toggle persisted via `shared("kanban.lang")`.
-- **Space switcher &amp; instant search**: Switch Spaces or open folders directly from the header dropdown; filter live by keyword, space scope, and priority.
+- **Space switcher, instant search &amp; remote machine badges**: Switch Spaces or open folders directly from the header dropdown; filter live by keyword, space scope, and priority; automatically surface quiet `space.machine` chips only when remote Spaces are present.
 - **macOS ready**: Honors `traffic_lights` safe inset automatically when `titlebar: "none"` is active.
 
 ---
@@ -208,8 +213,9 @@ Install scripts never overwrite your `keys.json`. Add any of these bindings to `
 | Mod command | Action |
 |---|---|
 | `kanban.new` | Open the New Task dialog |
+| `kanban.ai_plan` | Open the AI Plan &amp; Organize dialog |
 | `kanban.search` | Focus the header search input |
-| `kanban.toggle_dock` | Collapse or expand the bottom terminal dock |
+| `kanban.toggle_dock` | Toggle between Board focus and the last expanded dock mode |
 | `kanban.lang` | Toggle between English and 简体中文 |
 
 ---
@@ -223,10 +229,11 @@ herdr-kanban/
 ├── preview.png                  # Official Herdr gallery cover image
 ├── layouts/kanban.json          # Native 3-part layout (header + board + terminal dock)
 ├── mods/kanban/
-│   ├── main.js                  # GPUI views (header, board, editor, space-picker, dock, pane)
-│   ├── store.js                 # Pure domain logic (schema, DAG cycle checks, moves, filters)
+│   ├── main.js                  # GPUI views (header, board, editor, ai-planner, space-picker, dock, pane)
+│   ├── store.js                 # Pure domain logic (schema, DAG cycle sanitization, diff, elapsed age, AI prompts)
 │   ├── i18n.js                  # English & Simplified Chinese dictionary
 │   ├── mod.json                 # Mod manifest
+│   ├── sparkle.svg              # Monochrome 4-point star icon for AI Plan & Organize
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install & uninstall scripts (Windows / POSIX)
 ├── tests/store.test.mjs         # Zero-dependency Node.js unit tests

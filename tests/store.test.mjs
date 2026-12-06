@@ -11,6 +11,12 @@ import {
   normalizeWorkspaceMode,
   normalizeDensity,
   WORKSPACE_MODES,
+  sanitizeDependencies,
+  fingerprintText,
+  summarizeStoreDiff,
+  AI_PLAN_MODES,
+  normalizeAiPlanMode,
+  buildAiPlannerPrompt,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -35,6 +41,44 @@ test("normalizeStore migrates v1 tasks cleanly to v2", () => {
   assert.deepEqual(s.archived, []);
 });
 
+test("sanitizeDependencies deterministically breaks direct and transitive cycles", () => {
+  const direct = [
+    { id: "T-1", dependsOn: ["T-2"] },
+    { id: "T-2", dependsOn: ["T-1"] },
+  ];
+  assert.equal(sanitizeDependencies(direct), direct);
+  assert.deepEqual(direct.map((t) => t.dependsOn), [["T-2"], []]);
+
+  const transitive = [
+    { id: "T-1", dependsOn: ["T-2"] },
+    { id: "T-2", dependsOn: ["T-3"] },
+    { id: "T-3", dependsOn: ["T-1"] },
+  ];
+  sanitizeDependencies(transitive);
+  assert.deepEqual(transitive.map((t) => t.dependsOn), [["T-2"], ["T-3"], []]);
+});
+
+test("sanitizeDependencies strips self, dangling, and duplicate edges while preserving a DAG", () => {
+  const tasks = [
+    { id: "T-1", dependsOn: ["T-1", "T-404", "T-2", "T-2"] },
+    { id: "T-2", dependsOn: [] },
+    { id: "T-3", dependsOn: ["T-1", "T-2"] },
+  ];
+  sanitizeDependencies(tasks);
+  assert.deepEqual(tasks.map((t) => t.dependsOn), [["T-2"], [], ["T-1", "T-2"]]);
+});
+
+test("normalizeStore sanitizes every loaded task dependency list", () => {
+  const store = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "One", dependsOn: ["T-2", "T-1", "missing"] },
+      { id: "T-2", title: "Two", dependsOn: ["T-1"] },
+      { id: "T-3", title: "Three", dependsOn: ["T-2"] },
+    ],
+  });
+  assert.deepEqual(store.tasks.map((t) => t.dependsOn), [["T-2"], [], ["T-2"]]);
+});
+
 test("wouldCycle allows dependencies on new tasks and blocks direct/transitive cycles", () => {
   const tasks = [
     { id: "T-1", dependsOn: [] },
@@ -45,6 +89,51 @@ test("wouldCycle allows dependencies on new tasks and blocks direct/transitive c
   assert.equal(wouldCycle(tasks, "T-1", "T-1"), true);
   assert.equal(wouldCycle(tasks, "T-1", "T-3"), true);
   assert.equal(wouldCycle(tasks, "T-3", "T-1"), false);
+});
+
+test("fingerprintText is deterministic FNV-1a and detects single-character edits", () => {
+  const original = '{"tasks":[{"title":"a"}]}';
+  const edited = '{"tasks":[{"title":"b"}]}';
+  assert.equal(fingerprintText(original), fingerprintText(original));
+  assert.match(fingerprintText(original), /^\d+:[0-9a-f]{8}$/);
+  assert.notEqual(fingerprintText(original), fingerprintText(edited));
+  assert.equal(fingerprintText("abc"), "3:1a47e90b");
+  assert.equal(fingerprintText(""), "0:811c9dc5");
+});
+
+test("summarizeStoreDiff counts added, removed, updated, and reordered tasks", () => {
+  const base = { id: "T-1", title: "One", description: "Notes", column: "todo", priority: "medium", role: "shell", spaceId: "", dependsOn: [] };
+  const prevStore = { tasks: [base, { ...base, id: "T-2", title: "Two" }] };
+  const nextStore = { tasks: [{ ...base, title: "One revised" }, { ...base, id: "T-3", title: "Three" }] };
+  assert.deepEqual(summarizeStoreDiff(prevStore, nextStore), { added: 1, removed: 1, updated: 1, reordered: false });
+  assert.deepEqual(summarizeStoreDiff(prevStore, prevStore), { added: 0, removed: 0, updated: 0, reordered: false });
+  assert.deepEqual(summarizeStoreDiff(null, null), { added: 0, removed: 0, updated: 0, reordered: false });
+  const reorderedStore = { tasks: [{ ...base, id: "T-2", title: "Two" }, base] };
+  assert.deepEqual(summarizeStoreDiff(prevStore, reorderedStore), { added: 0, removed: 0, updated: 0, reordered: true });
+});
+
+test("summarizeStoreDiff tracks the complete visible task contract", () => {
+  const base = { id: "T-1", title: "One", description: "Notes", column: "todo", priority: "medium", role: "shell", spaceId: "", dependsOn: [] };
+  const changes = [
+    ["title", "Changed"],
+    ["description", "Changed"],
+    ["column", "done"],
+    ["priority", "high"],
+    ["role", "claude"],
+    ["spaceId", "space-1"],
+    ["dependsOn", ["T-2"]],
+  ];
+  for (const [field, value] of changes) {
+    assert.deepEqual(
+      summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base, [field]: value }] }),
+      { added: 0, removed: 0, updated: 1, reordered: false },
+      field,
+    );
+  }
+  assert.deepEqual(
+    summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base, tabName: "Live", runCount: 4, updatedAt: 99 }] }),
+    { added: 0, removed: 0, updated: 0, reordered: false },
+  );
 });
 
 test("moveOrReorderTask blocks unmet dependencies from entering in_progress", () => {
@@ -141,6 +230,67 @@ test("resolveLiveElapsedSince picks the right timestamp per live status", () => 
   assert.equal(resolveLiveElapsedSince({ status: "blocked" }), null);
   assert.equal(resolveLiveElapsedSince({ status: "working", workingSince: 10 }, true), null);
   assert.equal(resolveLiveElapsedSince({ status: "blocked", changedAt: 5 }, true), null);
+});
+
+test("normalizeAiPlanMode accepts every planner mode and defaults safely", () => {
+  assert.deepEqual(AI_PLAN_MODES, ["plan", "organize", "repo"]);
+  for (const mode of AI_PLAN_MODES) assert.equal(normalizeAiPlanMode(mode), mode);
+  for (const raw of [undefined, null, "", "PLAN", "unknown", 42]) {
+    assert.equal(normalizeAiPlanMode(raw), "plan");
+  }
+});
+
+test("buildAiPlannerPrompt embeds mode objectives, workspace, instructions, and executors", () => {
+  const storeFilePath = "/home/user/.config/herdr-app/kanban-tasks.json";
+  const instruction = "  Keep this exact instruction.\nDo not trim it.  ";
+  const prompts = Object.fromEntries(
+    AI_PLAN_MODES.map((mode) => [
+      mode,
+      buildAiPlannerPrompt({
+        mode,
+        instruction,
+        storeFilePath,
+        activeSpace: { id: "space-1", name: "Herdr", folder: "/work/herdr" },
+        executors: [{ key: "claude", name: "Claude" }, { key: "codex", name: "Codex" }],
+        taskCount: 17,
+      }),
+    ]),
+  );
+
+  assert.match(prompts.plan, /Decompose the user's goal or notes/);
+  assert.match(prompts.organize, /Review the existing board \(17 tasks\)/);
+  assert.match(prompts.repo, /Inspect the current project workspace/);
+  assert.match(prompts.repo, /git status/);
+  for (const mode of AI_PLAN_MODES) {
+    const prompt = prompts[mode];
+    assert.ok(prompt.includes(`Mode: ${mode}`));
+    assert.ok(prompt.includes(storeFilePath));
+    assert.ok(prompt.includes(instruction));
+    assert.ok(prompt.includes('name "Herdr"'));
+    assert.ok(prompt.includes('folder "/work/herdr"'));
+    assert.ok(prompt.includes("- claude (Claude)"));
+    assert.ok(prompt.includes("- codex (Codex)"));
+    assert.ok(prompt.includes("- shell (plain interactive terminal)"));
+  }
+  assert.ok(buildAiPlannerPrompt({ mode: "organize", storeFilePath }).includes("(none — work from the mode objective alone)"));
+});
+
+test("buildAiPlannerPrompt specifies the v2 schema and all safety rules", () => {
+  const storeFilePath = "/tmp/kanban-tasks.json";
+  const prompt = buildAiPlannerPrompt({ mode: "plan", storeFilePath, executors: [{ key: "claude" }] });
+  assert.ok(prompt.includes('{ "version": 2, "nextSeq": <number>, "tasks": [ <task>, ... ], "archived": [ <task>, ... ] }'));
+  for (const field of ["id", "title", "description", "column", "priority", "role", "spaceId", "spaceName", "folder", "dependsOn", "tabName", "runCount", "createdAt", "updatedAt"]) {
+    assert.ok(prompt.includes(field), field);
+  }
+  assert.ok(prompt.includes("todo | in_progress | in_review | done"));
+  assert.ok(prompt.includes("high | medium | low"));
+  assert.ok(prompt.includes(`Read ${storeFilePath} first`));
+  assert.ok(prompt.includes('Preserve "version": 2 and "archived"'));
+  assert.ok(prompt.includes("id, tabName, runCount and createdAt unchanged"));
+  assert.ok(prompt.includes('"nextSeq" strictly greater than the highest "T-N"'));
+  assert.ok(prompt.includes("Never create cycles or dangling references"));
+  assert.ok(prompt.includes("Write valid UTF-8 JSON"));
+  assert.ok(prompt.includes("brief summary of what changed"));
 });
 
 test("normalizeWorkspaceMode passes valid modes and defaults to split", () => {
