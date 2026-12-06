@@ -28,6 +28,7 @@ import {
   checking,
   notify,
   nextCommand,
+  watchFolder,
 } from "herdr";
 import { tr } from "./i18n.js";
 import {
@@ -45,9 +46,15 @@ import {
   resolveLiveElapsedSince,
   normalizeWorkspaceMode,
   normalizeDensity,
+  fingerprintText,
+  summarizeStoreDiff,
+  AI_PLAN_MODES,
+  normalizeAiPlanMode,
+  buildAiPlannerPrompt,
 } from "./store.js";
 
 const REV_KEY = "kanban.rev";
+const SELF_FP_KEY = "kanban.selfFp";
 const LANG_KEY = "kanban.lang";
 const SCOPE_KEY = "kanban.scope";
 const PRIO_KEY = "kanban.priority";
@@ -256,6 +263,7 @@ async function mutateStore(mutator, lang) {
     const text = `${JSON.stringify(data, null, 2)}\n`;
     try {
       await writeTextFile(storePath(), text, raw);
+      setShared(SELF_FP_KEY, fingerprintText(text));
       setShared(REV_KEY, Date.now() + Math.random());
       return data;
     } catch {
@@ -370,6 +378,48 @@ export default class Kanban extends View {
       return;
     }
 
+    if (this.role === "ai-planner") {
+      const p = props() ?? {};
+      const lang = getLang();
+      this.aiMode = "plan";
+      this.aiText = "";
+      this.aiError = "";
+      this.aiFocused = true;
+      this.aiLaunching = false;
+      const localCached = cachedExecutors(null);
+      this.executors =
+        localCached.length > 0
+          ? localCached
+          : Array.isArray(p.executors) && p.executors.length > 0
+            ? p.executors
+            : [];
+      this.aiExecutor = this.executors.find((a) => a.installed && a.key !== "shell")?.key ?? "";
+      this.executorsLoading = this.executors.length === 0 && !checking();
+
+      this.aiInput = TextareaState.new({ value: "", placeholder: tr(lang, "aiPlanPlaceholder"), rows: 5 });
+      this.aiInput.on("change", (_e, cx) => {
+        this.aiText = this.aiInput.value();
+        this.aiError = "";
+        cx.notify();
+      });
+      this.aiInput.on("focus", (_e, cx) => { this.aiFocused = true; cx.notify(); });
+      this.aiInput.on("blur", (_e, cx) => { this.aiFocused = false; cx.notify(); });
+
+      this.handle = cx.focus_handle();
+      cx.timer.after(100, () => this.aiInput?.focus());
+      if (!checking()) this.refreshExecutors(cx, null);
+      return;
+    }
+
+    if (this.role === "board") {
+      this.lastKnownRaw = null;
+      this.folderWatch = null;
+      this.undoSnapshot = null;
+      this.externalNotice = null;
+      this.externalNoticeTimer = null;
+      this.watchingChange = false;
+    }
+
     if (!checking() && this.role === "board") {
       this.quickAddOpen = false;
       this.quickAddFocused = false;
@@ -395,10 +445,12 @@ export default class Kanban extends View {
 
       this.load(cx);
       this.refreshExecutors(cx, activeMachine);
+      this.startFolderWatch(cx);
       cx.spawn(async (cx) => {
         for (;;) {
           const cmd = await nextCommand();
           if (cmd === "new") this.openEditor(null);
+          else if (cmd === "ai_plan") this.openAiPlanner();
           else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now());
           else if (cmd === "toggle_dock") this.toggleDock();
           else if (cmd === "lang") setShared(LANG_KEY, getLang() === "zh" ? "en" : "zh");
@@ -413,10 +465,16 @@ export default class Kanban extends View {
     this.ageTickPending = false;
     try { this.ageTimer?.cancel?.(); } catch {}
     this.ageTimer = null;
+    try { this.folderWatch?.cancel?.(); } catch {}
+    this.folderWatch = null;
+    try { this.externalNoticeTimer?.cancel?.(); } catch {}
+    this.externalNoticeTimer = null;
+    this.externalNotice = null;
+    this.undoSnapshot = null;
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
-    for (const ref of ["quickAddInputs", "searchInputs", "titleInput", "descInput"]) {
+    for (const ref of ["quickAddInputs", "searchInputs", "titleInput", "descInput", "aiInput"]) {
       const holder = this[ref];
       if (!holder) continue;
       const list = ref === "quickAddInputs" || ref === "searchInputs" ? Object.values(holder) : [holder];
@@ -430,15 +488,23 @@ export default class Kanban extends View {
   refreshExecutors(cx, machine = null) {
     if (checking()) return;
     const where = machine ?? "";
+    if (this.executors.length === 0) this.executorsLoading = true;
     cx.spawn(async (cx) => {
       try {
         const list = await knownAgents({ on: machine });
         if (Array.isArray(list)) {
           this.executors = list;
+          if (this.role === "ai-planner") {
+            const selected = list.find((a) => a.installed && a.key !== "shell" && a.key === this.aiExecutor);
+            if (!selected) this.aiExecutor = list.find((a) => a.installed && a.key !== "shell")?.key ?? "";
+          }
           setShared(KNOWN_CACHE_KEY, { ...(shared(KNOWN_CACHE_KEY) ?? {}), [where]: list });
-          cx.notify();
         }
-      } catch {}
+      } catch {
+      } finally {
+        this.executorsLoading = false;
+        if (!this.disposed) cx.notify();
+      }
     });
   }
 
@@ -449,8 +515,9 @@ export default class Kanban extends View {
     this.lastRev = revAtStart;
     cx.spawn(async (cx) => {
       try {
-        const { data } = await readStore();
+        const { raw, data, corrupt } = await readStore();
         this.store = data;
+        if (!corrupt) this.lastKnownRaw = raw;
       } finally {
         this.loading = false;
         cx.notify();
@@ -467,6 +534,120 @@ export default class Kanban extends View {
       this.lastRev = rev;
       this.load(cx);
     }
+  }
+
+  startFolderWatch(cx) {
+    if (checking() || this.disposed) return;
+    cx.spawn(async (cx) => {
+      const dir = normSlash(appHome());
+      const dirKey = dir.toLowerCase();
+      while (!this.disposed) {
+        try {
+          this.folderWatch = watchFolder(dir);
+          const changed = await this.folderWatch;
+          this.folderWatch = null;
+          if (this.disposed) return;
+          const paths = Array.isArray(changed) ? changed : [changed];
+          const hit = paths.some((rawPath) => {
+            const p = normSlash(rawPath).toLowerCase();
+            return p === dirKey || p.endsWith("/kanban-tasks.json");
+          });
+          if (hit) await this.handleExternalChange(cx);
+        } catch {
+          this.folderWatch = null;
+          if (this.disposed) return;
+          await cx.sleep(3000);
+        }
+      }
+    });
+  }
+
+  async handleExternalChange(cx) {
+    if (this.watchingChange || this.disposed) return;
+    this.watchingChange = true;
+    const lang = getLang();
+    try {
+      await cx.sleep(120);
+      if (this.disposed) return;
+      const { raw, data, corrupt } = await readStore();
+      if (raw === null || raw === this.lastKnownRaw) return;
+
+      if (corrupt) {
+        this.lastKnownRaw = raw;
+        notify({ title: tr(lang, "errExternalCorruptTitle"), body: tr(lang, "errExternalCorruptBody"), level: "error" });
+        cx.notify();
+        return;
+      }
+
+      if (fingerprintText(raw) === shared(SELF_FP_KEY)) {
+        this.lastKnownRaw = raw;
+        this.store = data;
+        this.undoSnapshot = null;
+        this.externalNotice = null;
+        try { this.externalNoticeTimer?.cancel?.(); } catch {}
+        this.externalNoticeTimer = null;
+        cx.notify();
+        return;
+      }
+
+      const diff = summarizeStoreDiff(this.store, data);
+      this.lastKnownRaw = raw;
+      if (diff.added + diff.removed + diff.updated === 0 && !diff.reordered) {
+        this.store = data;
+        cx.notify();
+        return;
+      }
+
+      this.undoSnapshot = JSON.parse(JSON.stringify(this.store));
+      this.store = data;
+      const nextRev = Date.now() + Math.random();
+      this.lastRev = nextRev;
+      setShared(REV_KEY, nextRev);
+      this.externalNotice = diff;
+      try { this.externalNoticeTimer?.cancel?.(); } catch {}
+      this.externalNoticeTimer = cx.timer.after(15_000, (cx) => {
+        this.externalNoticeTimer = null;
+        this.externalNotice = null;
+        this.undoSnapshot = null;
+        if (!this.disposed) cx.notify();
+      });
+      cx.notify();
+    } finally {
+      this.watchingChange = false;
+    }
+  }
+
+  dismissExternalNotice(cx) {
+    try { this.externalNoticeTimer?.cancel?.(); } catch {}
+    this.externalNoticeTimer = null;
+    this.externalNotice = null;
+    this.undoSnapshot = null;
+    cx.notify();
+  }
+
+  undoExternalUpdate(cx) {
+    const snap = this.undoSnapshot;
+    if (!snap || this.undoingExternal) return;
+    this.undoingExternal = true;
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      const updated = await mutateStore((data) => {
+        data.version = 2;
+        data.nextSeq = snap.nextSeq;
+        data.tasks = snap.tasks;
+        data.archived = snap.archived;
+      }, lang);
+      this.undoingExternal = false;
+      this.undoSnapshot = null;
+      this.externalNotice = null;
+      try { this.externalNoticeTimer?.cancel?.(); } catch {}
+      this.externalNoticeTimer = null;
+      if (updated) {
+        this.store = updated;
+        notify({ title: tr(lang, "undoExternalDoneTitle"), body: tr(lang, "undoExternalDoneBody"), level: "info" });
+      }
+      if (!this.disposed) cx.notify();
+    });
   }
 
   isDockCollapsed() {
@@ -610,6 +791,60 @@ export default class Kanban extends View {
         executors: this.executors,
       },
     });
+  }
+
+  openAiPlanner() {
+    openOverlay({
+      mod: "kanban",
+      kind: "dialog",
+      width: 540,
+      height: 470,
+      props: { role: "ai-planner", executors: this.executors, taskCount: this.store.tasks.length },
+    });
+  }
+
+  launchAiPlanner(cx) {
+    if (this.aiLaunching) return;
+    const lang = getLang();
+    const mode = normalizeAiPlanMode(this.aiMode);
+    const instruction = String(this.aiText ?? "").trim();
+    const installedAgents = this.executors.filter((a) => a.installed && a.key !== "shell");
+    const agent = installedAgents.find((a) => a.key === this.aiExecutor) ?? null;
+
+    if (mode === "plan" && !instruction) {
+      this.aiError = tr(lang, "aiErrEmptyInstruction");
+      cx.notify();
+      return;
+    }
+    if (!agent || !Array.isArray(agent.run) || agent.run.length === 0) {
+      this.aiError = tr(lang, "aiErrNoAgent");
+      cx.notify();
+      return;
+    }
+
+    const allSpaces = spaces();
+    const activeSpace = allSpaces.find((s) => s.active) ?? null;
+    const localSpace =
+      activeSpace && !activeSpace.machine ? activeSpace : (allSpaces.find((s) => !s.machine) ?? null);
+    const folder = spaceFolderOf(localSpace, panes());
+    const prompt = buildAiPlannerPrompt({
+      mode,
+      instruction,
+      storeFilePath: storePath(),
+      activeSpace: localSpace ? { id: localSpace.id, name: localSpace.name, folder } : null,
+      executors: installedAgents,
+      taskCount: props()?.taskCount ?? 0,
+    });
+
+    this.aiLaunching = true;
+    this.expandDock();
+    const extra = { argv: agent.run, task: prompt, ...(folder ? { folder } : {}) };
+    if (localSpace) {
+      run("tab.new", { name: tr(lang, "aiTabName"), space: localSpace.id, ...extra });
+    } else {
+      run("space.new", { tab: tr(lang, "aiTabName"), ...extra });
+    }
+    closeOverlay(props()?.overlay);
   }
 
   openSpacePicker() {
@@ -1200,6 +1435,16 @@ export default class Kanban extends View {
       .child(
         this.headerBtn(
           t,
+          "kb-ai-plan",
+          "mods/kanban/sparkle.svg",
+          "",
+          tr(lang, "aiPlanTip"),
+          () => this.openAiPlanner(),
+        ),
+      )
+      .child(
+        this.headerBtn(
+          t,
           "kb-new-task",
           "mods/workspace-chrome/plus.svg",
           tr(lang, "newTask"),
@@ -1649,6 +1894,66 @@ export default class Kanban extends View {
       );
   }
 
+  sheetSectionLabel(t, text, hint = "") {
+    return h_flex()
+      .pt(12)
+      .pb(5)
+      .gap(8)
+      .items_center()
+      .child(div().text_size(11.5).font_medium().text_color(t.muted).child(text))
+      .when(Boolean(hint), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(hint)));
+  }
+
+  sheetPill(t, id, label, active, onClick, activeColor = null) {
+    return h_flex()
+      .id(id)
+      .h(26)
+      .px(10)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(7)
+      .border(1)
+      .border_color(active ? (activeColor ?? t.accent) : t.border)
+      .bg(active ? t.raised : t.background)
+      .text_size(11.5)
+      .font_medium()
+      .text_color(active ? (activeColor ?? t.foreground) : t.muted)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .active((s) => s.bg(t.selected))
+      .on_click(onClick)
+      .child(label);
+  }
+
+  sheetFooterBtn(t, id, label, kind, onClick) {
+    const isPrimary = kind === "primary";
+    const isDanger = kind === "danger";
+    const isDisabled = kind === "disabled";
+    return h_flex()
+      .id(id)
+      .h(32)
+      .px(15)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(8)
+      .border(1)
+      .border_color(isPrimary ? t.solid : isDanger ? t.blocked : t.input)
+      .bg(isPrimary ? t.solid : t.raised)
+      .text_size(12.5)
+      .font_medium()
+      .text_color(isPrimary ? t.solid_foreground : isDanger ? t.blocked : isDisabled ? t.dim : t.foreground)
+      .when(!isDisabled, (el) =>
+        el
+          .cursor_pointer()
+          .hover((s) => s.opacity(0.88))
+          .active((s) => s.opacity(0.76))
+          .on_click(onClick),
+      )
+      .child(label);
+  }
+
   renderEditor(t, cx) {
     const lang = getLang();
     const p = props() ?? {};
@@ -1659,59 +1964,10 @@ export default class Kanban extends View {
       (other) => other.id !== this.editingId && !wouldCycle(this.allTasks, this.editingId, other.id),
     );
 
-    const sectionLabel = (text, hint = "") =>
-      h_flex()
-        .pt(12)
-        .pb(5)
-        .gap(8)
-        .items_center()
-        .child(div().text_size(11.5).font_medium().text_color(t.muted).child(text))
-        .when(Boolean(hint), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(hint)));
-
+    const sectionLabel = (text, hint = "") => this.sheetSectionLabel(t, text, hint);
     const pill = (id, label, active, onClick, activeColor = null) =>
-      h_flex()
-        .id(id)
-        .h(26)
-        .px(10)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(7)
-        .border(1)
-        .border_color(active ? (activeColor ?? t.accent) : t.border)
-        .bg(active ? t.raised : t.background)
-        .text_size(11.5)
-        .font_medium()
-        .text_color(active ? (activeColor ?? t.foreground) : t.muted)
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .active((s) => s.bg(t.selected))
-        .on_click(onClick)
-        .child(label);
-
-    const footerBtn = (id, label, kind, onClick) => {
-      const isPrimary = kind === "primary";
-      const isDanger = kind === "danger";
-      return h_flex()
-        .id(id)
-        .h(32)
-        .px(15)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(8)
-        .border(1)
-        .border_color(isPrimary ? t.solid : isDanger ? t.blocked : t.input)
-        .bg(isPrimary ? t.solid : t.raised)
-        .text_size(12.5)
-        .font_medium()
-        .text_color(isPrimary ? t.solid_foreground : isDanger ? t.blocked : t.foreground)
-        .cursor_pointer()
-        .hover((s) => s.opacity(0.88))
-        .active((s) => s.opacity(0.76))
-        .on_click(onClick)
-        .child(label);
-    };
+      this.sheetPill(t, id, label, active, onClick, activeColor);
+    const footerBtn = (id, label, kind, onClick) => this.sheetFooterBtn(t, id, label, kind, onClick);
 
     const executorHint =
       this.roleValue === "shell"
@@ -1949,6 +2205,140 @@ export default class Kanban extends View {
               this.saving ? tr(lang, "savingBtn") : this.editingId ? tr(lang, "saveBtn") : tr(lang, "createBtn"),
               "primary",
               (_e, cx) => this.saveEditor(cx),
+            ),
+          ),
+      );
+  }
+
+  renderAiPlanner(t, cx) {
+    const lang = getLang();
+    const p = props() ?? {};
+    const activeSpace = spaces().find((s) => s.active) ?? null;
+    const installedAgents = this.executors.filter((a) => a.installed && a.key !== "shell");
+    const canLaunch = installedAgents.length > 0;
+    const mode = normalizeAiPlanMode(this.aiMode);
+    const labelKeys = { plan: "aiModePlan", organize: "aiModeOrganize", repo: "aiModeRepo" };
+    const descKeys = { plan: "aiModePlanDesc", organize: "aiModeOrganizeDesc", repo: "aiModeRepoDesc" };
+
+    return v_flex()
+      .id("kanban-ai-planner")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          closeOverlay(p.overlay);
+          cx.stop_propagation();
+        }
+      })
+      .size_full()
+      .p(20)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .items_center()
+          .pb(4)
+          .child(
+            h_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(8)
+              .items_center()
+              .child(svg("mods/kanban/sparkle.svg").size(15).text_color(t.accent).flex_none())
+              .child(div().text_size(15.5).font_semibold().child(tr(lang, "aiPlannerTitle"))),
+          )
+          .child(div().text_size(11).text_color(t.dim).child("Esc")),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .pr(4)
+          .child(this.sheetSectionLabel(t, tr(lang, "aiFieldMode")))
+          .child(
+            h_flex().child(
+              this.segmented(
+                t,
+                "ai-seg-mode",
+                AI_PLAN_MODES.map((m) => ({
+                  id: `ai-mode-${m}`,
+                  label: tr(lang, labelKeys[m]),
+                  px: 10,
+                  active: mode === m,
+                  onClick: (_e, cx) => {
+                    this.aiMode = m;
+                    this.aiError = "";
+                    cx.notify();
+                  },
+                })),
+              ),
+            ),
+          )
+          .child(div().pt(6).text_size(11).text_color(t.dim).child(tr(lang, descKeys[mode])))
+          .child(
+            this.sheetSectionLabel(
+              t,
+              tr(lang, "aiFieldInstruction"),
+              tr(lang, mode === "plan" ? "aiInstructionRequired" : "aiInstructionOptional"),
+            ),
+          )
+          .child(
+            Textarea.new(this.aiInput)
+              .h(108)
+              .p(8)
+              .rounded(8)
+              .border_1()
+              .border_color(this.aiFocused ? t.accent : t.input)
+              .bg(t.background)
+              .text_size(12)
+              .text_color(t.foreground),
+          )
+          .child(this.sheetSectionLabel(t, tr(lang, "aiFieldAgent")))
+          .when(!canLaunch && this.executorsLoading, (el) =>
+            el.child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.dim).spin(750))
+                .child(div().text_size(11.5).text_color(t.dim).child(tr(lang, "aiDetectingAgents"))),
+            ),
+          )
+          .when(!canLaunch && !this.executorsLoading, (el) =>
+            el.child(div().text_size(11.5).text_color(t.working).child(tr(lang, "aiNoAgentInstalled"))),
+          )
+          .child(
+            h_flex()
+              .gap(6)
+              .flex_wrap()
+              .children(
+                installedAgents.map((a) =>
+                  this.sheetPill(t, `ai-exec-${a.key}`, a.name, this.aiExecutor === a.key, (_e, cx) => {
+                    this.aiExecutor = a.key;
+                    this.aiError = "";
+                    cx.notify();
+                  }),
+                ),
+              ),
+          )
+          .when(Boolean(activeSpace?.machine), (el) =>
+            el.child(div().pt(10).text_size(11).text_color(t.dim).child(tr(lang, "aiRemoteNotice"))),
+          )
+          .when(Boolean(this.aiError), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(this.aiError))),
+      )
+      .child(
+        h_flex()
+          .pt(14)
+          .gap(8)
+          .items_center()
+          .child(div().flex_1())
+          .child(this.sheetFooterBtn(t, "ai-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
+          .child(
+            this.sheetFooterBtn(
+              t,
+              "ai-launch",
+              tr(lang, "aiLaunchBtn"),
+              canLaunch ? "primary" : "disabled",
+              (_e, cx) => this.launchAiPlanner(cx),
             ),
           ),
       );
@@ -2313,6 +2703,17 @@ export default class Kanban extends View {
 
     const doneCount = allTasks.filter((x) => x.column === "done").length;
 
+    const ext = this.externalNotice;
+    const extSummary = ext
+      ? [
+          ext.added > 0 ? `+${ext.added}` : null,
+          ext.updated > 0 ? `~${ext.updated}` : null,
+          ext.removed > 0 ? `-${ext.removed}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ") || tr(lang, "extReordered")
+      : "";
+
     return v_flex()
       .size_full()
       .bg(t.canvas)
@@ -2582,6 +2983,50 @@ export default class Kanban extends View {
                 ),
             ),
         ),
+      )
+      .when(Boolean(ext), (el) =>
+        el.child(
+          h_flex()
+            .id("kb-external-notice")
+            .h(30)
+            .flex_none()
+            .px(14)
+            .gap(8)
+            .items_center()
+            .bg(t.chrome)
+            .border_t(1)
+            .border_color(t.border)
+            .child(dot(t.accent, 6))
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .text_size(11)
+                .text_color(t.muted)
+                .truncate()
+                .child(tr(lang, "extUpdatedSummary", { summary: extSummary })),
+            )
+            .child(
+              this.cardPillBtn(
+                t,
+                "kb-external-undo",
+                tr(lang, "undoBtn"),
+                tr(lang, "undoExternalTip"),
+                (_e, cx) => this.undoExternalUpdate(cx),
+                { kind: "accent", h: 20, px: 8 },
+              ),
+            )
+            .child(
+              this.ghostIconBtn(
+                t,
+                "kb-external-dismiss",
+                "mods/workspace-chrome/x.svg",
+                tr(lang, "dismissTip"),
+                (_e, cx) => this.dismissExternalNotice(cx),
+                { size: 22, iconSize: 11 },
+              ),
+            ),
+        ),
       );
   }
 
@@ -2592,6 +3037,7 @@ export default class Kanban extends View {
     if (this.role === "terminals") return this.renderTerminalsBar(t);
     if (this.role === "pane") return this.renderPaneHeader(t);
     if (this.role === "editor") return this.renderEditor(t, cx);
+    if (this.role === "ai-planner") return this.renderAiPlanner(t, cx);
     return this.renderBoard(t, cx);
   }
 }
