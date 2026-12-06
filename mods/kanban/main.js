@@ -41,6 +41,10 @@ import {
   filterTasks,
   archiveDoneTasks,
   buildTabName,
+  formatElapsedAge,
+  resolveLiveElapsedSince,
+  normalizeWorkspaceMode,
+  normalizeDensity,
 } from "./store.js";
 
 const REV_KEY = "kanban.rev";
@@ -50,6 +54,9 @@ const PRIO_KEY = "kanban.priority";
 const QUERY_KEY = "kanban.query";
 const FOCUS_SEARCH_KEY = "kanban.focusSearch";
 const KNOWN_CACHE_KEY = "new-menu.agents";
+const WORKSPACE_MODE_KEY = "kanban.workspaceMode";
+const LAST_EXPANDED_MODE_KEY = "kanban.lastExpandedMode";
+const DENSITY_KEY = "kanban.density";
 
 const STATUS_META = {
   blocked: { labelKey: "stBlocked", token: "blocked", rank: 4 },
@@ -125,6 +132,23 @@ function isReviewExecutor(key, execList) {
   return Boolean(hit?.name && hit.name.toLowerCase().includes("review"));
 }
 
+// Quiet multi-machine badge; only ever rendered for spaces that report a remote machine.
+function machineChip(t, machineName, maxW = 84) {
+  return h_flex()
+    .gap(3)
+    .px(5)
+    .h(16)
+    .rounded(4)
+    .bg(t.chrome)
+    .border(1)
+    .border_color(t.border)
+    .items_center()
+    .max_w(maxW)
+    .flex_none()
+    .child(svg("mods/workspace-chrome/server.svg").size(9.5).text_color(t.dim).flex_none())
+    .child(div().min_w(0).text_size(9.5).text_color(t.dim).truncate().child(machineName));
+}
+
 // Combines agents(), panes(), and terminals() for immediate, honest runtime status.
 function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) {
   const prefix = `${task.id} `;
@@ -133,6 +157,7 @@ function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) {
 
   const ag = agentList.find((a) => sameSpace(a.space) && matchName(a.tab_name));
   if (ag) {
+    const hostTab = spaceList.find((s) => s.id === ag.space)?.tabs?.find((tb) => tb.id === ag.tab) ?? null;
     return {
       kind: "agent",
       status: ag.status,
@@ -143,6 +168,8 @@ function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) {
       focused: Boolean(ag.focused),
       tabName: ag.tab_name,
       isAgent: true,
+      workingSince: hostTab?.working_since ?? null,
+      changedAt: hostTab?.changed_at ?? null,
     };
   }
 
@@ -166,6 +193,8 @@ function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) {
       focused: Boolean(leadPane?.focused),
       tabName: tab.name,
       isAgent: Boolean(leadPane?.program?.agent),
+      workingSince: tab.working_since ?? null,
+      changedAt: tab.changed_at ?? null,
     };
   }
   return null;
@@ -244,6 +273,7 @@ export default class Kanban extends View {
     this.role = props()?.role ?? "board";
     this.store = emptyStore();
     this.loading = false;
+    this.disposed = false;
     this.lastRev = shared(REV_KEY) ?? 0;
     this.lastSearchFocus = shared(FOCUS_SEARCH_KEY) ?? 0;
 
@@ -295,7 +325,7 @@ export default class Kanban extends View {
       this.executors = Array.isArray(p.executors) && p.executors.length > 0 ? p.executors : cachedExecutors(activeMachine);
 
       const installedDefault = this.executors.find((a) => a.installed)?.key ?? "shell";
-      this.titleText = existing?.title ?? "";
+      this.titleText = existing?.title ?? String(p.initialTitle ?? "");
       this.descText = existing?.description ?? "";
       this.colValue = existing?.column ?? "todo";
       this.prioValue = existing?.priority ?? "medium";
@@ -341,6 +371,28 @@ export default class Kanban extends View {
     }
 
     if (!checking() && this.role === "board") {
+      this.quickAddOpen = false;
+      this.quickAddFocused = false;
+      this.quickAddSaving = false;
+      this.ageTickPending = false;
+      this.ageTimer = null;
+      this.quickAddInputs = {
+        en: InputState.new({ value: "", placeholder: tr("en", "quickAddPlaceholder") }),
+        zh: InputState.new({ value: "", placeholder: tr("zh", "quickAddPlaceholder") }),
+      };
+      for (const k of ["en", "zh"]) {
+        const inp = this.quickAddInputs[k];
+        inp.on("change", (_e, cx) => {
+          const val = inp.value();
+          const other = this.quickAddInputs?.[k === "en" ? "zh" : "en"];
+          if (other && other.value() !== val) other.set_value(val);
+          cx.notify();
+        });
+        inp.on("submit", (_e, cx) => this.submitQuickAdd(cx));
+        inp.on("focus", (_e, cx) => { this.quickAddFocused = true; cx.notify(); });
+        inp.on("blur", (_e, cx) => { this.quickAddFocused = false; cx.notify(); });
+      }
+
       this.load(cx);
       this.refreshExecutors(cx, activeMachine);
       cx.spawn(async (cx) => {
@@ -357,17 +409,21 @@ export default class Kanban extends View {
   }
 
   close() {
-    if (this.searchInputs) {
-      for (const inp of Object.values(this.searchInputs)) {
+    this.disposed = true;
+    this.ageTickPending = false;
+    try { this.ageTimer?.cancel?.(); } catch {}
+    this.ageTimer = null;
+    this.quickAddOpen = false;
+    this.quickAddFocused = false;
+    this.quickAddSaving = false;
+    for (const ref of ["quickAddInputs", "searchInputs", "titleInput", "descInput"]) {
+      const holder = this[ref];
+      if (!holder) continue;
+      const list = ref === "quickAddInputs" || ref === "searchInputs" ? Object.values(holder) : [holder];
+      for (const inp of list) {
         try { inp.release(); } catch {}
       }
-      this.searchInputs = null;
-    }
-    for (const ref of ["titleInput", "descInput"]) {
-      if (this[ref]) {
-        try { this[ref].release(); } catch {}
-        this[ref] = null;
-      }
+      this[ref] = null;
     }
   }
 
@@ -417,24 +473,130 @@ export default class Kanban extends View {
     return Boolean(findNode(layout(), "live-terminals")?.hidden);
   }
 
+  currentWorkspaceMode() {
+    if (this.isDockCollapsed()) return "board";
+    return shared(WORKSPACE_MODE_KEY) === "terminal" ? "terminal" : "split";
+  }
+
+  setWorkspaceMode(mode) {
+    const m = normalizeWorkspaceMode(mode);
+    setShared(WORKSPACE_MODE_KEY, m);
+    if (m === "board") {
+      run("layout.hide", { id: "live-terminals" });
+      run("layout.resize", { id: "workspace", px: 54 });
+    } else if (m === "split") {
+      setShared(LAST_EXPANDED_MODE_KEY, "split");
+      run("layout.show", { id: "live-terminals" });
+      run("layout.resize", { id: "kanban-board", weight: 58 });
+      run("layout.resize", { id: "workspace", weight: 42 });
+    } else {
+      setShared(LAST_EXPANDED_MODE_KEY, "terminal");
+      run("layout.show", { id: "live-terminals" });
+      run("layout.resize", { id: "kanban-board", weight: 28 });
+      run("layout.resize", { id: "workspace", weight: 72 });
+    }
+  }
+
   expandDock() {
     if (this.isDockCollapsed()) {
-      run("layout.show", { id: "live-terminals" });
-      run("layout.resize", { id: "workspace", weight: 42 });
-      run("layout.resize", { id: "kanban-board", weight: 58 });
+      this.setWorkspaceMode(shared(LAST_EXPANDED_MODE_KEY) === "terminal" ? "terminal" : "split");
     }
   }
 
   toggleDock() {
-    if (this.isDockCollapsed()) {
-      this.expandDock();
-    } else {
-      run("layout.hide", { id: "live-terminals" });
-      run("layout.resize", { id: "workspace", px: 54 });
+    if (this.isDockCollapsed()) this.expandDock();
+    else this.setWorkspaceMode("board");
+  }
+
+  activeQuickAddInput() {
+    return this.quickAddInputs?.[getLang()] ?? this.quickAddInputs?.en ?? null;
+  }
+
+  focusQuickAdd() {
+    if (!this.quickAddOpen || this.disposed) return;
+    this.activeQuickAddInput()?.focus();
+  }
+
+  closeQuickAdd() {
+    this.quickAddOpen = false;
+    this.quickAddFocused = false;
+  }
+
+  toggleQuickAdd(cx) {
+    if (this.quickAddOpen) {
+      this.closeQuickAdd();
+      cx.notify();
+      return;
+    }
+    this.quickAddOpen = true;
+    this.focusQuickAdd();
+    cx.notify();
+    if (!checking()) {
+      cx.timer.after(40, () => this.focusQuickAdd());
     }
   }
 
-  openEditor(task = null) {
+  clearQuickAddDraft() {
+    for (const inp of Object.values(this.quickAddInputs ?? {})) {
+      try { inp.set_value(""); } catch {}
+    }
+  }
+
+  submitQuickAdd(cx) {
+    if (this.quickAddSaving) return;
+    const lang = getLang();
+    const title = String(this.activeQuickAddInput()?.value() ?? "").trim();
+    if (!title) return;
+
+    const scopeIsSpace = shared(SCOPE_KEY) === "space";
+    const activeSpace = scopeIsSpace ? (spaces().find((s) => s.active) ?? null) : null;
+    const role = this.executors.find((a) => a.installed)?.key ?? "shell";
+    const boundFolder = activeSpace ? spaceFolderOf(activeSpace, panes()) : "";
+
+    this.quickAddSaving = true;
+    cx.spawn(async (cx) => {
+      try {
+        const updated = await mutateStore((data) => {
+          const now = Date.now();
+          const id = `T-${data.nextSeq}`;
+          data.nextSeq += 1;
+          data.tasks.unshift({
+            id,
+            title,
+            description: "",
+            column: "todo",
+            priority: "medium",
+            role,
+            spaceId: activeSpace ? activeSpace.id : "",
+            spaceName: activeSpace ? activeSpace.name : "",
+            folder: boundFolder,
+            dependsOn: [],
+            tabName: "",
+            runCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }, lang);
+        if (updated) {
+          this.clearQuickAddDraft();
+          this.store = updated;
+          cx.notify();
+        }
+      } finally {
+        this.quickAddSaving = false;
+        this.focusQuickAdd();
+      }
+    });
+  }
+
+  openQuickAddEditor(cx) {
+    const draft = String(this.activeQuickAddInput()?.value() ?? "").trim();
+    this.closeQuickAdd();
+    this.openEditor(null, draft);
+    cx.notify();
+  }
+
+  openEditor(task = null, initialTitle = "") {
     openOverlay({
       mod: "kanban",
       kind: "dialog",
@@ -443,6 +605,7 @@ export default class Kanban extends View {
       props: {
         role: "editor",
         task,
+        initialTitle,
         allTasks: this.store.tasks,
         executors: this.executors,
       },
@@ -769,6 +932,7 @@ export default class Kanban extends View {
             .text_color(it.active ? (it.color ?? t.foreground) : t.muted)
             .cursor_pointer()
             .when(!it.active, (el) => el.hover((s) => s.text_color(t.foreground)))
+            .active((s) => s.bg(t.selected))
             .on_mouse_down("left", stop)
             .on_click(it.onClick)
             .child(it.label),
@@ -798,6 +962,7 @@ export default class Kanban extends View {
       .cursor_pointer()
       .tooltip(tooltipText)
       .hover((s) => (primary ? s.opacity(0.9) : s.bg(t.hover).text_color(t.foreground)))
+      .active((s) => s.opacity(0.76))
       .on_mouse_down("left", stop)
       .on_click(onClick)
       .when(Boolean(iconPath), (el) => el.child(svg(iconPath).size(13).flex_none()))
@@ -817,6 +982,7 @@ export default class Kanban extends View {
       .cursor_pointer()
       .tooltip(tooltipText)
       .hover((s) => s.bg(t.hover).text_color(opts.hoverColor ?? t.foreground))
+      .active((s) => s.opacity(0.76))
       .on_mouse_down("left", stop)
       .on_click(onClick)
       .child(svg(iconPath).size(opts.iconSize ?? 12).flex_none());
@@ -825,8 +991,16 @@ export default class Kanban extends View {
   cardPillBtn(t, id, content, tooltipText, onClick, opts = {}) {
     const stop = (_e, cx) => cx.stop_propagation();
     const kind = opts.kind ?? "ghost";
-    const bg = kind === "primary" || kind === "accent" || kind === "warn" ? t.raised : t.chrome;
-    const border = kind === "primary" || kind === "accent" ? t.accent : kind === "warn" ? t.working : t.border;
+    const elevated = kind === "primary" || kind === "accent" || kind === "warn" || kind === "blocked";
+    const bg = elevated ? t.raised : t.chrome;
+    const border =
+      kind === "primary" || kind === "accent"
+        ? t.accent
+        : kind === "warn"
+          ? t.working
+          : kind === "blocked"
+            ? t.blocked
+            : t.border;
     const color =
       kind === "dim"
         ? t.dim
@@ -834,10 +1008,12 @@ export default class Kanban extends View {
           ? t.accent
           : kind === "warn"
             ? t.working
-            : t.muted;
+            : kind === "blocked"
+              ? t.blocked
+              : t.muted;
     return h_flex()
       .id(id)
-      .h(23)
+      .h(opts.h ?? 23)
       .px(opts.px ?? 9)
       .gap(4)
       .flex_none()
@@ -853,6 +1029,7 @@ export default class Kanban extends View {
       .cursor_pointer()
       .tooltip(tooltipText)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .active((s) => s.opacity(0.76))
       .on_mouse_down("left", stop)
       .on_click(onClick)
       .child(content);
@@ -871,6 +1048,7 @@ export default class Kanban extends View {
       .text_color(t.dim)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .active((s) => s.bg(t.selected))
       .on_mouse_down("left", stop)
       .on_click(onClick)
       .child(content);
@@ -882,6 +1060,7 @@ export default class Kanban extends View {
     const w = window();
     const allSpaces = spaces();
     const active = allSpaces.find((s) => s.active);
+    const hasRemoteSpaces = allSpaces.some((s) => Boolean(s.machine));
     const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
     const prio = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
     const query = String(shared(QUERY_KEY) ?? "");
@@ -923,7 +1102,7 @@ export default class Kanban extends View {
           .h(28)
           .px(9)
           .gap(6)
-          .max_w(168)
+          .max_w(hasRemoteSpaces && Boolean(active?.machine) ? 210 : 168)
           .flex_none()
           .items_center()
           .rounded(7)
@@ -933,6 +1112,7 @@ export default class Kanban extends View {
           .cursor_pointer()
           .tooltip(tr(lang, "spaceSwitcherTip"))
           .hover((s) => s.bg(t.hover).border_color(t.muted))
+          .active((s) => s.bg(t.selected))
           .on_mouse_down("left", stop)
           .on_click(() => this.openSpacePicker())
           .child(dot(active?.status ? (t[STATUS_META[active.status]?.token] ?? t.accent) : t.accent, 6))
@@ -945,6 +1125,7 @@ export default class Kanban extends View {
               .truncate()
               .child(active?.name ?? tr(lang, "noSpace")),
           )
+          .when(hasRemoteSpaces && Boolean(active?.machine), (el) => el.child(machineChip(t, active.machine)))
           .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).text_color(t.dim).flex_none()),
       )
       .child(
@@ -1081,6 +1262,7 @@ export default class Kanban extends View {
     const lang = getLang();
     const p = props() ?? {};
     const allSpaces = spaces();
+    const hasRemoteSpaces = allSpaces.some((s) => Boolean(s.machine));
 
     const row = (id, leading, label, trailing, active, onClick) =>
       h_flex()
@@ -1130,13 +1312,21 @@ export default class Kanban extends View {
           .children(
             allSpaces.map((s) => {
               const stToken = STATUS_META[s.status]?.token;
+              const trailing = h_flex()
+                .gap(6)
+                .items_center()
+                .flex_none()
+                .when(hasRemoteSpaces && Boolean(s.machine), (el) => el.child(machineChip(t, s.machine)))
+                .child(
+                  s.active
+                    ? svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)
+                    : div().text_size(10.5).text_color(t.dim).child(String((s.tabs ?? []).length)),
+                );
               return row(
                 `kb-sp-${s.id}`,
                 dot(stToken ? t[stToken] : s.active ? t.accent : t.dim, 6),
                 s.name,
-                s.active
-                  ? svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)
-                  : div().text_size(10.5).text_color(t.dim).child(String((s.tabs ?? []).length)),
+                trailing,
                 s.active,
                 () => run("space.select", { id: s.id }),
               );
@@ -1198,6 +1388,28 @@ export default class Kanban extends View {
         ? tr(lang, "dockRunningTotal", { space: spaceTabs.length, total: totalTabs })
         : tr(lang, "dockRunning", { n: spaceTabs.length });
     const stop = (_e, cx) => cx.stop_propagation();
+    const isCompact = normalizeDensity(shared(DENSITY_KEY)) === "compact";
+    const mode = this.currentWorkspaceMode();
+
+    const modeItem = (id, label, active, onClick) =>
+      h_flex()
+        .id(id)
+        .h(18)
+        .px(7)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(5)
+        .bg(active ? t.raised : t.background)
+        .text_size(10.5)
+        .font_medium()
+        .text_color(active ? t.foreground : t.muted)
+        .cursor_pointer()
+        .when(!active, (el) => el.hover((s) => s.text_color(t.foreground)))
+        .active((s) => s.bg(t.selected))
+        .on_mouse_down("left", stop)
+        .on_click(onClick)
+        .child(label);
 
     return h_flex()
       .size_full()
@@ -1218,7 +1430,7 @@ export default class Kanban extends View {
           .border_color(urgentStatus === "blocked" ? t.blocked : t.border)
           .child(
             urgentStatus === "working"
-              ? svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(900)
+              ? svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(750)
               : dot(badgeColor, 6),
           )
           .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(tr(lang, "dockLabel")))
@@ -1257,12 +1469,13 @@ export default class Kanban extends View {
                 .bg(isSelected ? t.raised : t.surface)
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover))
+                .active((s) => s.bg(t.selected))
                 .on_click(() => {
                   this.expandDock();
                   run("tab.select", { id: tb.id });
                 })
                 .when(status === "working", (el) =>
-                  el.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(900)),
+                  el.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(750)),
                 )
                 .when(status !== "working", (el) => el.child(dot(stColor, 6)))
                 .child(icon(lead?.program, 12, isSelected ? t.foreground : t.muted))
@@ -1322,12 +1535,44 @@ export default class Kanban extends View {
           .child(
             this.ghostIconBtn(
               t,
-              "kb-dock-toggle",
-              collapsed ? "mods/workspace-chrome/panel-bottom.svg" : "mods/workspace-chrome/chevron-down.svg",
-              tr(lang, collapsed ? "dockExpandTip" : "dockCollapseTip"),
-              () => this.toggleDock(),
-              { color: collapsed ? t.accent : t.dim },
+              "kb-density-toggle",
+              "mods/workspace-chrome/layers.svg",
+              tr(lang, isCompact ? "densityToComfortableTip" : "densityToCompactTip"),
+              (_e, cx) => {
+                setShared(DENSITY_KEY, isCompact ? "comfortable" : "compact");
+                cx.notify();
+              },
+              { size: 24, iconSize: 12, color: isCompact ? t.accent : t.dim },
             ),
+          )
+          .child(div().w(1).h(14).mx(2).bg(t.border).flex_none())
+          .child(
+            h_flex()
+              .id("kb-workspace-mode")
+              .h(24)
+              .p(2)
+              .gap(2)
+              .flex_none()
+              .items_center()
+              .rounded(7)
+              .bg(t.background)
+              .border(1)
+              .border_color(t.border)
+              .tooltip(tr(lang, "workspaceModeTip"))
+              .children([
+                modeItem("kb-mode-board", tr(lang, "modeBoard"), mode === "board", (_e, cx) => {
+                  this.setWorkspaceMode("board");
+                  cx.notify();
+                }),
+                modeItem("kb-mode-split", tr(lang, "modeSplit"), mode === "split", (_e, cx) => {
+                  this.setWorkspaceMode("split");
+                  cx.notify();
+                }),
+                modeItem("kb-mode-term", tr(lang, "modeTerm"), mode === "terminal", (_e, cx) => {
+                  this.setWorkspaceMode("terminal");
+                  cx.notify();
+                }),
+              ]),
           ),
       );
   }
@@ -1373,7 +1618,7 @@ export default class Kanban extends View {
             .items_center()
             .flex_none()
             .when(rawSt === "working", (s) =>
-              s.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(900)),
+              s.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(750)),
             )
             .when(rawSt !== "working", (s) => s.child(dot(stColor, 6)))
             .child(div().text_size(10.5).font_medium().text_color(stColor).child(tr(lang, stMeta.labelKey))),
@@ -1440,6 +1685,7 @@ export default class Kanban extends View {
         .text_color(active ? (activeColor ?? t.foreground) : t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .active((s) => s.bg(t.selected))
         .on_click(onClick)
         .child(label);
 
@@ -1462,6 +1708,7 @@ export default class Kanban extends View {
         .text_color(isPrimary ? t.solid_foreground : isDanger ? t.blocked : t.foreground)
         .cursor_pointer()
         .hover((s) => s.opacity(0.88))
+        .active((s) => s.opacity(0.76))
         .on_click(onClick)
         .child(label);
     };
@@ -1707,13 +1954,12 @@ export default class Kanban extends View {
       );
   }
 
-  renderCard(t, task, byId, agentList, paneList, termByAddr, spaceList, activeAddr, showSpaceTag) {
+  renderCard(t, task, byId, live, activeAddr, showSpaceTag, compact = false, spaceById = null) {
     const lang = getLang();
     const colIdx = COLUMNS.findIndex((c) => c.key === task.column);
     const prio = PRIORITIES.find((p) => p.key === task.priority) ?? PRIORITIES[1];
     const prioColor = t[prio.token] ?? t.dim;
     const unmet = unmetDepsOf(task, byId);
-    const live = matchLiveTask(task, agentList, paneList, termByAddr, spaceList);
     const stMeta = live?.status ? STATUS_META[live.status] : null;
     const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.accent;
     const isFocused = Boolean(live && (live.focused || (live.address && live.address === activeAddr)));
@@ -1738,6 +1984,14 @@ export default class Kanban extends View {
 
     const statusBadgeColor = isDoneCol ? t.working : stMeta ? stColor : live?.isAgent ? t.accent : t.muted;
 
+    const elapsedSince = resolveLiveElapsedSince(live, isDoneCol);
+    const elapsedLabel = elapsedSince === null ? "" : formatElapsedAge(elapsedSince);
+    const machineName = spaceById?.get(task.spaceId)?.machine ?? "";
+    const canPeek = !isDoneCol && live?.status === "blocked" && Boolean(live.address);
+    const pillH = compact ? 20 : 23;
+    const ghostSize = { size: compact ? 20 : 22, iconSize: compact ? 10.5 : 11 };
+    const pillPx = (base) => (compact ? 7 : base);
+
     return v_flex()
       .id(`kb-card-wrap-${task.id}`)
       .w_full()
@@ -1749,12 +2003,14 @@ export default class Kanban extends View {
           .id(`kb-card-${task.id}`)
           .w_full()
           .rounded(10)
-          .px(12)
-          .py(10)
-          .gap(7)
+          .px(compact ? 10 : 12)
+          .py(compact ? 7 : 10)
+          .gap(compact ? 4 : 7)
           .bg(isFocused ? t.raised : t.surface)
           .border(1)
           .border_color(live?.status === "blocked" ? t.blocked : isFocused ? t.accent : t.border)
+          .cursor_grab()
+          .when(this.dragTaskId === task.id, (el) => el.cursor_grabbing())
           .when(isDragging, (el) => el.opacity(0.42))
           .hover((s) => s.border_color(live?.status === "blocked" ? t.blocked : isFocused ? t.accent : t.muted).bg(t.raised))
           .on_mouse_down("left", (e, cx) => {
@@ -1808,6 +2064,7 @@ export default class Kanban extends View {
                   .flex_none()
                   .child(execName),
               )
+              .when(compact && Boolean(machineName), (el) => el.child(machineChip(t, machineName, 68)))
               .child(div().flex_1())
               .when(Boolean(statusLabel), (el) =>
                 el.child(
@@ -1816,10 +2073,13 @@ export default class Kanban extends View {
                     .items_center()
                     .flex_none()
                     .when(!isDoneCol && live?.status === "working", (s) =>
-                      s.child(svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(900)),
+                      s.child(svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(750)),
                     )
                     .when(isDoneCol || live?.status !== "working", (s) => s.child(dot(statusBadgeColor, 6)))
-                    .child(div().text_size(10.5).font_medium().text_color(statusBadgeColor).child(statusLabel)),
+                    .child(div().text_size(10.5).font_medium().text_color(statusBadgeColor).child(statusLabel))
+                    .when(Boolean(elapsedLabel), (s) =>
+                      s.child(div().text_size(10).text_color(t.dim).flex_none().child(`· ${elapsedLabel}`)),
+                    ),
                 ),
               ),
           )
@@ -1828,12 +2088,12 @@ export default class Kanban extends View {
             h_flex()
               .gap(8)
               .items_center()
-              .child(div().w(3).h(14).rounded(2).bg(isDoneCol ? t.ansi2 : prioColor).flex_none())
+              .child(div().w(3).h(compact ? 12 : 14).rounded(2).bg(isDoneCol ? t.ansi2 : prioColor).flex_none())
               .child(
                 div()
                   .flex_1()
                   .min_w(0)
-                  .text_size(13)
+                  .text_size(compact ? 12.5 : 13)
                   .font_semibold()
                   .text_color(isDoneCol ? t.muted : t.foreground)
                   .truncate()
@@ -1850,23 +2110,28 @@ export default class Kanban extends View {
                 .child(div().text_size(10.5).text_color(t.blocked).truncate().child(tr(lang, "blockedBy", { deps: unmet.join(", ") }))),
             ),
           )
-          .when((unmet.length === 0 || isDoneCol) && Boolean(task.description || (showSpaceTag && task.spaceName)), (el) =>
-            el.child(
-              h_flex()
-                .gap(6)
-                .items_center()
-                .when(Boolean(task.description), (s) =>
-                  s.child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(task.description.replace(/\s+/g, " "))),
-                )
-                .when(showSpaceTag && Boolean(task.spaceName), (s) =>
-                  s.child(div().text_size(10).text_color(t.dim).flex_none().child(task.spaceName)),
-                ),
-            ),
+          .when(
+            !compact &&
+              (unmet.length === 0 || isDoneCol) &&
+              Boolean(task.description || (showSpaceTag && task.spaceName) || machineName),
+            (el) =>
+              el.child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .when(Boolean(task.description), (s) =>
+                    s.child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(task.description.replace(/\s+/g, " "))),
+                  )
+                  .when(showSpaceTag && Boolean(task.spaceName), (s) =>
+                    s.child(div().text_size(10).text_color(t.dim).flex_none().child(task.spaceName)),
+                  )
+                  .when(Boolean(machineName), (s) => s.child(machineChip(t, machineName))),
+              ),
           )
           // Row 4: Quiet left icons + focused right action(s)
           .child(
             h_flex()
-              .pt(1)
+              .pt(compact ? 0 : 1)
               .gap(2)
               .items_center()
               .when(colIdx > 0 && !isDoneCol, (el) =>
@@ -1877,7 +2142,7 @@ export default class Kanban extends View {
                     "mods/workspace-chrome/chevron-left.svg",
                     tr(lang, "moveTo", { col: tr(lang, COLUMNS[colIdx - 1].labelKey) }),
                     (_e, cx) => this.stepTask(cx, task, -1),
-                    { size: 22, iconSize: 11 },
+                    ghostSize,
                   ),
                 ),
               )
@@ -1889,7 +2154,7 @@ export default class Kanban extends View {
                     "mods/workspace-chrome/chevron-right.svg",
                     tr(lang, "moveTo", { col: tr(lang, COLUMNS[colIdx + 1].labelKey) }),
                     (_e, cx) => this.stepTask(cx, task, 1),
-                    { size: 22, iconSize: 11 },
+                    ghostSize,
                   ),
                 ),
               )
@@ -1900,7 +2165,7 @@ export default class Kanban extends View {
                   "mods/workspace-chrome/square-pen.svg",
                   tr(lang, "editTask"),
                   () => this.openEditor(task),
-                  { size: 22, iconSize: 11 },
+                  ghostSize,
                 ),
               )
               .child(div().flex_1())
@@ -1912,7 +2177,7 @@ export default class Kanban extends View {
                     tr(lang, "closeTermBtn"),
                     tr(lang, "closeTermTip"),
                     () => closeLinkedTerminal(task),
-                    { kind: "warn", px: 8 },
+                    { kind: "warn", px: pillPx(8), h: pillH },
                   ),
                 ),
               )
@@ -1924,7 +2189,7 @@ export default class Kanban extends View {
                     tr(lang, "reopenBtn"),
                     tr(lang, "reopenTip"),
                     (_e, cx) => this.moveTask(cx, task.id, "todo"),
-                    { kind: "ghost", px: 8 },
+                    { kind: "ghost", px: pillPx(8), h: pillH },
                   ),
                 ),
               )
@@ -1936,7 +2201,19 @@ export default class Kanban extends View {
                     tr(lang, "sendToReview"),
                     tr(lang, "sendToReviewTip"),
                     (_e, cx) => this.moveTask(cx, task.id, "in_review"),
-                    { kind: "accent", px: 8 },
+                    { kind: "accent", px: pillPx(8), h: pillH },
+                  ),
+                ),
+              )
+              .when(canPeek, (el) =>
+                el.child(
+                  this.cardPillBtn(
+                    t,
+                    `kb-peek-${task.id}`,
+                    tr(lang, "peekBtn"),
+                    tr(lang, "peekTip"),
+                    () => run("terminal.peek", { terminal: live.address }),
+                    { kind: "blocked", px: pillPx(8), h: pillH },
                   ),
                 ),
               )
@@ -1958,7 +2235,7 @@ export default class Kanban extends View {
                         ? tr(lang, "waitTip", { deps: unmet.join(", ") })
                         : tr(lang, task.description ? "runTipPrompt" : "runTip", { executor: fullExecName }),
                     (_e, cx) => this.runOrFocusTask(cx, task, live, unmet),
-                    { kind: live || unmet.length === 0 ? "primary" : "dim", px: 9 },
+                    { kind: live || unmet.length === 0 ? "primary" : "dim", px: pillPx(9), h: pillH },
                   ),
                 ),
               ),
@@ -1990,11 +2267,36 @@ export default class Kanban extends View {
     });
 
     const linkedAddrs = new Set();
+    const liveByTaskId = new Map();
     for (const task of allTasks) {
       const m = matchLiveTask(task, agentList, paneList, termByAddr, spaceList);
-      if (m?.address) linkedAddrs.add(m.address);
+      if (m) {
+        liveByTaskId.set(task.id, m);
+        if (m.address) linkedAddrs.add(m.address);
+      }
     }
     const unlinkedAgents = agentList.filter((a) => !linkedAddrs.has(a.address));
+
+    const compact = normalizeDensity(shared(DENSITY_KEY)) === "compact";
+    const spaceById = new Map(spaceList.map((s) => [s.id, s]));
+
+    let hasActiveElapsed = false;
+    for (const task of filtered) {
+      const live = liveByTaskId.get(task.id) ?? null;
+      if (resolveLiveElapsedSince(live, task.column === "done") !== null) {
+        hasActiveElapsed = true;
+        break;
+      }
+    }
+    if (hasActiveElapsed && !checking() && window()?.visible !== false && !this.ageTickPending) {
+      this.ageTickPending = true;
+      this.ageTimer = cx.timer.after(30_000, (cx) => {
+        this.ageTickPending = false;
+        this.ageTimer = null;
+        if (this.disposed) return;
+        if (window()?.visible !== false) cx.notify();
+      });
+    }
 
     const urgentOrder = ["blocked", "working", "done", "idle"];
     setAgentOrder(urgentOrder.flatMap((st) => agentList.filter((a) => a.status === st).map((a) => a.address)));
@@ -2088,6 +2390,10 @@ export default class Kanban extends View {
                         .text_size(10.5)
                         .font_medium()
                         .text_color(colColor)
+                        .min_w(20)
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .flex_none()
                         .child(String(cards.length)),
                     )
@@ -2099,8 +2405,8 @@ export default class Kanban extends View {
                           "kb-add-todo",
                           "mods/workspace-chrome/plus.svg",
                           tr(lang, "addInTodoTip"),
-                          () => this.openEditor(null),
-                          { size: 22, iconSize: 12 },
+                          (_e, cx) => this.toggleQuickAdd(cx),
+                          { size: 22, iconSize: 12, color: this.quickAddOpen ? t.accent : t.dim },
                         ),
                       ),
                     )
@@ -2141,12 +2447,63 @@ export default class Kanban extends View {
                       .child(tr(lang, "dropInto", { col: colLabel })),
                   ),
                 )
+                .when(col.key === "todo" && this.quickAddOpen, (el) =>
+                  el.child(
+                    h_flex()
+                      .id("kb-quick-add")
+                      .w_full()
+                      .px(8)
+                      .py(6)
+                      .gap(5)
+                      .items_center()
+                      .rounded(10)
+                      .bg(t.surface)
+                      .border(1)
+                      .border_color(this.quickAddFocused ? t.accent : t.border)
+                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                      .on_key_down((e, cx) => {
+                        if (e.key !== "escape") return;
+                        this.closeQuickAdd();
+                        cx.stop_propagation();
+                        cx.notify();
+                      })
+                      .child(
+                        div()
+                          .flex_1()
+                          .min_w(0)
+                          .child(Input.new(this.activeQuickAddInput()).h(24).text_size(12).text_color(t.foreground)),
+                      )
+                      .child(
+                        this.ghostIconBtn(
+                          t,
+                          "kb-quick-add-expand",
+                          "mods/workspace-chrome/square-pen.svg",
+                          tr(lang, "quickAddOpenEditorTip"),
+                          (_e, cx) => this.openQuickAddEditor(cx),
+                          { size: 22, iconSize: 11 },
+                        ),
+                      )
+                      .child(
+                        this.ghostIconBtn(
+                          t,
+                          "kb-quick-add-close",
+                          "mods/workspace-chrome/x.svg",
+                          tr(lang, "quickAddCloseTip"),
+                          (_e, cx) => {
+                            this.closeQuickAdd();
+                            cx.notify();
+                          },
+                          { size: 22, iconSize: 10 },
+                        ),
+                      ),
+                  ),
+                )
                 .child(
                   v_flex()
                     .flex_1()
                     .min_h(0)
                     .overflow_y_scrollbar()
-                    .gap(8)
+                    .gap(compact ? 5 : 8)
                     .when(cards.length === 0, (el) =>
                       el.child(
                         div()
@@ -2167,12 +2524,11 @@ export default class Kanban extends View {
                           t,
                           task,
                           byId,
-                          agentList,
-                          paneList,
-                          termByAddr,
-                          spaceList,
+                          liveByTaskId.get(task.id) ?? null,
                           activeAddr,
                           scope === "all" && spaceList.length > 1,
+                          compact,
+                          spaceById,
                         ),
                       ),
                     ),
