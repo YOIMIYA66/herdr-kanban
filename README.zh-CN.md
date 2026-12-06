@@ -134,6 +134,23 @@
 
 > 需先安装 **Herdr Desktop**（已在 `herdr-app 0.1.18` + `herdr-core 0.1.23` 实测通过）。
 
+### 一键复制给 AI 自动安装
+
+直接复制以下提示词发给 **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI**，即可自动完成安装、校验并保护你现有的 Herdr 配置：
+
+```text
+请帮我把 YOIMIYA66/herdr-kanban 安装到本机的 Herdr Desktop 并完成校验：
+
+1. 检查本机已安装 Herdr Desktop（确认 `herdr-app --version` 及 `~/.config/herdr-app/` 或 `$HERDR_APP_HOME` 路径）。
+2. 克隆 `https://github.com/YOIMIYA66/herdr-kanban.git` 到本地目录。
+3. 按系统运行官方安装脚本：
+   - Windows：`pwsh -NoProfile -File .\scripts\install.ps1`
+   - macOS / Linux：`sh ./scripts/install.sh`
+4. 运行校验：`herdr-app check ~/.config/herdr-app/mods/kanban`（可选同时运行 `node --test tests/store.test.mjs` 跑本地单测）。
+5. 安全边界：不要覆盖现有的 `~/.config/herdr-app/keys.json` 或 `kanban-tasks.json`；如建议补充快捷键（`ctrl-shift-l`、`alt-n`、`alt-f`、`alt-d`），请先征得我确认再改 `keys.json`。
+6. 校验通过后，提醒我在 Herdr Desktop 的 Settings -> Look 或命令面板（`Ctrl+Shift+P` / `Cmd+Shift+P`）切换到 `kanban` 布局。
+```
+
 ### Windows（PowerShell 7+）
 
 ```powershell

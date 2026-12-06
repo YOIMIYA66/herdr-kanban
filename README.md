@@ -134,6 +134,23 @@ Every PR and push is checked automatically by [`.github/workflows/test.yml`](.gi
 
 > Requires **Herdr Desktop** (verified on `herdr-app 0.1.18` + `herdr-core 0.1.23`).
 
+### One-Click AI Install Prompt
+
+Copy and paste into **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI** to install, validate, and keep your existing Herdr config untouched:
+
+```text
+Please install and verify YOIMIYA66/herdr-kanban into my Herdr Desktop setup:
+
+1. Check that Herdr Desktop is installed (`herdr-app --version` or verify `~/.config/herdr-app/` / `$HERDR_APP_HOME`).
+2. Clone `https://github.com/YOIMIYA66/herdr-kanban.git` to a local workspace (or temp directory if I only want the installed mod).
+3. Run the platform installer:
+   - Windows: `pwsh -NoProfile -File .\scripts\install.ps1`
+   - macOS / Linux: `sh ./scripts/install.sh`
+4. Verify the installation with `herdr-app check ~/.config/herdr-app/mods/kanban` (and optionally `node --test tests/store.test.mjs`).
+5. Guardrails: do NOT overwrite `~/.config/herdr-app/keys.json` or existing `kanban-tasks.json`. Ask me before adding optional keybindings (`ctrl-shift-l`, `alt-n`, `alt-f`, `alt-d`) to `keys.json`.
+6. Once verified, remind me to switch to the `kanban` layout in Herdr Desktop via Settings -> Look or the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`).
+```
+
 ### Windows (PowerShell 7+)
 
 ```powershell
