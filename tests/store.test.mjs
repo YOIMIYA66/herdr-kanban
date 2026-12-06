@@ -22,6 +22,7 @@ import {
   duplicateTaskInStore,
   summarizeBoardActivity,
   formatWindowTitle,
+  moveBoardSelection,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -31,6 +32,51 @@ test("i18n en and zh dictionaries have identical key sets", () => {
   assert.deepEqual(zhKeys, enKeys);
   assert.equal(tr("zh", "blockedBy", { deps: "T-1" }), "等待前置：T-1");
   assert.equal(tr("en", "blockedBy", { deps: "T-1" }), "Waiting on T-1");
+});
+
+test("moveBoardSelection returns null on an empty board", () => {
+  const columns = [[], [], [], []];
+  for (const direction of ["up", "down", "left", "right"]) {
+    assert.equal(moveBoardSelection(columns, null, direction), null);
+    assert.equal(moveBoardSelection(columns, "T-404", direction), null);
+  }
+});
+
+test("moveBoardSelection selects the first card of the first non-empty column without a current selection", () => {
+  const columns = [[], [{ id: "T-2" }, { id: "T-3" }], [{ id: "T-4" }], []];
+  for (const currentTaskId of [null, "T-404"]) {
+    for (const direction of ["up", "down", "left", "right"]) {
+      assert.deepEqual(moveBoardSelection(columns, currentTaskId, direction), { taskId: "T-2", colIdx: 1, rowIdx: 0 });
+    }
+  }
+});
+
+test("moveBoardSelection moves vertically and clamps at column bounds", () => {
+  const columns = [[{ id: "T-1" }, { id: "T-2" }, { id: "T-3" }], [], [], []];
+  assert.deepEqual(moveBoardSelection(columns, "T-1", "down"), { taskId: "T-2", colIdx: 0, rowIdx: 1 });
+  assert.deepEqual(moveBoardSelection(columns, "T-2", "down"), { taskId: "T-3", colIdx: 0, rowIdx: 2 });
+  assert.deepEqual(moveBoardSelection(columns, "T-3", "down"), { taskId: "T-3", colIdx: 0, rowIdx: 2 });
+  assert.deepEqual(moveBoardSelection(columns, "T-2", "up"), { taskId: "T-1", colIdx: 0, rowIdx: 0 });
+  assert.deepEqual(moveBoardSelection(columns, "T-1", "up"), { taskId: "T-1", colIdx: 0, rowIdx: 0 });
+});
+
+test("moveBoardSelection skips empty columns and clamps the target row", () => {
+  const columns = [
+    [{ id: "T-1" }, { id: "T-2" }, { id: "T-3" }],
+    [],
+    [{ id: "T-4" }],
+    [{ id: "T-5" }, { id: "T-6" }],
+  ];
+  assert.deepEqual(moveBoardSelection(columns, "T-3", "right"), { taskId: "T-4", colIdx: 2, rowIdx: 0 });
+  assert.deepEqual(moveBoardSelection(columns, "T-4", "right"), { taskId: "T-5", colIdx: 3, rowIdx: 0 });
+  assert.deepEqual(moveBoardSelection(columns, "T-6", "left"), { taskId: "T-4", colIdx: 2, rowIdx: 0 });
+  assert.deepEqual(moveBoardSelection(columns, "T-4", "left"), { taskId: "T-1", colIdx: 0, rowIdx: 0 });
+});
+
+test("moveBoardSelection stays on the current card beyond horizontal board edges", () => {
+  const columns = [[{ id: "T-1" }, { id: "T-2" }], [], [], [{ id: "T-3" }]];
+  assert.deepEqual(moveBoardSelection(columns, "T-2", "left"), { taskId: "T-2", colIdx: 0, rowIdx: 1 });
+  assert.deepEqual(moveBoardSelection(columns, "T-3", "right"), { taskId: "T-3", colIdx: 3, rowIdx: 0 });
 });
 
 test("normalizeStore migrates v1 tasks cleanly to v2", () => {
@@ -407,7 +453,7 @@ test("card-menu move and run completions stay silent after the view closes", asy
   const moduleUrls = new Map([
     ["herdr", dataUrl(herdrSource)],
     ["gpui-kit", dataUrl("export class View {}; export const div = () => {}; export const svg = () => {}; export const image = () => {};")],
-    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {};")],
+    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {}; export class ScrollHandle {};")],
   ]);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
