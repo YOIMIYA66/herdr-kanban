@@ -16,6 +16,38 @@ export const PRIORITIES = [
 export const VALID_COLUMNS = new Set(COLUMNS.map((c) => c.key));
 export const VALID_PRIORITIES = new Set(PRIORITIES.map((p) => p.key));
 
+export function moveBoardSelection(columnsCards, currentTaskId, direction) {
+  let current = null;
+  for (let colIdx = 0; colIdx < columnsCards.length; colIdx += 1) {
+    const rowIdx = columnsCards[colIdx].findIndex((task) => task.id === currentTaskId);
+    if (rowIdx !== -1) {
+      current = { colIdx, rowIdx };
+      break;
+    }
+  }
+
+  if (!current) {
+    const colIdx = columnsCards.findIndex((cards) => cards.length > 0);
+    if (colIdx === -1) return null;
+    return { taskId: columnsCards[colIdx][0].id, colIdx, rowIdx: 0 };
+  }
+
+  let { colIdx, rowIdx } = current;
+  if (direction === "down") rowIdx = Math.min(rowIdx + 1, columnsCards[colIdx].length - 1);
+  else if (direction === "up") rowIdx = Math.max(rowIdx - 1, 0);
+  else if (direction === "left" || direction === "right") {
+    const step = direction === "right" ? 1 : -1;
+    for (let c = colIdx + step; c >= 0 && c < columnsCards.length; c += step) {
+      if (columnsCards[c].length === 0) continue;
+      colIdx = c;
+      rowIdx = Math.min(rowIdx, columnsCards[c].length - 1);
+      break;
+    }
+  }
+
+  return { taskId: columnsCards[colIdx][rowIdx].id, colIdx, rowIdx };
+}
+
 export function emptyStore() {
   return { version: 2, nextSeq: 1, tasks: [], archived: [] };
 }

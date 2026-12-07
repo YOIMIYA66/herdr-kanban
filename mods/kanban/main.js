@@ -2,7 +2,7 @@
 // Invariants: zero network requests, zero exec/hc calls, zero third-party deps, pure local JSON storage.
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   agents,
   spaces,
@@ -57,6 +57,7 @@ import {
   duplicateTaskInStore,
   summarizeBoardActivity,
   formatWindowTitle,
+  moveBoardSelection,
 } from "./store.js";
 
 const REV_KEY = "kanban.rev";
@@ -399,6 +400,12 @@ export default class Kanban extends View {
       return;
     }
 
+    if (this.role === "shortcuts") {
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      return;
+    }
+
     if (this.role === "ai-planner") {
       const p = props() ?? {};
       const lang = getLang();
@@ -441,6 +448,11 @@ export default class Kanban extends View {
       this.watchingChange = false;
       this.lastWindowTitle = null;
       this.lastBadgeText = undefined;
+      this.boardHandle = cx.focus_handle();
+      this.selectedTaskId = null;
+      this.colScrollHandles = checking()
+        ? null
+        : Object.fromEntries(COLUMNS.map((c) => [c.key, ScrollHandle.new()]));
     }
 
     if (!checking() && this.role === "board") {
@@ -475,6 +487,8 @@ export default class Kanban extends View {
           if (cmd === "new") this.openEditor(null);
           else if (cmd === "ai_plan") this.openAiPlanner();
           else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now());
+          else if (cmd === "focus") this.boardHandle?.focus();
+          else if (cmd === "shortcuts") this.openShortcutsOverlay();
           else if (cmd === "toggle_dock") this.toggleDock();
           else if (cmd === "lang") setShared(LANG_KEY, getLang() === "zh" ? "en" : "zh");
           cx.notify();
@@ -498,6 +512,10 @@ export default class Kanban extends View {
     this.externalNoticeTimer = null;
     this.externalNotice = null;
     this.undoSnapshot = null;
+    for (const h of Object.values(this.colScrollHandles ?? {})) {
+      try { h.release(); } catch {}
+    }
+    this.colScrollHandles = null;
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
@@ -879,6 +897,16 @@ export default class Kanban extends View {
       width: 540,
       height: 470,
       props: { role: "ai-planner", executors: this.executors, taskCount: this.store.tasks.length },
+    });
+  }
+
+  openShortcutsOverlay() {
+    openOverlay({
+      mod: "kanban",
+      kind: "dialog",
+      width: 460,
+      height: 556,
+      props: { role: "shortcuts" },
     });
   }
 
@@ -2787,6 +2815,110 @@ export default class Kanban extends View {
       );
   }
 
+  renderShortcuts(t) {
+    const lang = getLang();
+    const p = props() ?? {};
+    const keycap = (label) =>
+      h_flex()
+        .px(6)
+        .h(20)
+        .rounded(5)
+        .bg(t.background)
+        .border(1)
+        .border_color(t.border)
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .text_size(10.5)
+        .font_medium()
+        .text_color(t.foreground)
+        .child(label);
+    const row = (keys, labelKey) =>
+      h_flex()
+        .min_h(24)
+        .gap(8)
+        .items_center()
+        .child(h_flex().w(132).flex_none().gap(4).flex_wrap().children(keys.map((key) => keycap(key))))
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(tr(lang, labelKey)));
+    const group = (titleKey, rows) =>
+      v_flex()
+        .flex_none()
+        .gap(3)
+        .child(div().h(18).text_size(10.5).font_semibold().text_color(t.dim).child(tr(lang, titleKey)))
+        .children(rows.map((item) => row(item.keys, item.labelKey)));
+
+    const groups = [
+      {
+        titleKey: "shortcutGroupNavigation",
+        rows: [
+          { keys: ["↑ ↓ ← →", "h j k l"], labelKey: "shortcutSelectCard" },
+          { keys: ["Shift + ← / →"], labelKey: "shortcutMoveCard" },
+          { keys: ["Esc"], labelKey: "shortcutClearSelection" },
+        ],
+      },
+      {
+        titleKey: "shortcutGroupCardActions",
+        rows: [
+          { keys: ["Enter"], labelKey: "shortcutRunFocus" },
+          { keys: ["p"], labelKey: "shortcutPeekBlocked" },
+          { keys: ["e"], labelKey: "shortcutEditCard" },
+          { keys: [tr(lang, "shortcutRightClick")], labelKey: "shortcutCardMenu" },
+        ],
+      },
+      {
+        titleKey: "shortcutGroupBoardViews",
+        rows: [
+          { keys: ["n"], labelKey: "shortcutQuickAdd" },
+          { keys: ["a"], labelKey: "shortcutAiPlanner" },
+          { keys: ["/"], labelKey: "shortcutSearch" },
+          { keys: ["1 / 2 / 3"], labelKey: "shortcutWorkspaceModes" },
+          { keys: ["c"], labelKey: "shortcutDensity" },
+          { keys: ["Ctrl/⌘ + Z"], labelKey: "shortcutUndoExternal" },
+          { keys: ["?"], labelKey: "shortcutOpenShortcuts" },
+        ],
+      },
+    ];
+
+    return v_flex()
+      .id("kanban-shortcuts")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        const key = String(e.key ?? "").toLowerCase();
+        if (key === "escape" || key === "?" || String(e.key_char ?? "") === "?" || (e.modifiers?.shift && key === "/")) {
+          closeOverlay(p.overlay);
+          cx.stop_propagation();
+        }
+      })
+      .size_full()
+      .p(20)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .items_center()
+          .pb(10)
+          .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "shortcutsTitle")))
+          .child(
+            div()
+              .text_size(11)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .hover((s) => s.text_color(t.foreground))
+              .on_mouse_down("left", () => closeOverlay(p.overlay))
+              .child("Esc"),
+          ),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .pr(4)
+          .gap(10)
+          .children(groups.map((item) => group(item.titleKey, item.rows))),
+      );
+  }
+
   renderCard(t, task, byId, live, activeAddr, showSpaceTag, compact = false, spaceById = null) {
     const lang = getLang();
     const colIdx = COLUMNS.findIndex((c) => c.key === task.column);
@@ -2796,6 +2928,7 @@ export default class Kanban extends View {
     const stMeta = live?.status ? STATUS_META[live.status] : null;
     const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.accent;
     const isFocused = Boolean(live && (live.focused || (live.address && live.address === activeAddr)));
+    const isSelected = this.selectedTaskId === task.id;
     const isDoneCol = task.column === "done";
     const isDragging =
       this.dragTaskId === task.id &&
@@ -2841,20 +2974,29 @@ export default class Kanban extends View {
           .px(compact ? 10 : 12)
           .py(compact ? 7 : 10)
           .gap(compact ? 4 : 7)
-          .bg(isFocused ? t.raised : t.surface)
+          .bg(isFocused || (isSelected && live?.status !== "blocked") ? t.raised : t.surface)
           .border(1)
-          .border_color(live?.status === "blocked" ? t.blocked : isFocused ? t.accent : t.border)
+          .border_color(live?.status === "blocked" ? t.blocked : isSelected || isFocused ? t.accent : t.border)
           .cursor_grab()
           .spring("opacity", { response: 160, damping: 1 })
           .when(this.dragTaskId === task.id, (el) => el.cursor_grabbing())
           .when(isDragging, (el) => el.opacity(0.42))
-          .hover((s) => s.border_color(live?.status === "blocked" ? t.blocked : isFocused ? t.accent : t.muted).bg(t.raised))
+          .when(isSelected && (isFocused || live?.status === "blocked"), (el) => el.shadow_xs())
+          .hover((s) =>
+            s.border_color(live?.status === "blocked" ? t.blocked : isSelected || isFocused ? t.accent : t.muted).bg(t.raised),
+          )
           .on_mouse_down("left", (e, cx) => {
             if (e.click_count >= 2) {
               this.clearDragState();
+              cx.stop_propagation();
               this.openEditor(task);
               return;
             }
+            if (this.selectedTaskId !== task.id) {
+              this.selectedTaskId = task.id;
+              cx.notify();
+            }
+            this.boardHandle?.focus();
             this.dragArmedId = task.id;
             this.dragArmedCol = task.column;
             this.dragStartPos = e.position ? { x: e.position.x, y: e.position.y } : null;
@@ -3078,6 +3220,111 @@ export default class Kanban extends View {
       );
   }
 
+  handleBoardKeyDown(e, cx, filtered, liveByTaskId, byId) {
+    if (this.quickAddOpen && this.quickAddFocused) return;
+
+    const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
+    const shift = Boolean(e.modifiers?.shift);
+    const alt = Boolean(e.modifiers?.alt);
+    const key = String(e.key ?? "").toLowerCase();
+    const ch = String(e.key_char ?? "");
+
+    if (mod && !shift && key === "z" && this.undoSnapshot) {
+      this.undoExternalUpdate(cx);
+      cx.stop_propagation();
+      return;
+    }
+    if (mod || alt) return;
+
+    const selectedTask = filtered.find((task) => task.id === this.selectedTaskId) ?? null;
+    const selectedLive = selectedTask ? liveByTaskId.get(selectedTask.id) ?? null : null;
+    const selectedUnmet = selectedTask ? unmetDepsOf(selectedTask, byId) : [];
+
+    if (shift && (key === "arrowleft" || key === "h" || key === "arrowright" || key === "l")) {
+      if (selectedTask) this.stepTask(cx, selectedTask, key === "arrowleft" || key === "h" ? -1 : 1);
+      cx.stop_propagation();
+      return;
+    }
+
+    const direction =
+      key === "arrowdown" || key === "j"
+        ? "down"
+        : key === "arrowup" || key === "k"
+          ? "up"
+          : !shift && (key === "arrowleft" || key === "h")
+            ? "left"
+            : !shift && (key === "arrowright" || key === "l")
+              ? "right"
+              : null;
+    if (direction) {
+      const columnsCards = COLUMNS.map((col) => filtered.filter((task) => task.column === col.key));
+      const target = moveBoardSelection(columnsCards, this.selectedTaskId, direction);
+      if (target) {
+        this.selectedTaskId = target.taskId;
+        this.colScrollHandles?.[COLUMNS[target.colIdx].key]?.scroll_to_item(target.rowIdx);
+        cx.notify();
+      }
+      cx.stop_propagation();
+      return;
+    }
+
+    if (key === "enter" && selectedTask) {
+      if (selectedTask.column === "done") this.openEditor(selectedTask);
+      else this.runOrFocusTask(cx, selectedTask, selectedLive, selectedUnmet);
+      cx.stop_propagation();
+      return;
+    }
+    if (key === "p" && selectedTask && selectedLive?.status === "blocked" && selectedLive.address) {
+      run("terminal.peek", { terminal: selectedLive.address });
+      cx.stop_propagation();
+      return;
+    }
+    if (key === "e" && selectedTask) {
+      this.openEditor(selectedTask);
+      cx.stop_propagation();
+      return;
+    }
+    if (key === "n") {
+      this.toggleQuickAdd(cx);
+      cx.stop_propagation();
+      return;
+    }
+    if (key === "a") {
+      this.openAiPlanner();
+      cx.stop_propagation();
+      return;
+    }
+    if (key === "?" || ch === "?" || (shift && key === "/")) {
+      this.openShortcutsOverlay();
+      cx.stop_propagation();
+      return;
+    }
+    if (key === "/" && !shift && ch !== "?") {
+      setShared(FOCUS_SEARCH_KEY, Date.now());
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    if (key === "1" || key === "2" || key === "3") {
+      this.setWorkspaceMode(key === "1" ? "board" : key === "2" ? "split" : "terminal");
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    if (key === "c") {
+      const compact = normalizeDensity(shared(DENSITY_KEY)) === "compact";
+      setShared(DENSITY_KEY, compact ? "comfortable" : "compact");
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    if (key === "escape" && this.selectedTaskId) {
+      this.selectedTaskId = null;
+      cx.stop_propagation();
+      cx.notify();
+    }
+  }
+
   renderBoard(t, cx) {
     this.syncIfStale(cx);
     const lang = getLang();
@@ -3166,6 +3413,10 @@ export default class Kanban extends View {
       : "";
 
     return v_flex()
+      .id("kb-board-root")
+      .track_focus(this.boardHandle)
+      .on_key_down((e, cx) => this.handleBoardKeyDown(e, cx, filtered, liveByTaskId, byId))
+      .on_mouse_down("left", () => this.boardHandle?.focus())
       .size_full()
       .bg(t.canvas)
       .on_mouse_up("left", (_e, cx) => clearDrag(cx))
@@ -3314,6 +3565,7 @@ export default class Kanban extends View {
                       .on_key_down((e, cx) => {
                         if (e.key !== "escape") return;
                         this.closeQuickAdd();
+                        this.boardHandle?.focus();
                         cx.stop_propagation();
                         cx.notify();
                       })
@@ -3353,6 +3605,7 @@ export default class Kanban extends View {
                     .flex_1()
                     .min_h(0)
                     .overflow_y_scrollbar()
+                    .when(Boolean(this.colScrollHandles?.[col.key]), (el) => el.track_scroll(this.colScrollHandles[col.key]))
                     .gap(compact ? 5 : 8)
                     .when(cards.length === 0, (el) =>
                       el.child(
@@ -3489,6 +3742,7 @@ export default class Kanban extends View {
     if (this.role === "pane") return this.renderPaneHeader(t);
     if (this.role === "editor") return this.renderEditor(t, cx);
     if (this.role === "ai-planner") return this.renderAiPlanner(t, cx);
+    if (this.role === "shortcuts") return this.renderShortcuts(t);
     return this.renderBoard(t, cx);
   }
 }
