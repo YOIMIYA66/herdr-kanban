@@ -4,11 +4,11 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — v1.0.0 Release Candidate
+## [Unreleased]
 
-`v1.0.0` has **not** been tagged yet. This section summarizes the current state of `main` and becomes the `1.0.0` entry when the release is tagged.
+## [1.0.0] - 2026-12-07
 
-Verified on Herdr Desktop `herdr-app 0.1.20` with `herdr-core` (`hc 0.1.23`).
+First stable release. Verified on Herdr Desktop `herdr-app 0.1.20` with `herdr-core` (`hc 0.1.23`).
 
 ### Added
 
@@ -20,9 +20,9 @@ Verified on Herdr Desktop `herdr-app 0.1.20` with `herdr-core` (`hc 0.1.23`).
 - **v1.3 — Herdr `0.1.20` seamless sheet** — the terminal dock became a Seamless Fused Sheet with four initial native `Settings › Look` options (`Pane gaps`, `Inactive pane fade`, `Space marks`, `Card density`), embedded bare `Files` / `Changes` inspector drawers, window-wide drag safety, dynamic WCAG pane-header ink colors, `AgentInfo.since` elapsed age, and conditional `WSL · <distro>` badges (#9).
 - **v1.3 — native GPUI motion** — the `Motion` (`Smooth` / `Reduced`) Look option, spring-animated sliding thumbs on all four segmented controls, a zoom-accurate `2px` header completion hairline, spring shells for Quick-Add / drop slots / the Undo strip, breathing dots on blocked indicators, and hover-revealed card footer icons (#10).
 - **v1.3 — Multi-Agent Flow & anchored Space switcher** — the `Blocked card preview` Look option, `Space` Quick-Look with clickable DAG chips and a live terminal snapshot, 1-click Reviewer handoff, native Git Worktree launch through Herdr's `worktree` dialog, the Archive Browser with restore, the first-run welcome card, Task Editor file drag-and-drop, and the anchored downward Space switcher with `chevron-up.svg` (#11).
-- **v1.4 — 10-step unified undo stack** — `Ctrl/⌘ + Z` and `kanban.undo` now cover moves, drags, reorders, create, edit, delete, duplicate, unlink, archive / restore / delete / clear, starter tasks, handoff, worktree launch, run, and external `watchFolder` updates. The stack is kept in memory on the board view only; just `{ rev, kind, id, count }` metadata passes through `shared()`, and no store snapshot is persisted to `shared.json`.
+- **v1.4 — 10-step unified undo stack** — `Ctrl/⌘ + Z` and `kanban.undo` now cover moves, drags, reorders, create, edit, delete, duplicate, unlink, archive / restore / delete / clear, starter tasks, handoff, worktree launch, run, and external `watchFolder` updates. The stack is kept in memory on the board view only; just `{ rev, kind, id, count }` metadata passes through `shared()`, and no store snapshot is persisted to `shared.json` (#12).
 - **Command Palette** — all 12 commands are declared in `mods/kanban/mod.json`: `kanban.new`, `kanban.ai_plan`, `kanban.search`, `kanban.spaces`, `kanban.toggle_changes`, `kanban.toggle_files`, `kanban.shortcuts`, `kanban.toggle_dock`, `kanban.toggle_density`, `kanban.archive`, `kanban.undo`, `kanban.lang`.
-- **Release documentation** — sanitized `0.1.20` screenshots (dark / light, English / 简体中文) in `docs/` and an updated `preview.png`, refreshed bilingual READMEs and gallery recipes, this changelog, and `CONTRIBUTING.md`.
+- **Release documentation** — sanitized `0.1.20` screenshots (dark / light, English / 简体中文) in `docs/` and an updated `preview.png`, refreshed bilingual READMEs and gallery recipes, this changelog, and `CONTRIBUTING.md` (#12).
 
 ### Changed
 
