@@ -23,7 +23,7 @@ if ((Test-Path -LiteralPath $dstLayout) -or (Test-Path -LiteralPath $dstMod)) {
 
 Copy-Item -LiteralPath (Join-Path $repoRoot 'layouts\kanban.json') -Destination $dstLayout -Force
 New-Item -ItemType Directory -Force -Path $dstMod | Out-Null
-foreach ($file in @('mod.json', 'main.js', 'i18n.js', 'store.js', 'preview.svg', 'sparkle.svg')) {
+foreach ($file in @('mod.json', 'main.js', 'i18n.js', 'store.js', 'preview.svg', 'sparkle.svg', 'chevron-up.svg')) {
   Copy-Item -LiteralPath (Join-Path $repoRoot "mods\kanban\$file") -Destination (Join-Path $dstMod $file) -Force
 }
 

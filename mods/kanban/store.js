@@ -372,6 +372,182 @@ export function buildTabName(task) {
   return `${task.id} ${short}`;
 }
 
+export function extractTerminalTailLines(rowsResult, maxLines = 6) {
+  if (!rowsResult || !Array.isArray(rowsResult.rows)) return null;
+  const lines = [];
+  let current = "";
+  let hasCurrent = false;
+  let continuation = false;
+  for (const row of rowsResult.rows) {
+    const text = (Array.isArray(row?.cells) ? row.cells : []).map((cell) => cell?.text ?? "").join("");
+    if (hasCurrent && continuation) current += text;
+    else {
+      if (hasCurrent) lines.push(current);
+      current = text;
+      hasCurrent = true;
+    }
+    continuation = row?.wrapped === true;
+  }
+  if (hasCurrent) lines.push(current);
+  const limit = Math.max(0, Math.floor(Number(maxLines) || 0));
+  const cleaned = lines
+    .map((line) => line.replace(/\s+$/g, ""))
+    .filter((line) => line.trim().length > 0)
+    .map((line) => line.slice(0, 200));
+  return limit > 0 ? cleaned.slice(-limit) : [];
+}
+
+export function findUnblockedDependents(tasks, taskId) {
+  return (Array.isArray(tasks) ? tasks : []).filter(
+    (task) => task?.id !== taskId && Array.isArray(task?.dependsOn) && task.dependsOn.includes(taskId),
+  );
+}
+
+export function pickDefaultReviewer(executors, builderRole) {
+  const installed = (Array.isArray(executors) ? executors : []).filter(
+    (executor) => executor?.installed && executor.key !== "shell",
+  );
+  return installed.find((executor) => executor.key !== builderRole) ?? installed[0] ?? null;
+}
+
+export function buildReviewTabName(task) {
+  const shortTitle = String(task.title ?? "").replace(/\s+/g, " ").trim().slice(0, 22);
+  return `${task.id} [Review] ${shortTitle}`;
+}
+
+export function buildReviewerPrompt(task, focusNote = "") {
+  const notes = String(task.description ?? "").trim();
+  const focus = String(focusNote ?? "").trim();
+  return [
+    `Review task ${task.id}: ${task.title}`,
+    "",
+    "Original task prompt notes:",
+    notes || "(none provided)",
+    ...(focus ? ["", "Review focus:", focus] : []),
+    "",
+    "Review the uncommitted and branch changes for this task. Verify correctness, edge cases, and relevant tests.",
+    "Report concise, actionable findings with file references and severity; do not modify files unless explicitly asked.",
+  ].join("\n");
+}
+
+export function buildWorktreeBranchName(task) {
+  const idLower = String(task.id ?? "").trim().toLowerCase();
+  const slug = String(task.title ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const branch = slug ? `task/${idLower}-${slug}` : `task/${idLower}`;
+  return branch.slice(0, 48).replace(/-+$/g, "");
+}
+
+export function filterArchivedTasks(archived, query = "") {
+  const q = String(query ?? "").trim().toLowerCase();
+  return (Array.isArray(archived) ? archived : []).filter((task) => {
+    if (!q) return true;
+    return [task.id, task.title, task.description, task.spaceName, task.role]
+      .map((value) => String(value ?? ""))
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
+export function restoreArchivedTask(data, taskId, now = Date.now()) {
+  const index = data.archived.findIndex((task) => task.id === taskId);
+  if (index === -1) return null;
+  const [task] = data.archived.splice(index, 1);
+  const activeIds = new Set(data.tasks.map((item) => item.id));
+  task.column = "todo";
+  task.tabName = "";
+  task.updatedAt = now;
+  task.dependsOn = (task.dependsOn ?? []).filter((depId) => activeIds.has(depId));
+  data.tasks.unshift(task);
+  return task;
+}
+
+export function removeArchivedTask(data, taskId) {
+  const index = data.archived.findIndex((task) => task.id === taskId);
+  if (index === -1) return false;
+  data.archived.splice(index, 1);
+  return true;
+}
+
+export function buildStarterTasks({ lang = "en", space = null, folder = "", executors = [], now = Date.now() } = {}) {
+  const roles = (Array.isArray(executors) ? executors : [])
+    .filter((executor) => executor?.installed && executor.key !== "shell")
+    .slice(0, 2)
+    .map((executor) => executor.key);
+  if (roles.length === 0) roles.push("shell");
+  const zh = lang === "zh";
+  const content = zh
+    ? [
+        ["梳理当前项目结构", "使用项目工具检查入口、模块边界与现有测试。\n\n- 记录关键目录\n- 标出可复用的模块\n- 用简短 Markdown 总结发现", "high"],
+        ["补充核心流程测试", "等待 **T-1** 完成后，为主要流程补充回归测试。\n\n1. 覆盖成功路径\n2. 覆盖一个边界条件\n3. 运行现有测试套件", "medium"],
+        ["评审看板交互", "检查当前分支的未提交变更，重点关注键盘导航、空状态和错误处理。\n\n请给出简洁、可执行的评审意见。", "medium"],
+        ["整理项目说明", "更新项目中的使用说明与常用命令。\n\n- 保持示例准确\n- 避免引入外部依赖", "low"],
+      ]
+    : [
+        ["Map the project structure", "Inspect entry points, module boundaries, and existing tests with project tools.\n\n- Record key directories\n- Identify reusable modules\n- Summarize findings in concise Markdown", "high"],
+        ["Add core flow coverage", "After **T-1** is complete, add regression coverage for the main flow.\n\n1. Cover the golden path\n2. Cover one edge case\n3. Run the existing test suite", "medium"],
+        ["Review board interactions", "Review uncommitted branch changes, focusing on keyboard navigation, empty states, and error handling.\n\nReturn concise, actionable findings.", "medium"],
+        ["Tidy project guidance", "Refresh usage notes and common commands in the project documentation.\n\n- Keep examples accurate\n- Avoid external dependencies", "low"],
+      ];
+  return content.map(([title, description, priority], index) => ({
+    id: `T-${index + 1}`,
+    title,
+    description,
+    column: ["in_progress", "todo", "in_review", "done"][index],
+    priority,
+    role: roles[index % roles.length],
+    spaceId: space?.id ?? "",
+    spaceName: space?.name ?? "",
+    folder: String(folder ?? ""),
+    dependsOn: index === 1 ? ["T-1"] : [],
+    tabName: "",
+    runCount: 0,
+    createdAt: now + index,
+    updatedAt: now + index,
+  }));
+}
+
+export function appendDroppedPathsToPrompt(currentDesc, paths, baseFolder = "") {
+  const original = String(currentDesc ?? "");
+  const normalize = (value) => String(value ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = normalize(baseFolder);
+  const windowsPath = (value) => /^[a-zA-Z]:(?:\/|$)/.test(value);
+  const droppedPaths = Array.isArray(paths) ? paths : [];
+  const windowsContext = windowsPath(base) || droppedPaths.some((path) => windowsPath(normalize(path)));
+  const comparisonKey = (value) => (windowsContext ? value.toLowerCase() : value);
+  const baseKey = windowsPath(base) ? base.toLowerCase() : base;
+  const seen = new Set();
+  const additions = [];
+  const normalizedDesc = original.replace(/\\/g, "/");
+  const existingPaths = new Set();
+  for (const match of normalizedDesc.matchAll(/`([^`\r\n]+)`/g)) {
+    existingPaths.add(comparisonKey(normalize(match[1])));
+  }
+  for (const rawPath of droppedPaths) {
+    let path = normalize(rawPath);
+    if (!path) continue;
+    const pathKey = windowsPath(base) ? path.toLowerCase() : path;
+    if (base && (pathKey === baseKey || pathKey.startsWith(`${baseKey}/`))) {
+      path = pathKey === baseKey ? "" : path.slice(base.length + 1);
+    }
+    path = path.replace(/^\.\//, "");
+    if (!path) continue;
+    const dedupeKey = comparisonKey(path);
+    if (seen.has(dedupeKey) || existingPaths.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    additions.push(`- \`${path}\``);
+  }
+  if (additions.length === 0) return { text: original, addedCount: 0 };
+  const prefix = original.trimEnd();
+  const hasFilesHeading = /^Files:\s*$/m.test(prefix);
+  const separator = prefix ? (hasFilesHeading ? "\n" : "\n\n") : "";
+  const heading = hasFilesHeading ? "" : "Files:\n";
+  return { text: `${prefix}${separator}${heading}${additions.join("\n")}`, addedCount: additions.length };
+}
+
 export const WORKSPACE_MODES = ["board", "split", "terminal"];
 
 export function normalizeWorkspaceMode(raw) {
@@ -398,6 +574,46 @@ export function computeSegmentedThumbGeometry(widths, activeIndex, gap = 2) {
 export function normalizeHeaderWidth(width, zoom = 1) {
   const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   return Math.max(0, Math.round((width ?? 0) / safeZoom));
+}
+
+export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macInset = 14, zoom = 1 } = {}) {
+  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const safeInset = typeof macInset === "number" && Number.isFinite(macInset) && macInset >= 0 ? macInset : 14;
+  const cardWidth = 256;
+  const padX = 8;
+  const padTop = 2;
+  const padBottom = 16;
+  const gapY = 5;
+
+  const rows = Math.max(1, Math.min(6, Math.max(0, Math.floor(Number(spaceCount) || 0))));
+  const listHeight = rows * 32 + Math.max(0, rows - 1) * 2;
+  // border(2) + padding(12) + heading(22) + list + divider(9) + actions(62) + gaps(6) + rounding(2)
+  const cardHeight = 2 + 12 + 22 + listHeight + 9 + 62 + 6 + 2;
+
+  const hasBounds =
+    bounds &&
+    Number.isFinite(Number(bounds.x)) &&
+    Number.isFinite(Number(bounds.y)) &&
+    Number.isFinite(Number(bounds.height));
+  const triggerLeft = hasBounds ? Number(bounds.x) : (safeInset + 23.5) * safeZoom;
+  const triggerBottom = hasBounds ? Number(bounds.y) + Number(bounds.height) : 40 * safeZoom;
+
+  const desiredX = triggerLeft - padX * safeZoom;
+  const overlayX = Math.max(0, Math.round(desiredX));
+  const padLeft = Math.max(0, Math.round((triggerLeft - overlayX) / safeZoom));
+  const overlayY = Math.max(0, Math.round(triggerBottom + (gapY - padTop) * safeZoom));
+
+  return {
+    at: { x: overlayX, y: overlayY },
+    cardWidth,
+    cardHeight,
+    padLeft,
+    padRight: padX,
+    padTop,
+    padBottom,
+    overlayWidth: cardWidth + padLeft + padX,
+    overlayHeight: cardHeight + padTop + padBottom,
+  };
 }
 
 export function computeCompletionProgress(tasks, trackWidth) {

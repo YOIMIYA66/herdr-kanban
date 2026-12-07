@@ -21,6 +21,12 @@
       "words": "find filter query"
     },
     {
+      "title": "Kanban: Switch Space",
+      "command": "kanban.spaces",
+      "group": "Kanban",
+      "words": "space workspace project folder switch"
+    },
+    {
       "title": "Kanban: Toggle Changes Diff",
       "command": "kanban.toggle_changes",
       "group": "Kanban",
@@ -49,6 +55,12 @@
       "command": "kanban.toggle_density",
       "group": "Kanban",
       "words": "compact comfortable density"
+    },
+    {
+      "title": "Kanban: Browse Archived Tasks",
+      "command": "kanban.archive",
+      "group": "Kanban",
+      "words": "archive history done restore"
     },
     {
       "title": "Kanban: Switch Language (EN/中文)",

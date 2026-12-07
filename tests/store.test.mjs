@@ -30,7 +30,19 @@ import {
   normalizeMotionMode,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
+  computeSpacePickerLayout,
   computeCompletionProgress,
+  extractTerminalTailLines,
+  findUnblockedDependents,
+  pickDefaultReviewer,
+  buildReviewTabName,
+  buildReviewerPrompt,
+  buildWorktreeBranchName,
+  filterArchivedTasks,
+  restoreArchivedTask,
+  removeArchivedTask,
+  buildStarterTasks,
+  appendDroppedPathsToPrompt,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -416,6 +428,161 @@ test("duplicateTaskInStore inserts a clean Todo copy and preserves task content"
   assert.equal(store.nextSeq, 9);
 });
 
+test("extractTerminalTailLines reconstructs wrapped rows and returns a clean bounded tail", () => {
+  assert.equal(extractTerminalTailLines(null), null);
+  assert.equal(extractTerminalTailLines({}), null);
+  assert.deepEqual(extractTerminalTailLines({ total: 0, rows: [] }), []);
+  const rowsResult = {
+    total: 8,
+    rows: [
+      { cells: [{ text: "first" }], wrapped: false },
+      { cells: [{ text: "wrap" }, { text: "ped" }], wrapped: true },
+      { cells: [{ text: " line   " }], wrapped: false },
+      { cells: [{ text: "   " }], wrapped: false },
+      { cells: [{ text: "third" }], wrapped: false },
+      { cells: [{ text: "fourth" }], wrapped: false },
+    ],
+  };
+  assert.deepEqual(extractTerminalTailLines(rowsResult, 2), ["third", "fourth"]);
+  assert.deepEqual(extractTerminalTailLines(rowsResult), ["first", "wrapped line", "third", "fourth"]);
+  assert.deepEqual(extractTerminalTailLines({ rows: [{ cells: [{ text: "x".repeat(240) }] }] }), ["x".repeat(200)]);
+});
+
+test("findUnblockedDependents returns direct dependents without the source task", () => {
+  const tasks = [
+    { id: "T-1", dependsOn: ["T-1"] },
+    { id: "T-2", dependsOn: ["T-1"] },
+    { id: "T-3", dependsOn: ["T-2"] },
+    { id: "T-4", dependsOn: ["T-1", "T-3"] },
+  ];
+  assert.deepEqual(findUnblockedDependents(tasks, "T-1").map((task) => task.id), ["T-2", "T-4"]);
+  assert.deepEqual(findUnblockedDependents(tasks, "T-404"), []);
+});
+
+test("pickDefaultReviewer prefers another installed agent and handles fallback cases", () => {
+  const executors = [
+    { key: "claude", installed: true },
+    { key: "codex", installed: true },
+    { key: "shell", installed: true },
+    { key: "offline", installed: false },
+  ];
+  assert.equal(pickDefaultReviewer(executors, "claude").key, "codex");
+  assert.equal(pickDefaultReviewer(executors, "gemini").key, "claude");
+  assert.equal(pickDefaultReviewer([executors[0], executors[2]], "claude").key, "claude");
+  assert.equal(pickDefaultReviewer([executors[2], executors[3]], "claude"), null);
+  assert.equal(pickDefaultReviewer([], "claude"), null);
+});
+
+test("buildReviewTabName and buildReviewerPrompt produce a linked structured review request", () => {
+  const task = {
+    id: "T-12",
+    title: "  Audit   permission guardrails with extra detail  ",
+    description: "Check authorization boundaries.",
+  };
+  const tabName = buildReviewTabName(task);
+  assert.equal(tabName, "T-12 [Review] Audit permission guard");
+  assert.ok(tabName.startsWith("T-12 "));
+  const prompt = buildReviewerPrompt(task, "Focus on symlink handling.");
+  assert.ok(prompt.includes("T-12"));
+  assert.ok(prompt.includes(task.title));
+  assert.ok(prompt.includes(task.description));
+  assert.ok(prompt.includes("Focus on symlink handling."));
+  assert.match(prompt, /uncommitted and branch changes/i);
+  assert.match(prompt, /edge cases.*tests/i);
+  assert.match(prompt, /concise, actionable findings/i);
+  assert.ok(buildReviewerPrompt({ ...task, description: "" }).includes("(none provided)"));
+});
+
+test("buildWorktreeBranchName slugs ASCII, handles Unicode fallback, and caps length", () => {
+  assert.equal(buildWorktreeBranchName({ id: "T-3", title: "Audit Permission Guardrails" }), "task/t-3-audit-permission-guardrails");
+  assert.equal(buildWorktreeBranchName({ id: "T-4", title: "Fix API: retries & backoff!" }), "task/t-4-fix-api-retries-backoff");
+  assert.equal(buildWorktreeBranchName({ id: "T-5", title: "权限审查" }), "task/t-5");
+  const long = buildWorktreeBranchName({ id: "T-6", title: "a very long task title ".repeat(8) });
+  assert.equal(long.length, 48);
+  assert.equal(long.endsWith("-"), false);
+});
+
+test("archive helpers filter, restore with clean dependencies, and remove tasks", () => {
+  const data = normalizeStore({
+    tasks: [{ id: "T-1", title: "Active", column: "done" }],
+    archived: [
+      { id: "T-2", title: "Rotate credentials", description: "Production token", spaceName: "Core", role: "claude", column: "done", tabName: "T-2 old", dependsOn: ["T-1", "T-404"] },
+      { id: "T-3", title: "Docs", description: "中文说明", spaceName: "Docs", role: "shell", column: "done" },
+    ],
+  });
+  assert.deepEqual(filterArchivedTasks(data.archived, "PRODUCTION").map((task) => task.id), ["T-2"]);
+  assert.deepEqual(filterArchivedTasks(data.archived, "core").map((task) => task.id), ["T-2"]);
+  assert.deepEqual(filterArchivedTasks(data.archived, "中文").map((task) => task.id), ["T-3"]);
+  assert.equal(filterArchivedTasks(data.archived).length, 2);
+  const restored = restoreArchivedTask(data, "T-2", 1234);
+  assert.equal(restored.id, "T-2");
+  assert.equal(restored.column, "todo");
+  assert.equal(restored.tabName, "");
+  assert.equal(restored.updatedAt, 1234);
+  assert.deepEqual(restored.dependsOn, ["T-1"]);
+  assert.equal(data.tasks[0], restored);
+  assert.deepEqual(data.archived.map((task) => task.id), ["T-3"]);
+  assert.equal(restoreArchivedTask(data, "T-404"), null);
+  assert.equal(removeArchivedTask(data, "T-3"), true);
+  assert.equal(removeArchivedTask(data, "T-3"), false);
+  assert.equal(data.archived.length, 0);
+});
+
+test("buildStarterTasks localizes four useful columns with a valid DAG", () => {
+  const executors = [{ key: "claude", installed: true }, { key: "codex", installed: true }, { key: "shell", installed: true }];
+  const space = { id: "space-1", name: "Herdr" };
+  for (const lang of ["en", "zh"]) {
+    const tasks = buildStarterTasks({ lang, space, folder: "/work/herdr", executors, now: 100 });
+    assert.equal(tasks.length, 4);
+    assert.deepEqual(tasks.map((task) => task.column), ["in_progress", "todo", "in_review", "done"]);
+    assert.deepEqual(tasks.map((task) => task.id), ["T-1", "T-2", "T-3", "T-4"]);
+    assert.deepEqual(tasks[1].dependsOn, ["T-1"]);
+    assert.ok(tasks.every((task) => task.description.includes("\n")));
+    assert.ok(tasks.every((task) => task.spaceId === "space-1" && task.folder === "/work/herdr"));
+    assert.equal(tasks[0].role, "claude");
+    assert.equal(tasks[1].role, "codex");
+    assert.equal(lang === "zh" ? tasks[0].title.includes("项目") : tasks[0].title.includes("project"), true);
+  }
+  assert.ok(buildStarterTasks().every((task) => task.role === "shell"));
+});
+
+test("appendDroppedPathsToPrompt makes clean relative references and deduplicates paths", () => {
+  const result = appendDroppedPathsToPrompt(
+    "Investigate parser behavior",
+    ["C:\\work\\herdr\\src\\store.js", "c:/work/herdr/src/store.js", "/tmp/external file.txt", "C:\\work\\herdr\\src\\store.js"],
+    "C:\\work\\herdr",
+  );
+  assert.equal(result.addedCount, 2);
+  assert.equal(result.text, "Investigate parser behavior\n\nFiles:\n- `src/store.js`\n- `/tmp/external file.txt`");
+  const appended = appendDroppedPathsToPrompt(result.text, ["C:/work/herdr/src/main.js"], "c:/work/herdr");
+  assert.equal(appended.addedCount, 1);
+  assert.ok(appended.text.endsWith("\n- `src/main.js`"));
+  assert.equal(appended.text.match(/Files:/g).length, 1);
+  assert.deepEqual(appendDroppedPathsToPrompt(result.text, ["C:/work/herdr/src/store.js"], "C:/work/herdr"), { text: result.text, addedCount: 0 });
+  const overlap = appendDroppedPathsToPrompt(
+    "Fix restore.js bug\n\nFiles:\n- `domain.js`",
+    ["C:/work/herdr/store.js", "C:/work/herdr/main.js"],
+    "C:/work/herdr",
+  );
+  assert.equal(overlap.addedCount, 2);
+  assert.ok(overlap.text.endsWith("- `store.js`\n- `main.js`"));
+  const mixedCase = appendDroppedPathsToPrompt("", ["C:\\work\\herdr\\README.md"], "C:/work/herdr");
+  assert.deepEqual(appendDroppedPathsToPrompt(mixedCase.text, ["c:/WORK/herdr/readme.md"], "C:/work/herdr"), {
+    text: mixedCase.text,
+    addedCount: 0,
+  });
+  const absoluteWindows = "Files:\n- `C:/Users/Dev/README.md`";
+  assert.deepEqual(appendDroppedPathsToPrompt(absoluteWindows, ["c:\\users\\dev\\readme.md"]), {
+    text: absoluteWindows,
+    addedCount: 0,
+  });
+  const posix = appendDroppedPathsToPrompt("", ["/Work/project/a.js", "/work/project/b.js"], "/work/project");
+  assert.equal(posix.text, "Files:\n- `/Work/project/a.js`\n- `b.js`");
+  const driveRoot = appendDroppedPathsToPrompt("Files:\n- `repo/A.ts`", ["c:\\repo\\a.ts", "c:\\repo\\b.ts", "C:\\"], "C:\\");
+  assert.equal(driveRoot.addedCount, 1);
+  assert.equal(driveRoot.text, "Files:\n- `repo/A.ts`\n- `repo/b.ts`");
+});
+
 test("summarizeBoardActivity counts only actionable live statuses outside Done", () => {
   const tasks = [
     { id: "T-1", column: "todo" },
@@ -463,7 +630,7 @@ test("card-menu move and run completions stay silent after the view closes", asy
     "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
     "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "setAgentOrder", "appHome",
     "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
-    "setBadge", "setWindowTitle", "layoutOptions", "home",
+    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
   ];
   const herdrSource = `
     const runtime = () => globalThis.${runtimeKey};
@@ -472,7 +639,7 @@ test("card-menu move and run completions stay silent after the view closes", asy
   const moduleUrls = new Map([
     ["herdr", dataUrl(herdrSource)],
     ["gpui-kit", dataUrl("export class View {}; export const div = () => {}; export const svg = () => {}; export const image = () => {};")],
-    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {}; export class ScrollHandle {};")],
+    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {}; export class ScrollHandle {}; export const TextView = {};")],
   ]);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -517,6 +684,7 @@ test("card-menu move and run completions stay silent after the view closes", asy
       knownAgents: async () => [],
       layout: () => ({}),
       run: () => {},
+      notify: () => {},
     };
     globalThis[runtimeKey] = runtime;
     const jobs = [];
@@ -574,6 +742,49 @@ test("card-menu move and run completions stay silent after the view closes", asy
       await jobs.shift()(cx);
       assert.equal(notifications, 0);
     }
+
+    resetStore();
+    const overlays = [];
+    const commands = [];
+    let clipboard = "";
+    runtime.spaces = () => [{ id: "space-1", name: "Herdr", active: true, folder: "/work/herdr", tabs: [] }];
+    runtime.openOverlay = (options) => overlays.push(options);
+    runtime.run = (command, args) => commands.push({ command, args });
+    cx.write_to_clipboard = (text) => { clipboard = text; };
+    const worktreeView = makeMenuView();
+    worktreeView.launchInWorktree(cx, { ...task, description: "Inspect the parser" });
+    assert.equal(jobs.length, 1);
+    worktreeView.close();
+    await jobs.shift()(cx);
+    assert.equal(runtime.writes, 1);
+    assert.equal(clipboard, "Inspect the parser");
+    assert.equal(overlays.length, 1);
+    assert.equal(overlays[0].mod, "worktree");
+    assert.equal(overlays[0].props.space, "space-1");
+    assert.equal(overlays[0].props.branch, "task/t-1-ship-fix");
+    assert.equal(JSON.parse(runtime.raw).tasks[0].tabName, "T-1 Ship fix");
+
+    resetStore();
+    const handoffView = makeMenuView();
+    handoffView.role = "handoff";
+    handoffView.handoffTask = task;
+    handoffView.handoffRole = "codex";
+    handoffView.handoffNote = "Focus on edge cases";
+    handoffView.handoffOpenChanges = false;
+    handoffView.handoffBusy = false;
+    handoffView.executors = [{ key: "codex", name: "Codex", installed: true, run: ["codex"] }];
+    handoffView.startHandoff(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    const handedOff = JSON.parse(runtime.raw).tasks[0];
+    assert.equal(handedOff.column, "in_review");
+    assert.equal(handedOff.role, "codex");
+    assert.equal(handedOff.runCount, 1);
+    assert.equal(handedOff.tabName, "T-1 [Review] Ship fix");
+    const launch = commands.find((entry) => entry.command === "tab.new");
+    assert.equal(launch.args.name, handedOff.tabName);
+    assert.ok(launch.args.task.includes("Focus on edge cases"));
+    assert.equal(launch.args.focus, true);
   } finally {
     hooks.deregister();
     delete globalThis[runtimeKey];
@@ -701,12 +912,13 @@ test("computeProgramInkColors chooses readable dynamic ink and rejects malformed
 test("kanban layout defines seamless sheet, live Look options, and bare inspectors", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/kanban.json", import.meta.url), "utf8"));
   assert.equal(layout.terminal_padding.join(","), "10,14");
-  assert.deepEqual(Object.keys(layout.options), ["pane_gaps", "pane_veil", "space_marks", "card_density", "motion"]);
+  assert.deepEqual(Object.keys(layout.options), ["pane_gaps", "pane_veil", "space_marks", "card_density", "motion", "blocked_preview"]);
   assert.equal(layout.options.pane_gaps.default, "off");
   assert.equal(layout.options.pane_veil.default, "subtle");
   assert.equal(layout.options.space_marks.default, "color");
   assert.equal(layout.options.card_density.default, "comfortable");
   assert.equal(layout.options.motion.default, "smooth");
+  assert.equal(layout.options.blocked_preview.default, "on");
   for (const value of ["4", "8", "12"]) {
     const set = layout.options.pane_gaps.set[value];
     assert.equal(set["dock-sheet"].gap, Number(value));
@@ -746,11 +958,13 @@ test("kanban manifest registers the complete native command palette", () => {
       "kanban.new",
       "kanban.ai_plan",
       "kanban.search",
+      "kanban.spaces",
       "kanban.toggle_changes",
       "kanban.toggle_files",
       "kanban.shortcuts",
       "kanban.toggle_dock",
       "kanban.toggle_density",
+      "kanban.archive",
       "kanban.lang",
     ],
   );
@@ -759,4 +973,45 @@ test("kanban manifest registers the complete native command palette", () => {
     assert.ok(entry.title.startsWith("Kanban: "));
     assert.ok(entry.words.length > 0);
   }
+});
+
+test("computeSpacePickerLayout anchors flush under trigger bounds and scales across zoom levels", () => {
+  const fromBounds = computeSpacePickerLayout({
+    spaceCount: 2,
+    bounds: { x: 47, y: 15, width: 120, height: 35 },
+    zoom: 1.25,
+  });
+  // Overlay left shifted by 8 * 1.25 = 10px so card left aligns flush with triggerLeft (47)
+  assert.equal(fromBounds.at.x, 37);
+  assert.equal(fromBounds.padLeft, 8);
+  // Trigger bottom is 50; gapY(5) - padTop(2) = 3 * 1.25 = 3.75 -> 54
+  assert.equal(fromBounds.at.y, 54);
+  assert.equal(fromBounds.cardWidth, 256);
+  assert.equal(fromBounds.cardHeight, 181);
+  assert.equal(fromBounds.overlayWidth, 272);
+  assert.equal(fromBounds.overlayHeight, 199);
+
+  const fallback = computeSpacePickerLayout({ spaceCount: 1, macInset: 14, zoom: 1 });
+  assert.equal(fallback.at.x, 30);
+  assert.equal(fallback.at.y, 43);
+  assert.equal(fallback.cardHeight, 147);
+
+  const macFallback = computeSpacePickerLayout({ spaceCount: 10, macInset: 80, zoom: 1 });
+  assert.equal(macFallback.at.x, 96);
+  // Capped at 6 visible rows so large space lists scroll cleanly
+  assert.equal(macFallback.cardHeight, 317);
+
+  const nearLeftEdge = computeSpacePickerLayout({
+    spaceCount: 1,
+    bounds: { x: 3, y: 12, width: 90, height: 28 },
+    zoom: 1,
+  });
+  assert.equal(nearLeftEdge.at.x, 0);
+  assert.equal(nearLeftEdge.padLeft, 3);
+});
+
+test("chevron-up.svg uses monochrome currentColor with zero hardcoded hex colors", () => {
+  const svgSrc = readFileSync(new URL("../mods/kanban/chevron-up.svg", import.meta.url), "utf8");
+  assert.ok(svgSrc.includes("currentColor"));
+  assert.equal(/#[0-9a-fA-F]{3,8}/.test(svgSrc), false);
 });
