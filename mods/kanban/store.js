@@ -414,7 +414,59 @@ export function formatWindowTitle(counts, lang) {
 
 export function resolveLiveElapsedSince(live, isDoneCol = false) {
   if (!live || isDoneCol || !live.status) return null;
+  if (typeof live.since === "number" && Number.isFinite(live.since) && live.since > 0) return live.since;
   if (live.status === "working") return live.workingSince ?? live.changedAt ?? null;
   if (live.status === "blocked" || live.status === "done") return live.changedAt ?? null;
   return null;
+}
+
+export function resolveEffectiveDensity(sharedRaw, optionDensity = "comfortable") {
+  const opt = normalizeDensity(optionDensity);
+  if (sharedRaw && typeof sharedRaw === "object" && normalizeDensity(sharedRaw.fromOption) === opt) {
+    return normalizeDensity(sharedRaw.density);
+  }
+  if (typeof sharedRaw === "string" && opt === "comfortable") return normalizeDensity(sharedRaw);
+  return opt;
+}
+
+const LEADING_EMOJI_CLUSTER_RE =
+  /^(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*)/u;
+
+export function formatSpaceMark(name, useSegmenter = true) {
+  const trimmed = String(name ?? "").trimStart();
+  if (!trimmed) return "?";
+  let mark = "";
+  if (useSegmenter && typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    mark = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(trimmed)[Symbol.iterator]().next().value?.segment ?? "";
+  } else {
+    mark = trimmed.match(LEADING_EMOJI_CLUSTER_RE)?.[0] ?? Array.from(trimmed)[0] ?? "";
+  }
+  return String(mark || "?").toUpperCase();
+}
+
+export function computeProgramInkColors(baseTheme, programBg) {
+  if (typeof programBg !== "string" || !/^#[0-9a-fA-F]{6}$/.test(programBg)) return null;
+  const rgb = [1, 3, 5].map((offset) => Number.parseInt(programBg.slice(offset, offset + 2), 16));
+  const linear = rgb.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  const blackContrast = (luminance + 0.05) / 0.05;
+  const whiteContrast = 1.05 / (luminance + 0.05);
+  const ink = blackContrast >= whiteContrast ? [0, 0, 0] : [255, 255, 255];
+  const hex = (channels) => "#" + channels.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("");
+  const mix = (inkWeight) => hex(ink.map((channel, index) => channel * inkWeight + rgb[index] * (1 - inkWeight)));
+  return {
+    ...baseTheme,
+    foreground: hex(ink),
+    muted: mix(0.72),
+    dim: mix(0.52),
+    hover: mix(0.12),
+    raised: mix(0.14),
+    accent: mix(0.9),
+    working: mix(0.84),
+    blocked: mix(0.94),
+    done: mix(0.66),
+  };
 }

@@ -31,6 +31,8 @@ import {
   watchFolder,
   setBadge,
   setWindowTitle,
+  layoutOptions,
+  home,
 } from "herdr";
 import { tr } from "./i18n.js";
 import {
@@ -47,7 +49,6 @@ import {
   formatElapsedAge,
   resolveLiveElapsedSince,
   normalizeWorkspaceMode,
-  normalizeDensity,
   fingerprintText,
   summarizeStoreDiff,
   AI_PLAN_MODES,
@@ -58,6 +59,9 @@ import {
   summarizeBoardActivity,
   formatWindowTitle,
   moveBoardSelection,
+  resolveEffectiveDensity,
+  formatSpaceMark,
+  computeProgramInkColors,
 } from "./store.js";
 
 const REV_KEY = "kanban.rev";
@@ -95,6 +99,10 @@ function getLang() {
   const fromShared = shared(LANG_KEY);
   if (fromShared === "en" || fromShared === "zh") return fromShared;
   return "en";
+}
+
+function readLayoutOptions() {
+  return typeof layoutOptions === "function" ? (layoutOptions() ?? {}) : {};
 }
 
 function findNode(node, id) {
@@ -163,6 +171,23 @@ function machineChip(t, machineName, maxW = 84) {
     .child(div().min_w(0).text_size(9.5).text_color(t.dim).truncate().child(machineName));
 }
 
+function spaceMark(t, space, color, mode) {
+  if (mode !== "letter") return dot(color, 6);
+  return h_flex()
+    .size(16)
+    .rounded(4)
+    .bg(t.raised)
+    .border(1)
+    .border_color(color)
+    .items_center()
+    .justify_center()
+    .flex_none()
+    .text_size(10)
+    .font_semibold()
+    .text_color(color)
+    .child(formatSpaceMark(space?.name));
+}
+
 // Combines agents(), panes(), and terminals() for immediate, honest runtime status.
 function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) {
   const prefix = `${task.id} `;
@@ -184,6 +209,7 @@ function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) {
       isAgent: true,
       workingSince: hostTab?.working_since ?? null,
       changedAt: hostTab?.changed_at ?? null,
+      since: typeof ag.since === "number" ? ag.since : null,
     };
   }
 
@@ -304,6 +330,7 @@ export default class Kanban extends View {
     this.dragStartPos = null;
     this.blockedCursor = -1;
     this.confirmArchive = false;
+    if (this.role === "pane") this.paneHovered = false;
 
     if (this.role === "header") {
       this.searchFocused = false;
@@ -489,7 +516,10 @@ export default class Kanban extends View {
           else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now());
           else if (cmd === "focus") this.boardHandle?.focus();
           else if (cmd === "shortcuts") this.openShortcutsOverlay();
+          else if (cmd === "toggle_changes") this.toggleInspector("changes");
+          else if (cmd === "toggle_files") this.toggleInspector("files");
           else if (cmd === "toggle_dock") this.toggleDock();
+          else if (cmd === "toggle_density") this.toggleDensity();
           else if (cmd === "lang") setShared(LANG_KEY, getLang() === "zh" ? "en" : "zh");
           cx.notify();
         }
@@ -696,7 +726,8 @@ export default class Kanban extends View {
   }
 
   isDockCollapsed() {
-    return Boolean(findNode(layout(), "live-terminals")?.hidden);
+    const root = layout();
+    return Boolean(findNode(root, "dock-sheet")?.hidden ?? findNode(root, "live-terminals")?.hidden);
   }
 
   currentWorkspaceMode() {
@@ -706,21 +737,50 @@ export default class Kanban extends View {
 
   setWorkspaceMode(mode) {
     const m = normalizeWorkspaceMode(mode);
+    const dockId = findNode(layout(), "dock-sheet") ? "dock-sheet" : "live-terminals";
     setShared(WORKSPACE_MODE_KEY, m);
     if (m === "board") {
-      run("layout.hide", { id: "live-terminals" });
+      run("layout.hide", { id: dockId });
       run("layout.resize", { id: "workspace", px: 54 });
     } else if (m === "split") {
       setShared(LAST_EXPANDED_MODE_KEY, "split");
-      run("layout.show", { id: "live-terminals" });
+      run("layout.show", { id: dockId });
       run("layout.resize", { id: "kanban-board", weight: 58 });
       run("layout.resize", { id: "workspace", weight: 42 });
     } else {
       setShared(LAST_EXPANDED_MODE_KEY, "terminal");
-      run("layout.show", { id: "live-terminals" });
+      run("layout.show", { id: dockId });
       run("layout.resize", { id: "kanban-board", weight: 28 });
       run("layout.resize", { id: "workspace", weight: 72 });
     }
+  }
+
+  activeInspectorTab() {
+    if (this.isDockCollapsed()) return null;
+    const root = layout();
+    const inspector = findNode(root, "inspector");
+    if (!inspector || inspector.hidden) return null;
+    const body = findNode(root, "inspector-body");
+    return body?.active === "inspector-files" ? "files" : "changes";
+  }
+
+  toggleInspector(tab) {
+    if (!findNode(layout(), "inspector")) return;
+    const child = tab === "files" ? "inspector-files" : "inspector-changes";
+    if (this.isDockCollapsed()) {
+      this.expandDock();
+    } else if (this.activeInspectorTab() === tab) {
+      run("layout.hide", { id: "inspector" });
+      return;
+    }
+    run("layout.select", { stack: "inspector-body", child });
+    run("layout.show", { id: "inspector" });
+  }
+
+  toggleDensity() {
+    const optDensity = readLayoutOptions().card_density;
+    const isCompact = resolveEffectiveDensity(shared(DENSITY_KEY), optDensity) === "compact";
+    setShared(DENSITY_KEY, { density: isCompact ? "comfortable" : "compact", fromOption: optDensity });
   }
 
   expandDock() {
@@ -1497,6 +1557,11 @@ export default class Kanban extends View {
     const allSpaces = spaces();
     const active = allSpaces.find((s) => s.active);
     const hasRemoteSpaces = allSpaces.some((s) => Boolean(s.machine));
+    const wslDistro = typeof settings === "function" ? String(settings()?.wsl ?? "").trim() : "";
+    const showMachineBadge = hasRemoteSpaces && Boolean(active?.machine);
+    const showWslBadge = !active?.machine && Boolean(wslDistro);
+    const hasSpaceBadge = showMachineBadge || showWslBadge;
+    const spaceMarkMode = readLayoutOptions().space_marks === "letter" ? "letter" : "color";
     const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
     const prio = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
     const query = String(shared(QUERY_KEY) ?? "");
@@ -1538,7 +1603,7 @@ export default class Kanban extends View {
           .h(28)
           .px(9)
           .gap(6)
-          .max_w(hasRemoteSpaces && Boolean(active?.machine) ? 210 : 168)
+          .max_w(hasSpaceBadge ? 230 : 168)
           .flex_none()
           .items_center()
           .rounded(7)
@@ -1551,7 +1616,7 @@ export default class Kanban extends View {
           .active((s) => s.bg(t.selected))
           .on_mouse_down("left", stop)
           .on_click(() => this.openSpacePicker())
-          .child(dot(active?.status ? (t[STATUS_META[active.status]?.token] ?? t.accent) : t.accent, 6))
+          .child(spaceMark(t, active, active?.status ? (t[STATUS_META[active.status]?.token] ?? t.accent) : t.accent, spaceMarkMode))
           .child(
             div()
               .min_w(0)
@@ -1561,7 +1626,8 @@ export default class Kanban extends View {
               .truncate()
               .child(active?.name ?? tr(lang, "noSpace")),
           )
-          .when(hasRemoteSpaces && Boolean(active?.machine), (el) => el.child(machineChip(t, active.machine)))
+          .when(showMachineBadge, (el) => el.child(machineChip(t, active.machine)))
+          .when(showWslBadge, (el) => el.child(machineChip(t, `WSL · ${wslDistro}`)))
           .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).text_color(t.dim).flex_none()),
       )
       .child(
@@ -1709,6 +1775,7 @@ export default class Kanban extends View {
     const p = props() ?? {};
     const allSpaces = spaces();
     const hasRemoteSpaces = allSpaces.some((s) => Boolean(s.machine));
+    const spaceMarkMode = readLayoutOptions().space_marks === "letter" ? "letter" : "color";
 
     const row = (id, leading, label, trailing, active, onClick) =>
       h_flex()
@@ -1770,7 +1837,7 @@ export default class Kanban extends View {
                 );
               return row(
                 `kb-sp-${s.id}`,
-                dot(stToken ? t[stToken] : s.active ? t.accent : t.dim, 6),
+                spaceMark(t, s, stToken ? t[stToken] : s.active ? t.accent : t.dim, spaceMarkMode),
                 s.name,
                 trailing,
                 s.active,
@@ -2074,7 +2141,9 @@ export default class Kanban extends View {
         ? tr(lang, "dockRunningTotal", { space: spaceTabs.length, total: totalTabs })
         : tr(lang, "dockRunning", { n: spaceTabs.length });
     const stop = (_e, cx) => cx.stop_propagation();
-    const isCompact = normalizeDensity(shared(DENSITY_KEY)) === "compact";
+    const optDensity = readLayoutOptions().card_density;
+    const isCompact = resolveEffectiveDensity(shared(DENSITY_KEY), optDensity) === "compact";
+    const activeInspector = this.activeInspectorTab();
     const mode = this.currentWorkspaceMode();
 
     const modeItem = (id, label, active, onClick) =>
@@ -2251,11 +2320,37 @@ export default class Kanban extends View {
           .child(
             this.ghostIconBtn(
               t,
+              "kb-dock-files",
+              "mods/workspace-chrome/files.svg",
+              tr(lang, "dockFilesTip"),
+              (_e, cx) => {
+                this.toggleInspector("files");
+                cx.notify();
+              },
+              { size: 24, iconSize: 12, color: activeInspector === "files" ? t.accent : t.dim },
+            ),
+          )
+          .child(
+            this.ghostIconBtn(
+              t,
+              "kb-dock-changes",
+              "mods/workspace-chrome/git-compare.svg",
+              tr(lang, "dockChangesTip"),
+              (_e, cx) => {
+                this.toggleInspector("changes");
+                cx.notify();
+              },
+              { size: 24, iconSize: 12, color: activeInspector === "changes" ? t.accent : t.dim },
+            ),
+          )
+          .child(
+            this.ghostIconBtn(
+              t,
               "kb-density-toggle",
               "mods/workspace-chrome/layers.svg",
               tr(lang, isCompact ? "densityToComfortableTip" : "densityToCompactTip"),
               (_e, cx) => {
-                setShared(DENSITY_KEY, isCompact ? "comfortable" : "compact");
+                this.toggleDensity();
                 cx.notify();
               },
               { size: 24, iconSize: 12, color: isCompact ? t.accent : t.dim },
@@ -2298,68 +2393,145 @@ export default class Kanban extends View {
     const p = panes().find((x) => x.pane === props().pane);
     const core = p?.terminal ? terminals().find((tm) => tm.address === p.terminal) : null;
     const rawSt = p?.status ?? (STATUS_META[core?.status] ? core.status : null);
-    const stMeta = rawSt ? STATUS_META[rawSt] : null;
-    const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.dim;
+    const bg = p?.program_background ?? null;
+    const pt = bg ? (computeProgramInkColors(t, bg) ?? t) : t;
+    const cleanText = (value) => {
+      const text = String(value ?? "").trim();
+      return text && !/^t\d+$/i.test(text) ? text : "";
+    };
+    const cleanTitle = cleanText(core?.title) || cleanText(core?.name) || cleanText(p?.title);
+    const paneTitle =
+      cleanText(p?.name) ||
+      ((p?.program?.agent || p?.program?.shell) && p?.program?.name) ||
+      cleanTitle ||
+      p?.program?.name ||
+      tr(lang, "shellName");
+    const homePrefix = (typeof home === "function" ? normSlash(home()) : "").replace(/\/+$/, "");
+    const cwd = normSlash(p?.cwd).replace(/\/+$/, "");
+    const homeLower = homePrefix.toLowerCase();
+    const cwdLower = cwd.toLowerCase();
+    const displayCwd =
+      homePrefix && (cwdLower === homeLower || cwdLower.startsWith(`${homeLower}/`))
+        ? `~${cwd.slice(homePrefix.length)}`
+        : cwd;
+    const pathBranch = [displayCwd, cleanText(p?.branch)].filter(Boolean).join(" · ");
 
     return h_flex()
+      .id(`kb-pane-head-${p?.pane ?? "x"}`)
       .size_full()
-      .px(10)
+      .px(12)
+      .gap(8)
       .items_center()
-      .gap(7)
-      .bg(t.chrome)
-      .border_b(1)
-      .border_color(t.border)
-      .child(icon(p?.program, 13, t.foreground))
-      .child(div().text_size(11.5).font_medium().text_color(t.foreground).truncate().child(p?.program?.name ?? tr(lang, "shellName")))
-      .when(Boolean(p?.branch), (el) =>
+      .when(!bg, (el) => el.bg(pt.background))
+      .on_hover((hovered, cx) => {
+        this.paneHovered = hovered;
+        cx.notify();
+      })
+      .on_click(() => p?.pane && run("pane.focus", { pane: p.pane }))
+      .child(icon(p?.program, 13, p?.focused || bg ? pt.foreground : pt.dim))
+      .child(div().max_w(220).text_size(11.5).font_medium().text_color(pt.foreground).truncate().child(paneTitle))
+      .child(div().flex_1().min_w(0).text_size(10.5).text_color(pt.dim).truncate().child(pathBranch))
+      .when(Boolean(p?.scroll && p.scroll.from_bottom > 0 && p.terminal), (el) =>
         el.child(
           h_flex()
-            .px(6)
+            .id(`kb-pane-jump-${p.pane}`)
             .h(18)
-            .gap(4)
+            .px(6)
+            .gap(3)
             .flex_none()
             .items_center()
             .rounded(5)
-            .bg(t.surface)
-            .child(svg("mods/workspace-chrome/git-branch.svg").size(10).text_color(t.dim))
-            .child(div().text_size(10.5).text_color(t.muted).child(p.branch)),
+            .text_size(10)
+            .font_medium()
+            .text_color(pt.muted)
+            .cursor_pointer()
+            .tooltip(tr(lang, "paneJumpBottomTip"))
+            .hover((s) => s.bg(pt.hover).text_color(pt.foreground))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              run("terminal.scroll", { to: "bottom", terminal: p.terminal });
+            })
+            .child("↓")
+            .child(tr(lang, "paneJumpBottom")),
         ),
       )
-      .when(Boolean(p?.cwd), (el) => el.child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(p.cwd)))
-      .when(!p?.cwd, (el) => el.child(div().flex_1()))
-      .when(Boolean(stMeta), (el) =>
+      .when(rawSt === "working", (el) =>
+        el.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(pt.working).spin(750).flex_none()),
+      )
+      .when(rawSt === "blocked", (el) =>
         el.child(
           h_flex()
-            .gap(4)
-            .items_center()
+            .h(18)
+            .px(6)
             .flex_none()
-            .when(rawSt === "working", (s) =>
-              s.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(750)),
-            )
-            .when(rawSt !== "working", (s) => s.child(dot(stColor, 6)))
-            .child(div().text_size(10.5).font_medium().text_color(stColor).child(tr(lang, stMeta.labelKey))),
+            .items_center()
+            .rounded(5)
+            .bg(pt.raised)
+            .text_size(10)
+            .font_medium()
+            .text_color(pt.blocked)
+            .child(tr(lang, "stBlocked")),
         ),
       )
-      .when(Boolean(p?.pane), (el) =>
+      .when(rawSt === "done", (el) => el.child(dot(pt.done, 6)))
+      .when(Boolean(p?.pane) && (this.paneHovered || p?.zoomed), (el) =>
         el
-          .child(
-            this.ghostIconBtn(
-              t,
-              `kb-pane-zoom-${p.pane}`,
-              "mods/workspace-chrome/square.svg",
-              tr(lang, "paneZoomTip"),
-              () => run("pane.zoom", { pane: p.pane }),
-              { size: 22, iconSize: 11, color: p.zoomed ? t.accent : t.dim },
-            ),
+          .when(this.paneHovered, (actions) =>
+            actions
+              .child(
+                this.ghostIconBtn(
+                  pt,
+                  `kb-pane-split-right-${p.pane}`,
+                  "mods/pane/split-right.svg",
+                  tr(lang, "paneSplitRightTip"),
+                  (_e, cx) => {
+                    cx.stop_propagation();
+                    run("pane.split", { direction: "right", pane: p.pane });
+                  },
+                  { size: 22, iconSize: 11, color: pt.dim },
+                ),
+              )
+              .child(
+                this.ghostIconBtn(
+                  pt,
+                  `kb-pane-split-down-${p.pane}`,
+                  "mods/pane/split-down.svg",
+                  tr(lang, "paneSplitDownTip"),
+                  (_e, cx) => {
+                    cx.stop_propagation();
+                    run("pane.split", { direction: "down", pane: p.pane });
+                  },
+                  { size: 22, iconSize: 11, color: pt.dim },
+                ),
+              ),
           )
           .child(
             this.ghostIconBtn(
-              t,
-              `kb-pane-close-${p.pane}`,
-              "mods/workspace-chrome/x.svg",
-              tr(lang, "paneCloseTip"),
-              () => run("pane.close", { pane: p.pane }),
-              { size: 22, iconSize: 11, hoverColor: t.blocked },
+              pt,
+              `kb-pane-zoom-${p.pane}`,
+              p.zoomed ? "mods/pane/unzoom.svg" : "mods/pane/zoom.svg",
+              tr(lang, p.zoomed ? "paneUnzoomTip" : "paneZoomTip"),
+              (_e, cx) => {
+                cx.stop_propagation();
+                run("pane.zoom", { pane: p.pane });
+              },
+              { size: 22, iconSize: 11, color: p.zoomed ? pt.accent : pt.dim },
+            ),
+          )
+          .when(this.paneHovered, (actions) =>
+            actions.child(
+              this.ghostIconBtn(
+                pt,
+                `kb-pane-close-${p.pane}`,
+                "mods/pane/close.svg",
+                tr(lang, "paneCloseTip"),
+                (_e, cx) => {
+                  cx.stop_propagation();
+                  run("pane.close", { pane: p.pane });
+                },
+                { size: 22, iconSize: 11, color: pt.dim, hoverColor: pt.blocked },
+              ),
             ),
           ),
       );
@@ -3312,8 +3484,7 @@ export default class Kanban extends View {
       return;
     }
     if (key === "c") {
-      const compact = normalizeDensity(shared(DENSITY_KEY)) === "compact";
-      setShared(DENSITY_KEY, compact ? "comfortable" : "compact");
+      this.toggleDensity();
       cx.stop_propagation();
       cx.notify();
       return;
@@ -3373,7 +3544,7 @@ export default class Kanban extends View {
       }
     }
 
-    const compact = normalizeDensity(shared(DENSITY_KEY)) === "compact";
+    const compact = resolveEffectiveDensity(shared(DENSITY_KEY), readLayoutOptions().card_density) === "compact";
     const spaceById = new Map(spaceList.map((s) => [s.id, s]));
 
     let hasActiveElapsed = false;
@@ -3420,9 +3591,16 @@ export default class Kanban extends View {
       .size_full()
       .bg(t.canvas)
       .on_mouse_up("left", (_e, cx) => clearDrag(cx))
-      .on_mouse_move((e, cx) => {
+      .on_window_mouse_move((e, cx) => {
+        if (!this.dragArmedId && !this.dragTaskId) return;
         this.promoteArmedDrag(e, cx);
-        if (this.dragTaskId && e.pressed_button !== "left") clearDrag(cx);
+        if (e.pressed_button !== "left") clearDrag(cx);
+      })
+      .on_window_mouse_up("left", (_e, cx) => {
+        if (!this.dragArmedId && !this.dragTaskId) return;
+        cx.timer.after(0, (cx) => {
+          if (!this.disposed) this.clearDragState(cx);
+        });
       })
       .child(
         h_flex()
