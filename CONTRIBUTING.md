@@ -57,19 +57,16 @@ Pure logic belongs in `mods/kanban/store.js`, which has no runtime imports and i
 Run all of the following locally and make sure they pass:
 
 ```sh
-# 1. Unit tests (54 zero-dependency Node.js tests)
-node --test tests/store.test.mjs
+# Run the full zero-dependency gate (mirrors CI: 58 tests, JSON, security, #hex, SVG, installer parity, doc links)
+node scripts/verify.mjs
 
-# 2. Mod static check
-herdr-app check ./mods/kanban
-
-# 3. Security invariant gate (same pattern as CI)
-grep -En 'fetch\(|WebSocket|(^|[^.])\bexec\(|(^|[^.])\bhc\(' mods/kanban/*.js && echo "FAILED" || echo "Security invariants passed."
+# Same gate plus native Herdr static/runtime mod check
+node scripts/verify.mjs --with-herdr
 ```
 
-CI runs steps 1 and 3 on every push and pull request (see [`.github/workflows/test.yml`](.github/workflows/test.yml)).
+CI runs `node scripts/verify.mjs` on every push and pull request (see [`.github/workflows/test.yml`](.github/workflows/test.yml)).
 
-Also exercise the change in Herdr Desktop: test the golden path and the obvious edge cases (empty board, blocked task, dark and light themes, `EN` and `中文`), and confirm no `*.error` file appears in `mods/kanban/`.
+Also exercise the change in Herdr Desktop: test the golden path and the obvious edge cases (empty board, blocked task, dark and light themes, `EN` and `中文`), and confirm no `*.error` file appears in `~/.config/herdr-app/` or `mods/kanban/`.
 
 When you add or change behavior, add or update a test in `tests/store.test.mjs` and keep the docs in sync:
 
