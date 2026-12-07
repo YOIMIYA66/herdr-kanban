@@ -23,7 +23,7 @@ fi
 
 cp -f "$REPO_ROOT/layouts/kanban.json" "$DST_LAYOUT"
 mkdir -p "$DST_MOD"
-for f in mod.json main.js i18n.js store.js preview.svg sparkle.svg chevron-up.svg; do
+for f in mod.json main.js ui.js chrome.js editor.js overlays.js i18n.js store.js preview.svg sparkle.svg chevron-up.svg; do
   cp -f "$REPO_ROOT/mods/kanban/$f" "$DST_MOD/$f"
 done
 

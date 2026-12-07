@@ -1,0 +1,756 @@
+import { div, svg } from "gpui-kit";
+import { h_flex, v_flex, Input, TextView } from "gpui-base";
+import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay } from "herdr";
+import { tr } from "./i18n.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks } from "./store.js";
+import { STATUS_META, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetPill, sheetFooterBtn } from "./ui.js";
+
+export function renderCardMenu(view, t) {
+  const lang = getLang();
+  const stop = (_e, cx) => cx.stop_propagation();
+  const p = props() ?? {};
+  const task = p.task;
+  const live = p.live ?? null;
+  const unmet = Array.isArray(p.unmet) ? p.unmet : [];
+  const isDoneCol = task.column === "done";
+  const smooth = isSmoothMotion();
+  const revealed = Boolean(view.popupRevealed) || !smooth;
+  const cardWidth = Number(p.cardWidth) || 256;
+  const cardHeight = Number(p.cardHeight) || 162;
+  const padX = Number(p.padX ?? 8);
+  const padTop = Number(p.padTop ?? 2);
+  const padBottom = Number(p.padBottom ?? 16);
+  const divider = () => div().h(1).my(3).mx(6).bg(t.border);
+  const rows = [];
+  const addRow = (id, iconPath, label, onClick, color = t.muted) => rows.push({ id, iconPath, label, onClick, color });
+  const pill = (id, label, active, onClick, color = null) =>
+    h_flex()
+      .id(id)
+      .h(22)
+      .px(5)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(5)
+      .border(1)
+      .border_color(active ? (color ?? t.accent) : t.border)
+      .bg(active ? t.raised : t.popover)
+      .text_size(10)
+      .font_medium()
+      .text_color(active ? (color ?? t.foreground) : t.muted)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .active((s) => s.bg(t.selected))
+      .on_mouse_down("left", stop)
+      .on_click(onClick)
+      .child(label);
+
+  const primaryLabel = live
+    ? tr(lang, "focusBtn")
+    : unmet.length > 0
+      ? tr(lang, "waitBtn")
+      : task.runCount > 0
+        ? tr(lang, "rerunBtn")
+        : tr(lang, "runBtn");
+  const menuColumnKeys = {
+    todo: "colTodo",
+    in_progress: "colInProgressShort",
+    in_review: "colInReviewShort",
+    done: "colDone",
+  };
+  const priorityLabelKeys = { high: "prioHigh", medium: "prioMediumMenu", low: "prioLow" };
+  const shortTitle = task.title.length > 24 ? `${task.title.slice(0, 24)}…` : task.title;
+
+  const row = (idx) => {
+    const r = rows[idx];
+    const focused = idx === cursor;
+    return h_flex()
+      .id(r.id)
+      .h(30)
+      .px(10)
+      .gap(8)
+      .rounded(7)
+      .items_center()
+      .flex_none()
+      .bg(focused ? t.hover : t.popover)
+      .text_size(12)
+      .text_color(focused && r.color === t.muted ? t.foreground : r.color)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(r.color === t.muted ? t.foreground : r.color))
+      .active((s) => s.bg(t.selected))
+      .on_hover((hovered, cx) => {
+        if (hovered && view.cardMenuCursor !== idx) {
+          view.cardMenuCursor = idx;
+          cx.notify();
+        }
+      })
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((e, cx) => r.onClick(e, cx))
+      .when(Boolean(r.iconPath), (el) => el.child(svg(r.iconPath).size(13).text_color(r.color).flex_none()))
+      .child(div().flex_1().min_w(0).truncate().child(r.label));
+  };
+
+  if (!isDoneCol) {
+    addRow(
+      `kb-menu-primary-${task.id}`,
+      null,
+      primaryLabel,
+      (_e, cx) => {
+        view.runOrFocusTask(cx, task, live, unmet, p.overlay);
+      },
+      unmet.length > 0 && !live ? t.blocked : t.accent,
+    );
+  }
+  if (!isDoneCol && live?.status === "blocked" && Boolean(live.address)) {
+    addRow(`kb-menu-peek-${task.id}`, null, tr(lang, "peekTerminal"), () => {
+      run("terminal.peek", { terminal: live.address });
+      closeOverlay(p.overlay);
+    }, t.blocked);
+  }
+  if (task.column === "in_progress" && live?.status === "done") {
+    addRow(`kb-menu-review-${task.id}`, null, tr(lang, "moveToReview"), (_e, cx) => {
+      view.moveTask(cx, task.id, "in_review");
+      closeOverlay(p.overlay);
+    }, t.accent);
+  }
+  if (isDoneCol && Boolean(live)) {
+    addRow(`kb-menu-close-term-${task.id}`, null, tr(lang, "closeLinkedTerm"), () => {
+      closeLinkedTerminal(task);
+      closeOverlay(p.overlay);
+    }, t.working);
+  }
+  if (isDoneCol) {
+    addRow(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
+      view.moveTask(cx, task.id, "todo");
+      closeOverlay(p.overlay);
+    });
+  }
+  const runtimeCount = rows.length;
+  addRow("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
+    closeOverlay(p.overlay);
+    view.openQuickLook(task);
+  });
+  if (task.column === "in_progress" || task.column === "in_review") {
+    addRow("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
+      closeOverlay(p.overlay);
+      view.openHandoff(task);
+    });
+  }
+  if (!isDoneCol) {
+    addRow("kb-menu-worktree", "mods/workspace-chrome/git-branch.svg", tr(lang, "worktreeMenu"), (_e, cx) => {
+      view.launchInWorktree(cx, task, p.overlay);
+    });
+  }
+  addRow("kb-menu-edit", "mods/workspace-chrome/square-pen.svg", tr(lang, "editTaskMenu"), () => {
+    closeOverlay(p.overlay);
+    view.openEditor(task, "", view.allTasks);
+  });
+  addRow("kb-menu-duplicate", "mods/workspace-chrome/plus.svg", tr(lang, "duplicateTask"), (_e, cx) =>
+    view.duplicateCardMenuTask(cx, task),
+  );
+  addRow("kb-menu-copy", "mods/workspace-chrome/file-text.svg", tr(lang, "copyPrompt"), (_e, cx) => {
+    const description = task.description?.trim();
+    cx.write_to_clipboard(description ? `${task.title}\n\n${description}` : task.title);
+    notify({ title: tr(lang, "copiedClipboard"), level: "info" });
+    closeOverlay(p.overlay);
+  });
+  if (Boolean(task.tabName)) {
+    addRow("kb-menu-unlink", "mods/workspace-chrome/x.svg", tr(lang, "unlinkBtn"), (_e, cx) =>
+      view.unlinkCardMenuTask(cx, task),
+    );
+  }
+  addRow(
+    "kb-menu-delete",
+    "mods/workspace-chrome/x.svg",
+    view.confirmDelete
+      ? tr(lang, live ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
+      : tr(lang, "deleteBtn"),
+    (_e, cx) => view.deleteCardMenuTask(cx, task),
+    t.blocked,
+  );
+
+  const cursor = rows.length > 0 ? Math.max(0, Math.min(rows.length - 1, view.cardMenuCursor ?? 0)) : -1;
+  const invokeRow = (idx, cx) => {
+    const r = rows[idx];
+    if (!r) return;
+    r.onClick(undefined, cx);
+  };
+
+  return v_flex()
+    .id("kb-card-menu")
+    .track_focus(view.handle)
+    .on_mouse_down("left", () => closeOverlay(p.overlay))
+    .on_key_down((e, cx) => {
+      if (e.key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+        return;
+      }
+      if (rows.length === 0) return;
+      if (e.key === "down" || e.key === "j") {
+        view.cardMenuCursor = (cursor + 1) % rows.length;
+        cx.notify();
+        cx.stop_propagation();
+      } else if (e.key === "up" || e.key === "k") {
+        view.cardMenuCursor = (cursor - 1 + rows.length) % rows.length;
+        cx.notify();
+        cx.stop_propagation();
+      } else if (e.key === "enter") {
+        invokeRow(cursor, cx);
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .pl(padX)
+    .pr(padX)
+    .pt(padTop)
+    .pb(padBottom)
+    .child(
+      v_flex()
+        .id("kb-card-menu-card")
+        .relative()
+        .w(cardWidth)
+        .h(cardHeight)
+        .top(revealed ? 0 : -6)
+        .opacity(revealed ? 1 : 0.01)
+        .rounded(10)
+        .bg(t.popover)
+        .border(1)
+        .border_color(t.border)
+        .shadow_lg()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .when(smooth, (el) =>
+          el
+            .spring("top", { response: 165, damping: 0.92 })
+            .spring("opacity", { response: 120, damping: 1 }),
+        )
+        .child(
+          v_flex()
+            .size_full()
+            .rounded(9)
+            .overflow_hidden()
+            .p(6)
+            .gap(2)
+            .child(
+              div()
+                .px(10)
+                .pt(3)
+                .pb(4)
+                .text_size(10.5)
+                .text_color(t.dim)
+                .truncate()
+                .flex_none()
+                .child(`${task.id} · ${shortTitle}`),
+            )
+            .children(rows.slice(0, runtimeCount).map((_r, idx) => row(idx)))
+            .child(divider())
+            .child(
+              h_flex()
+                .h(24)
+                .px(10)
+                .gap(3)
+                .items_center()
+                .flex_none()
+                .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "moveToMenu")))
+                .children(
+                  COLUMNS.map((col) =>
+                    pill(
+                      `kb-menu-move-${task.id}-${col.key}`,
+                      tr(lang, menuColumnKeys[col.key]),
+                      task.column === col.key,
+                      (_e, cx) => {
+                        if (task.column === col.key) return;
+                        view.moveTask(cx, task.id, col.key);
+                        closeOverlay(p.overlay);
+                      },
+                      col.key === "todo" ? null : t[col.token],
+                    ),
+                  ),
+                ),
+            )
+            .child(
+              h_flex()
+                .h(24)
+                .px(10)
+                .gap(3)
+                .items_center()
+                .flex_none()
+                .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "fieldPriority")))
+                .children(
+                  PRIORITIES.map((prio) =>
+                    pill(
+                      `kb-menu-prio-${task.id}-${prio.key}`,
+                      tr(lang, priorityLabelKeys[prio.key]),
+                      task.priority === prio.key,
+                      (_e, cx) => view.setCardMenuPriority(cx, task, prio.key),
+                      t[prio.token],
+                    ),
+                  ),
+                ),
+            )
+            .child(divider())
+            .children(rows.slice(runtimeCount, -1).map((_r, i) => row(runtimeCount + i)))
+            .when(rows.length > runtimeCount, (el) => el.child(divider()).child(row(rows.length - 1))),
+        ),
+    );
+}
+
+export function renderArchive(view, t, cx) {
+  const lang = getLang();
+  const p = props() ?? {};
+  const archived = Array.isArray(view.store.archived) ? view.store.archived : [];
+  const filtered = filterArchivedTasks(archived, view.archiveQuery);
+  return v_flex()
+    .id("kanban-archive")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      if (e.key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .p(18)
+    .gap(10)
+    .bg(t.popover)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .items_center()
+        .gap(7)
+        .child(div().text_size(15.5).font_semibold().child(tr(lang, "archiveTitle")))
+        .child(div().px(6).py(1).rounded(5).bg(t.raised).text_size(10.5).text_color(t.muted).child(String(archived.length)))
+        .child(div().flex_1())
+        .child(div().text_size(11).text_color(t.dim).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Esc")),
+    )
+    .child(
+      Input.new(view.archiveSearchInput)
+        .h(34)
+        .px(10)
+        .rounded(8)
+        .border_1()
+        .border_color(t.input)
+        .bg(t.background)
+        .text_size(12)
+        .text_color(t.foreground),
+    )
+    .child(
+      v_flex()
+        .flex_1()
+        .min_h(0)
+        .overflow_y_scrollbar()
+        .pr(3)
+        .gap(7)
+        .when(filtered.length === 0, (el) =>
+          el.child(div().p(18).rounded(9).bg(t.background).border(1).border_color(t.border).text_size(11.5).text_color(t.dim).child(tr(lang, archived.length === 0 ? "archiveEmpty" : "archiveNoMatches"))),
+        )
+        .children(filtered.map((task) =>
+          v_flex()
+            .id(`kb-archive-item-${task.id}`)
+            .flex_none()
+            .p(10)
+            .gap(6)
+            .rounded(9)
+            .bg(t.surface)
+            .border(1)
+            .border_color(t.border)
+            .child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(div().w(3).h(14).rounded(2).bg(t[PRIORITIES.find((prio) => prio.key === task.priority)?.token] ?? t.dim).flex_none())
+                .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(task.id))
+                .child(div().px(5).py(1).rounded(4).bg(t.chrome).text_size(9.5).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, view.executors, lang)))
+                .child(div().flex_1().min_w(0).text_size(12).font_semibold().truncate().child(task.title)),
+            )
+            .when(Boolean(task.description), (el) => el.child(div().text_size(10.5).text_color(t.dim).truncate().child(task.description.replace(/\s+/g, " "))))
+            .child(
+              h_flex()
+                .gap(6)
+                .child(div().flex_1())
+                .child(cardPillBtn(t, `kb-archive-restore-${task.id}`, tr(lang, "archiveRestore"), tr(lang, "archiveRestore"), (_e, cx) => view.restoreArchiveTask(cx, task.id), { kind: "accent", h: 23, px: 9 }))
+                .child(cardPillBtn(t, `kb-archive-delete-${task.id}`, "×", tr(lang, "archiveDeleteTip", { id: task.id }), (_e, cx) => view.deleteArchiveTask(cx, task.id), { kind: "blocked", h: 23, px: 8 })),
+            ),
+        )),
+    )
+    .when(archived.length > 0, (el) =>
+      el.child(
+        h_flex()
+          .flex_none()
+          .child(div().flex_1())
+          .child(sheetFooterBtn(t, "kb-archive-clear", tr(lang, view.confirmClearArchive ? "archiveClearConfirm" : "archiveClearAll"), "danger", (_e, cx) => view.clearArchive(cx))),
+      ),
+    );
+}
+
+export function renderHandoff(view, t, cx) {
+  const lang = getLang();
+  const p = props() ?? {};
+  const task = view.handoffTask;
+  const installed = view.executors.filter((agent) => agent.installed && agent.key !== "shell");
+  const canStart = installed.some((agent) => agent.key === view.handoffRole && Array.isArray(agent.run));
+  return v_flex()
+    .id("kanban-handoff")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      if (e.key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .p(20)
+    .bg(t.popover)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .items_center()
+        .pb(6)
+        .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "handoffTitle")))
+        .child(div().text_size(11).text_color(t.dim).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Esc")),
+    )
+    .child(
+      v_flex()
+        .flex_1()
+        .min_h(0)
+        .overflow_y_scrollbar()
+        .pr(3)
+        .child(div().text_size(12).font_semibold().child(task ? `${task.id} · ${task.title}` : ""))
+        .child(div().pt(5).text_size(11).text_color(t.dim).child(tr(lang, "handoffBody", { id: task?.id ?? "" })))
+        .child(sheetSectionLabel(t, tr(lang, "handoffReviewer")))
+        .child(
+          h_flex()
+            .gap(6)
+            .flex_wrap()
+            .children(installed.map((agent) =>
+              sheetPill(t, `kb-handoff-agent-${agent.key}`, agent.name ?? agent.key, view.handoffRole === agent.key, (_e, cx) => {
+                view.handoffRole = agent.key;
+                cx.notify();
+              }),
+            )),
+        )
+        .when(installed.length === 0, (el) => el.child(div().pt(5).text_size(11).text_color(t.working).child(tr(lang, "handoffNoReviewer"))))
+        .child(
+          h_flex()
+            .pt(10)
+            .child(sheetPill(t, "kb-handoff-changes", tr(lang, "handoffOpenChanges"), view.handoffOpenChanges, (_e, cx) => {
+              view.handoffOpenChanges = !view.handoffOpenChanges;
+              cx.notify();
+            })),
+        )
+        .child(sheetSectionLabel(t, tr(lang, "handoffNoteLabel")))
+        .child(
+          Input.new(view.handoffInput)
+            .h(34)
+            .px(10)
+            .rounded(8)
+            .border_1()
+            .border_color(t.input)
+            .bg(t.background)
+            .text_size(12)
+            .text_color(t.foreground),
+        ),
+    )
+    .child(
+      h_flex()
+        .pt(14)
+        .gap(8)
+        .child(div().flex_1())
+        .child(sheetFooterBtn(t, "kb-handoff-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
+        .child(sheetFooterBtn(t, "kb-handoff-start", tr(lang, "handoffStart"), canStart ? "primary" : "disabled", (_e, cx) => view.startHandoff(cx))),
+    );
+}
+
+export function renderQuickLook(view, t, cx) {
+  const lang = getLang();
+  const p = props() ?? {};
+  const tasks = view.store.tasks.length > 0 ? view.store.tasks : view.allTasks;
+  const task = tasks.find((candidate) => candidate.id === view.qlTaskId) ?? null;
+  const byId = new Map(tasks.map((candidate) => [candidate.id, candidate]));
+  const live = task
+    ? matchLiveTask(task, agents(), panes(), new Map(terminals().map((terminal) => [terminal.address, terminal])), spaces())
+    : null;
+  const tail = live ? readTerminalTail(live.address, 6) : null;
+  const isDoneCol = task?.column === "done";
+  const stMeta = live?.status ? STATUS_META[live.status] : null;
+  const close = () => closeOverlay(p.overlay);
+  const action = (id, label, onClick, kind = "ghost") =>
+    cardPillBtn(t, id, label, label, onClick, { kind, h: 25, px: 9 });
+  const depChip = (dep) =>
+    sheetPill(t, `kb-ql-dep-${view.qlTaskId}-${dep.id}`, `${dep.id} ${dep.title}`, false, (_e, cx) => {
+      view.qlHistory.push(view.qlTaskId);
+      view.qlTaskId = dep.id;
+      cx.notify();
+    }, t.accent);
+
+  return v_flex()
+    .id("kanban-quick-look")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      const key = String(e.key ?? "").toLowerCase();
+      const ch = String(e.key_char ?? "");
+      if (key === "escape" || key === "space" || key === " " || ch === " ") {
+        close();
+        cx.stop_propagation();
+      } else if (key === "e" && task) {
+        close();
+        view.openEditor(task, "", tasks);
+        cx.stop_propagation();
+      } else if (key === "p" && live?.status === "blocked" && live.address) {
+        run("terminal.peek", { terminal: live.address });
+        cx.stop_propagation();
+      } else if (key === "r") {
+        cx.notify();
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .p(16)
+    .gap(10)
+    .bg(t.popover)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .gap(6)
+        .items_center()
+        .flex_none()
+        .when(view.qlHistory.length > 0, (el) =>
+          el.child(action("kb-ql-back", `← ${tr(lang, "qlBack")}`, (_e, cx) => {
+            view.qlTaskId = view.qlHistory.pop() ?? view.qlTaskId;
+            cx.notify();
+          })),
+        )
+        .when(Boolean(task), (el) =>
+          el
+            .child(div().text_size(11).font_semibold().text_color(t.dim).flex_none().child(task.id))
+            .child(div().px(6).py(2).rounded(5).bg(t.raised).text_size(10).text_color(t[COLUMNS.find((col) => col.key === task.column)?.token] ?? t.muted).flex_none().child(tr(lang, COLUMNS.find((col) => col.key === task.column)?.labelKey ?? "colTodo")))
+            .child(dot(t[PRIORITIES.find((prio) => prio.key === task.priority)?.token] ?? t.dim, 6))
+            .child(div().px(6).py(2).rounded(5).bg(t.chrome).text_size(10).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, view.executors, lang))),
+        )
+        .child(div().flex_1())
+        .when(Boolean(stMeta), (el) =>
+          el.child(
+            h_flex()
+              .gap(4)
+              .items_center()
+              .flex_none()
+              .when(live.status === "blocked", (row) => row.child(breathingDot(t.blocked, 6, isSmoothMotion())))
+              .child(div().text_size(10.5).font_medium().text_color(t[stMeta.token] ?? t.muted).child(tr(lang, stMeta.labelKey))),
+          ),
+        )
+        .child(div().id("kb-ql-close").px(5).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(close).child("Esc")),
+    )
+    .when(!task, (el) => el.child(div().flex_1().items_center().justify_center().text_size(12).text_color(t.dim).child(tr(lang, "qlTaskMissing"))))
+    .when(Boolean(task), (el) =>
+      el
+        .child(div().flex_none().text_size(16).font_semibold().text_color(t.foreground).child(task.title))
+        .child(
+          v_flex()
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .pr(3)
+            .gap(8)
+            .child(sheetSectionLabel(t, tr(lang, "qlPrompt")))
+            .when(Boolean(task.description.trim()), (section) =>
+              section.child(
+                div()
+                  .p(12)
+                  .rounded(8)
+                  .bg(t.background)
+                  .border(1)
+                  .border_color(t.border)
+                  .child(TextView.markdown(`kb-ql-md-${task.id}`, task.description).raw_html(false).selectable(true)),
+              ),
+            )
+            .when(!task.description.trim(), (section) => section.child(div().text_size(11.5).text_color(t.dim).child(tr(lang, "qlNoPrompt"))))
+            .when(task.dependsOn.length > 0 || findUnblockedDependents(tasks, task.id).length > 0, (section) =>
+              section
+                .child(sheetSectionLabel(t, tr(lang, "qlDependencies")))
+                .when(task.dependsOn.length > 0, (deps) =>
+                  deps.child(
+                    v_flex()
+                      .gap(5)
+                      .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "qlWaitingOn")))
+                      .child(h_flex().gap(5).flex_wrap().children(task.dependsOn.map((id) => byId.get(id)).filter(Boolean).map(depChip))),
+                  ),
+                )
+                .when(findUnblockedDependents(tasks, task.id).length > 0, (deps) =>
+                  deps.child(
+                    v_flex()
+                      .gap(5)
+                      .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "qlUnblocks")))
+                      .child(h_flex().gap(5).flex_wrap().children(findUnblockedDependents(tasks, task.id).map(depChip))),
+                  ),
+                ),
+            )
+            .when(Boolean(live), (section) =>
+              section
+                .child(
+                  h_flex()
+                    .items_center()
+                    .child(div().flex_1().child(sheetSectionLabel(t, tr(lang, "qlLiveTerminal"))))
+                    .child(action("kb-ql-refresh", "↻", (_e, cx) => cx.notify())),
+                )
+                .when(tail === null, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalDetached"))))
+                .when(Array.isArray(tail) && tail.length === 0, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalEmpty"))))
+                .when(Array.isArray(tail) && tail.length > 0, (terminal) =>
+                  terminal.child(
+                    v_flex()
+                      .p(10)
+                      .gap(3)
+                      .rounded(8)
+                      .bg(t.background)
+                      .border(1)
+                      .border_color(t.border)
+                      .children(
+                        tail.map((line, index) =>
+                          div()
+                            .id(`kb-ql-tail-${index}`)
+                            .text_size(10.5)
+                            .font_family(String(settings()?.font || "JetBrains Mono"))
+                            .text_color(t.muted)
+                            .truncate()
+                            .child(line),
+                        ),
+                      ),
+                  ),
+                ),
+            ),
+        )
+        .child(
+          h_flex()
+            .flex_none()
+            .gap(5)
+            .flex_wrap()
+            .items_center()
+            .child(action("kb-ql-edit", tr(lang, "editTask"), () => { close(); view.openEditor(task, "", tasks); }))
+            .child(action("kb-ql-copy", tr(lang, "copyPrompt"), (_e, cx) => {
+              cx.write_to_clipboard(task.description?.trim() ? `${task.title}\n\n${task.description}` : task.title);
+              notify({ title: tr(lang, "copiedClipboard"), level: "info" });
+            }))
+            .when(task.column === "in_progress" || task.column === "in_review", (footer) =>
+              footer.child(action("kb-ql-handoff", tr(lang, "handoffMenu"), () => { close(); view.openHandoff(task); }, "accent")),
+            )
+            .when(!isDoneCol, (footer) => footer.child(action("kb-ql-worktree", tr(lang, "worktreeMenu"), (_e, cx) => view.launchInWorktree(cx, task, p.overlay))))
+            .child(div().flex_1())
+            .when(live?.status === "blocked" && live.address && tail !== null, (footer) =>
+              footer
+                .child(action("kb-ql-send-esc", tr(lang, "qlSendEsc"), () => run("terminal.send_key", { keys: "escape", terminal: live.address }), "blocked"))
+                .child(action("kb-ql-send-enter", tr(lang, "qlSendEnter"), () => run("terminal.send_key", { keys: "enter", terminal: live.address }), "blocked"))
+                .child(action("kb-ql-peek", tr(lang, "peekBtn"), () => run("terminal.peek", { terminal: live.address }), "blocked")),
+            )
+            .when(!isDoneCol, (footer) =>
+              footer.child(action("kb-ql-run", live ? tr(lang, "focusBtn") : tr(lang, "runBtn"), (_e, cx) => {
+                view.runOrFocusTask(cx, task, live, unmetDepsOf(task, byId), p.overlay);
+              }, "primary")),
+            ),
+        ),
+    );
+}
+
+export function renderShortcuts(view, t) {
+  const lang = getLang();
+  const p = props() ?? {};
+  const keycap = (label) =>
+    h_flex()
+      .px(6)
+      .h(20)
+      .rounded(5)
+      .bg(t.background)
+      .border(1)
+      .border_color(t.border)
+      .items_center()
+      .justify_center()
+      .flex_none()
+      .text_size(10.5)
+      .font_medium()
+      .text_color(t.foreground)
+      .child(label);
+  const row = (keys, labelKey) =>
+    h_flex()
+      .min_h(24)
+      .gap(8)
+      .items_center()
+      .child(h_flex().w(132).flex_none().gap(4).flex_wrap().children(keys.map((key) => keycap(key))))
+      .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(tr(lang, labelKey)));
+  const group = (titleKey, rows) =>
+    v_flex()
+      .flex_none()
+      .gap(3)
+      .child(div().h(18).text_size(10.5).font_semibold().text_color(t.dim).child(tr(lang, titleKey)))
+      .children(rows.map((item) => row(item.keys, item.labelKey)));
+
+  const groups = [
+    {
+      titleKey: "shortcutGroupNavigation",
+      rows: [
+        { keys: ["↑ ↓ ← →", "h j k l"], labelKey: "shortcutSelectCard" },
+        { keys: ["Shift + ← / →"], labelKey: "shortcutMoveCard" },
+        { keys: ["Esc"], labelKey: "shortcutClearSelection" },
+      ],
+    },
+    {
+      titleKey: "shortcutGroupCardActions",
+      rows: [
+        { keys: ["Enter"], labelKey: "shortcutRunFocus" },
+        { keys: ["Space"], labelKey: "shortcutQuickLook" },
+        { keys: ["p"], labelKey: "shortcutPeekBlocked" },
+        { keys: ["e"], labelKey: "shortcutEditCard" },
+        { keys: [tr(lang, "shortcutRightClick")], labelKey: "shortcutCardMenu" },
+      ],
+    },
+    {
+      titleKey: "shortcutGroupBoardViews",
+      rows: [
+        { keys: ["n"], labelKey: "shortcutQuickAdd" },
+        { keys: ["a"], labelKey: "shortcutAiPlanner" },
+        { keys: ["/"], labelKey: "shortcutSearch" },
+        { keys: ["1 / 2 / 3"], labelKey: "shortcutWorkspaceModes" },
+        { keys: ["c"], labelKey: "shortcutDensity" },
+        { keys: ["Ctrl/⌘ + Z"], labelKey: "shortcutUndo" },
+        { keys: ["Ctrl/⌘ + Shift + Z"], labelKey: "shortcutRedo" },
+        { keys: ["?"], labelKey: "shortcutOpenShortcuts" },
+      ],
+    },
+  ];
+
+  return v_flex()
+    .id("kanban-shortcuts")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      const key = String(e.key ?? "").toLowerCase();
+      if (key === "escape" || key === "?" || String(e.key_char ?? "") === "?" || (e.modifiers?.shift && key === "/")) {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .p(20)
+    .bg(t.popover)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .items_center()
+        .pb(10)
+        .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "shortcutsTitle")))
+        .child(
+          div()
+            .text_size(11)
+            .text_color(t.dim)
+            .cursor_pointer()
+            .hover((s) => s.text_color(t.foreground))
+            .on_mouse_down("left", () => closeOverlay(p.overlay))
+            .child("Esc"),
+        ),
+    )
+    .child(
+      v_flex()
+        .flex_1()
+        .min_h(0)
+        .overflow_y_scrollbar()
+        .pr(4)
+        .gap(10)
+        .children(groups.map((item) => group(item.titleKey, item.rows))),
+    );
+}

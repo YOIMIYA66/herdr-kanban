@@ -321,7 +321,11 @@ herdr-kanban/
 ├── docs/                        # 已脱敏的界面截图（深/浅色，EN / 中文）
 ├── layouts/kanban.json          # 纯原生布局（顶栏 + 看板 + 融合终端面板）及 6 项 Look 选项
 ├── mods/kanban/
-│   ├── main.js                  # GPUI 视图（顶栏、看板、编辑弹窗、AI 规划器、快速查看、评审交接、归档、停靠栏、窗格头）
+│   ├── main.js                  # Kanban 视图生命周期、状态变更、看板主视图与 role 路由分发
+│   ├── ui.js                    # 共享状态键、Herdr 运行时辅助函数与实体质感 GPUI 基础组件
+│   ├── chrome.js                # 顶栏、空间切换下拉、融合终端停靠栏与窗格头视图
+│   ├── editor.js                # 任务编辑弹窗与 AI 规划与整理弹窗视图
+│   ├── overlays.js              # 卡片右键菜单、归档浏览、评审交接、快速查看与快捷键面板
 │   ├── store.js                 # 纯业务逻辑（数据规范化、DAG 破环、撤销栈、差异统计、耗时与 AI 提示词）
 │   ├── i18n.js                  # 中英双语词典
 │   ├── mod.json                 # Mod 配置清单（13 条命令面板命令）
@@ -329,7 +333,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # 纯单色上箭头图标（空间切换器展开态）
 │   └── preview.svg              # Settings -> Look 预览缩略图
 ├── scripts/                     # 安全安装/卸载脚本与统一 verify.mjs 门禁
-├── tests/store.test.mjs         # 58 项零依赖 Node.js 单元测试
+├── tests/store.test.mjs         # 60 项零依赖 Node.js 单元测试
 └── .github/                     # CI 工作流、Issue 表单与 PR 模板
 ```
 

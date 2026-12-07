@@ -72,8 +72,12 @@
 ## 组成与技术依赖
 
 - **布局文件**（`layouts/kanban.json`）：根节点 `column`，设置 `titlebar: "none"`、`traffic_lights: [12, 16]`、`preview: "mods/kanban/preview.svg"`，声明 6 项 `options`（`pane_gaps`、`pane_veil`、`space_marks`、`card_density`、`motion`、`blocked_preview`），包含 `kanban-header`、`kanban-board`、`workspace`（`workspace-title` + `dock-sheet`，后者内含 `live-terminals` 与 `inspector`）三个子节点。
-- **单 Mod 三模块拆分**（`mods/kanban/`）：
-  - `main.js`：统一 `View`，按 `props().role` 分发 `header`、`space-picker`、`card-menu`、`terminals`、`pane`、`editor`、`ai-planner`、`quick-look`、`handoff`、`archive`、`shortcuts`，默认为 `board` 看板视图。
+- **单 Mod 无环 ES 模块拆分**（`mods/kanban/`）：
+  - `main.js`：统一 `View` 入口，负责生命周期、数据变更、看板主视图以及按 `props().role` 分发 `header`、`space-picker`、`card-menu`、`terminals`、`pane`、`editor`、`ai-planner`、`quick-look`、`handoff`、`archive`、`shortcuts` 与默认 `board` 视图。
+  - `ui.js`：共享状态键、Herdr 运行时辅助函数与复用 GPUI 基础组件（`segmented`、`headerBtn`、`ghostIconBtn`、`cardPillBtn`、`winBtn`、`sheetSectionLabel`、`sheetPill`、`sheetFooterBtn`）。
+  - `chrome.js`：顶栏与停靠栏视图（`renderHeader`、`renderSpacePicker`、`renderTerminalsBar`、`renderPaneHeader`）。
+  - `editor.js`：任务编辑与 AI 规划器弹窗（`renderEditor`、`renderAiPlanner`）。
+  - `overlays.js`：右键菜单、归档浏览、评审交接、快速查看与快捷键面板（`renderCardMenu`、`renderArchive`、`renderHandoff`、`renderQuickLook`、`renderShortcuts`）。
   - `store.js`：零运行时依赖纯业务逻辑（数据归一化 `normalizeStore`、外部依赖自动破环 `sanitizeDependencies`、DAG 防环 `wouldCycle`、阻塞校验 `unmetDepsOf` / `canMoveTask`、跨列/同列移序 `moveOrReorderTask`、二维选择 `moveBoardSelection`、筛选、归档、撤销/重做栈 `pushUndoEntry` / `popUndoEntry` / `cloneStoreSnapshot` / `hasStoreContentChanged`、拖拽死区、复制任务、耗时格式化、内容指纹/差异统计、AI 规划提示词、评审交接、Worktree 分支名、归档检索/恢复/删除、示例任务 `buildStarterTasks` / `shouldShowWelcomeCard` / `clearStarterTasks`、拖入文件路径、终端尾部行提取、停靠栏菜单锚点 `computeDockMenuAnchor`、空间任务计数 `countOpenTasksBySpace`、空间切换器定位、分段滑块几何、完成度、窗格头墨色、空间标记、窗口标题、看板活动汇总）。
   - `i18n.js`：英文（`en`）与简体中文（`zh`）双语词典（`DICT`、`tr`、`normalizeLang`）。
   - `mod.json`：`{ "place": "none", "focusable": true }` 与 13 条命令的 `palette`；配套资源包括 `preview.svg`（`Settings › Look` 缩略图）以及采用 `currentColor` 的纯单色图标 `sparkle.svg`、`chevron-up.svg`。

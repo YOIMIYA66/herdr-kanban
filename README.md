@@ -322,7 +322,11 @@ herdr-kanban/
 ├── docs/                        # Sanitized screenshots (dark / light, EN / 中文)
 ├── layouts/kanban.json          # Native layout (header + board + fused terminal dock) and 6 Look options
 ├── mods/kanban/
-│   ├── main.js                  # GPUI views (header, board, editor, ai-planner, quick-look, handoff, archive, dock, pane)
+│   ├── main.js                  # Kanban View lifecycle, state mutations, board view, and role dispatcher
+│   ├── ui.js                    # Shared state keys, Herdr runtime helpers, and solid GPUI UI primitives
+│   ├── chrome.js                # Header bar, Space switcher dropdown, stacked terminal dock, and pane header
+│   ├── editor.js                # Task editor modal and AI Plan & Organize launcher
+│   ├── overlays.js              # Card context menu, Archive browser, Reviewer handoff, Quick-Look, and Shortcuts
 │   ├── store.js                 # Pure domain logic (schema, DAG cycle sanitization, undo stack, diff, elapsed age, AI prompts)
 │   ├── i18n.js                  # English & Simplified Chinese dictionary
 │   ├── mod.json                 # Mod manifest with 13 Command Palette commands
@@ -330,7 +334,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install/uninstall scripts + unified verify.mjs gate
-├── tests/store.test.mjs         # 58 zero-dependency Node.js unit tests
+├── tests/store.test.mjs         # 60 zero-dependency Node.js unit tests
 └── .github/                     # CI workflow, Issue forms, and PR template
 ```
 
