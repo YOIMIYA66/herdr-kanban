@@ -29,6 +29,8 @@ import {
   notify,
   nextCommand,
   watchFolder,
+  setBadge,
+  setWindowTitle,
 } from "herdr";
 import { tr } from "./i18n.js";
 import {
@@ -51,6 +53,10 @@ import {
   AI_PLAN_MODES,
   normalizeAiPlanMode,
   buildAiPlannerPrompt,
+  hasExceededDragDeadzone,
+  duplicateTaskInStore,
+  summarizeBoardActivity,
+  formatWindowTitle,
 } from "./store.js";
 
 const REV_KEY = "kanban.rev";
@@ -292,6 +298,10 @@ export default class Kanban extends View {
     this.dragOriginCol = null;
     this.dragOverCol = null;
     this.dragOverTaskId = null;
+    this.dragArmedId = null;
+    this.dragArmedCol = null;
+    this.dragStartPos = null;
+    this.blockedCursor = -1;
     this.confirmArchive = false;
 
     if (this.role === "header") {
@@ -314,6 +324,17 @@ export default class Kanban extends View {
         inp.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
       }
       if (!checking()) this.load(cx);
+      return;
+    }
+
+    if (this.role === "card-menu") {
+      const p = props() ?? {};
+      this.allTasks = Array.isArray(p.allTasks) ? p.allTasks : [];
+      if (Array.isArray(p.executors)) this.executors = p.executors;
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      this.confirmDelete = false;
+      this.menuBusy = false;
       return;
     }
 
@@ -418,6 +439,8 @@ export default class Kanban extends View {
       this.externalNotice = null;
       this.externalNoticeTimer = null;
       this.watchingChange = false;
+      this.lastWindowTitle = null;
+      this.lastBadgeText = undefined;
     }
 
     if (!checking() && this.role === "board") {
@@ -462,6 +485,10 @@ export default class Kanban extends View {
 
   close() {
     this.disposed = true;
+    if (this.role === "board" && !checking()) {
+      setBadge(null);
+      setWindowTitle(null);
+    }
     this.ageTickPending = false;
     try { this.ageTimer?.cancel?.(); } catch {}
     this.ageTimer = null;
@@ -777,7 +804,59 @@ export default class Kanban extends View {
     cx.notify();
   }
 
-  openEditor(task = null, initialTitle = "") {
+  clearDragState(cx = null) {
+    const hadVisibleDrag = Boolean(this.dragTaskId);
+    this.dragArmedId = null;
+    this.dragArmedCol = null;
+    this.dragStartPos = null;
+    this.dragTaskId = null;
+    this.dragOriginCol = null;
+    this.dragOverCol = null;
+    this.dragOverTaskId = null;
+    if (hadVisibleDrag && cx) cx.notify();
+  }
+
+  promoteArmedDrag(e, cx) {
+    if (!this.dragArmedId || this.dragTaskId) return;
+    if (e.pressed_button !== "left") {
+      this.clearDragState(cx);
+      return;
+    }
+    if (!hasExceededDragDeadzone(this.dragStartPos, e.position, 5)) return;
+    this.dragTaskId = this.dragArmedId;
+    this.dragOriginCol = this.dragArmedCol;
+    this.dragOverCol = this.dragArmedCol;
+    this.dragOverTaskId = null;
+    cx.notify();
+  }
+
+  openCardMenu(task, live, unmet) {
+    const isDoneCol = task.column === "done";
+    const runtimeRows =
+      Number(!isDoneCol) +
+      Number(!isDoneCol && live?.status === "blocked" && Boolean(live.address)) +
+      Number(task.column === "in_progress" && live?.status === "done") +
+      Number(isDoneCol && Boolean(live)) +
+      Number(isDoneCol);
+    const operationRows = 3 + Number(Boolean(task.tabName));
+    openOverlay({
+      mod: "kanban",
+      kind: "popup",
+      at: "pointer",
+      width: 256,
+      height: 162 + (runtimeRows + operationRows) * 32,
+      props: {
+        role: "card-menu",
+        task,
+        live,
+        unmet,
+        allTasks: this.store.tasks,
+        executors: this.executors,
+      },
+    });
+  }
+
+  openEditor(task = null, initialTitle = "", allTasks = null) {
     openOverlay({
       mod: "kanban",
       kind: "dialog",
@@ -787,7 +866,7 @@ export default class Kanban extends View {
         role: "editor",
         task,
         initialTitle,
-        allTasks: this.store.tasks,
+        allTasks: Array.isArray(allTasks) ? allTasks : this.store.tasks,
         executors: this.executors,
       },
     });
@@ -880,7 +959,7 @@ export default class Kanban extends View {
       }
       if (updated) {
         this.store = updated;
-        cx.notify();
+        if (!this.disposed) cx.notify();
       }
     });
   }
@@ -1032,7 +1111,7 @@ export default class Kanban extends View {
       }, lang);
       if (updated) {
         this.store = updated;
-        cx.notify();
+        if (!this.disposed) cx.notify();
       }
     });
   }
@@ -1133,6 +1212,100 @@ export default class Kanban extends View {
         if (overlayId) closeOverlay(overlayId);
       } else {
         cx.notify();
+      }
+    });
+  }
+
+  setCardMenuPriority(cx, task, priority) {
+    if (this.menuBusy) return;
+    this.menuBusy = true;
+    const lang = getLang();
+    const overlayId = props()?.overlay;
+    cx.spawn(async (cx) => {
+      let changed = false;
+      const updated = await mutateStore((data) => {
+        const item = data.tasks.find((t) => t.id === task.id);
+        if (!item) return false;
+        item.priority = priority;
+        item.updatedAt = Date.now();
+        changed = true;
+      }, lang);
+      if (updated && changed) {
+        if (!this.disposed && overlayId) closeOverlay(overlayId);
+      } else {
+        this.menuBusy = false;
+        if (!this.disposed) cx.notify();
+      }
+    });
+  }
+
+  duplicateCardMenuTask(cx, task) {
+    if (this.menuBusy) return;
+    this.menuBusy = true;
+    const lang = getLang();
+    const overlayId = props()?.overlay;
+    cx.spawn(async (cx) => {
+      let copy = null;
+      const updated = await mutateStore((data) => {
+        copy = duplicateTaskInStore(data, task.id);
+        return Boolean(copy);
+      }, lang);
+      if (updated && copy) {
+        if (!this.disposed && overlayId) closeOverlay(overlayId);
+      } else {
+        this.menuBusy = false;
+        if (!this.disposed) cx.notify();
+      }
+    });
+  }
+
+  unlinkCardMenuTask(cx, task) {
+    if (this.menuBusy) return;
+    this.menuBusy = true;
+    const lang = getLang();
+    const overlayId = props()?.overlay;
+    cx.spawn(async (cx) => {
+      let changed = false;
+      const updated = await mutateStore((data) => {
+        const item = data.tasks.find((t) => t.id === task.id);
+        if (!item) return false;
+        item.tabName = "";
+        item.updatedAt = Date.now();
+        changed = true;
+      }, lang);
+      if (updated && changed) {
+        if (!this.disposed && overlayId) closeOverlay(overlayId);
+      } else {
+        this.menuBusy = false;
+        if (!this.disposed) cx.notify();
+      }
+    });
+  }
+
+  deleteCardMenuTask(cx, task) {
+    if (this.menuBusy) return;
+    if (!this.confirmDelete) {
+      this.confirmDelete = true;
+      cx.notify();
+      return;
+    }
+    this.menuBusy = true;
+    const overlayId = props()?.overlay;
+    cx.spawn(async (cx) => {
+      let removed = null;
+      const updated = await mutateStore((data) => {
+        removed = data.tasks.find((t) => t.id === task.id) ?? null;
+        if (!removed) return false;
+        data.tasks = data.tasks
+          .filter((t) => t.id !== task.id)
+          .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((depId) => depId !== task.id) }));
+      }, getLang());
+      if (updated && removed) {
+        closeLinkedTerminal(removed);
+        if (!this.disposed && overlayId) closeOverlay(overlayId);
+      } else {
+        this.menuBusy = false;
+        if (!this.disposed) cx.notify();
       }
     });
   }
@@ -1605,6 +1778,245 @@ export default class Kanban extends View {
       );
   }
 
+  renderCardMenu(t) {
+    const lang = getLang();
+    const p = props() ?? {};
+    const task = p.task;
+    const live = p.live ?? null;
+    const unmet = Array.isArray(p.unmet) ? p.unmet : [];
+    const isDoneCol = task.column === "done";
+    const stop = (_e, cx) => cx.stop_propagation();
+    const divider = () => div().h(1).my(3).mx(6).bg(t.border);
+    const row = (id, iconPath, label, onClick, color = t.muted) =>
+      h_flex()
+        .id(id)
+        .h(30)
+        .px(10)
+        .gap(8)
+        .rounded(7)
+        .items_center()
+        .flex_none()
+        .bg(t.popover)
+        .text_size(12)
+        .text_color(color)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(color === t.muted ? t.foreground : color))
+        .active((s) => s.bg(t.selected))
+        .on_mouse_down("left", stop)
+        .on_click(onClick)
+        .when(Boolean(iconPath), (el) => el.child(svg(iconPath).size(13).text_color(color).flex_none()))
+        .child(div().flex_1().min_w(0).truncate().child(label));
+    const pill = (id, label, active, onClick, color = null) =>
+      h_flex()
+        .id(id)
+        .h(22)
+        .px(5)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(5)
+        .border(1)
+        .border_color(active ? (color ?? t.accent) : t.border)
+        .bg(active ? t.raised : t.popover)
+        .text_size(10)
+        .font_medium()
+        .text_color(active ? (color ?? t.foreground) : t.muted)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .active((s) => s.bg(t.selected))
+        .on_mouse_down("left", stop)
+        .on_click(onClick)
+        .child(label);
+
+    const primaryLabel = live
+      ? tr(lang, "focusBtn")
+      : unmet.length > 0
+        ? tr(lang, "waitBtn")
+        : task.runCount > 0
+          ? tr(lang, "rerunBtn")
+          : tr(lang, "runBtn");
+    const menuColumnKeys = {
+      todo: "colTodo",
+      in_progress: "colInProgressShort",
+      in_review: "colInReviewShort",
+      done: "colDone",
+    };
+    const priorityLabelKeys = { high: "prioHigh", medium: "prioMediumMenu", low: "prioLow" };
+    const shortTitle = task.title.length > 24 ? `${task.title.slice(0, 24)}…` : task.title;
+
+    return v_flex()
+      .id("kb-card-menu")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          closeOverlay(p.overlay);
+          cx.stop_propagation();
+        }
+      })
+      .size_full()
+      .p(6)
+      .gap(2)
+      .bg(t.popover)
+      .child(
+        div()
+          .px(10)
+          .pt(3)
+          .pb(4)
+          .text_size(10.5)
+          .text_color(t.dim)
+          .truncate()
+          .child(`${task.id} · ${shortTitle}`),
+      )
+      .when(!isDoneCol, (el) =>
+        el.child(
+          row(
+            `kb-menu-primary-${task.id}`,
+            null,
+            primaryLabel,
+            (_e, cx) => {
+              this.runOrFocusTask(cx, task, live, unmet);
+              closeOverlay(p.overlay);
+            },
+            unmet.length > 0 && !live ? t.blocked : t.accent,
+          ),
+        ),
+      )
+      .when(!isDoneCol && live?.status === "blocked" && Boolean(live.address), (el) =>
+        el.child(
+          row(
+            `kb-menu-peek-${task.id}`,
+            null,
+            tr(lang, "peekTerminal"),
+            () => {
+              run("terminal.peek", { terminal: live.address });
+              closeOverlay(p.overlay);
+            },
+            t.blocked,
+          ),
+        ),
+      )
+      .when(task.column === "in_progress" && live?.status === "done", (el) =>
+        el.child(
+          row(
+            `kb-menu-review-${task.id}`,
+            null,
+            tr(lang, "moveToReview"),
+            (_e, cx) => {
+              this.moveTask(cx, task.id, "in_review");
+              closeOverlay(p.overlay);
+            },
+            t.accent,
+          ),
+        ),
+      )
+      .when(isDoneCol && Boolean(live), (el) =>
+        el.child(
+          row(
+            `kb-menu-close-term-${task.id}`,
+            null,
+            tr(lang, "closeLinkedTerm"),
+            () => {
+              closeLinkedTerminal(task);
+              closeOverlay(p.overlay);
+            },
+            t.working,
+          ),
+        ),
+      )
+      .when(isDoneCol, (el) =>
+        el.child(
+          row(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
+            this.moveTask(cx, task.id, "todo");
+            closeOverlay(p.overlay);
+          }),
+        ),
+      )
+      .child(divider())
+      .child(
+        h_flex()
+          .h(24)
+          .px(10)
+          .gap(3)
+          .items_center()
+          .flex_none()
+          .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "moveToMenu")))
+          .children(
+            COLUMNS.map((col) =>
+              pill(
+                `kb-menu-move-${task.id}-${col.key}`,
+                tr(lang, menuColumnKeys[col.key]),
+                task.column === col.key,
+                (_e, cx) => {
+                  if (task.column === col.key) return;
+                  this.moveTask(cx, task.id, col.key);
+                  closeOverlay(p.overlay);
+                },
+                col.key === "todo" ? null : t[col.token],
+              ),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .h(24)
+          .px(10)
+          .gap(3)
+          .items_center()
+          .flex_none()
+          .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "fieldPriority")))
+          .children(
+            PRIORITIES.map((prio) =>
+              pill(
+                `kb-menu-prio-${task.id}-${prio.key}`,
+                tr(lang, priorityLabelKeys[prio.key]),
+                task.priority === prio.key,
+                (_e, cx) => this.setCardMenuPriority(cx, task, prio.key),
+                t[prio.token],
+              ),
+            ),
+          ),
+      )
+      .child(divider())
+      .child(
+        row("kb-menu-edit", "mods/workspace-chrome/square-pen.svg", tr(lang, "editTaskMenu"), () => {
+          closeOverlay(p.overlay);
+          this.openEditor(task, "", this.allTasks);
+        }),
+      )
+      .child(
+        row("kb-menu-duplicate", "mods/workspace-chrome/plus.svg", tr(lang, "duplicateTask"), (_e, cx) =>
+          this.duplicateCardMenuTask(cx, task),
+        ),
+      )
+      .child(
+        row("kb-menu-copy", "mods/workspace-chrome/file-text.svg", tr(lang, "copyPrompt"), (_e, cx) => {
+          const description = task.description?.trim();
+          cx.write_to_clipboard(description ? `${task.title}\n\n${description}` : task.title);
+          notify({ title: tr(lang, "copiedClipboard"), level: "info" });
+          closeOverlay(p.overlay);
+        }),
+      )
+      .when(Boolean(task.tabName), (el) =>
+        el.child(
+          row("kb-menu-unlink", "mods/workspace-chrome/x.svg", tr(lang, "unlinkBtn"), (_e, cx) =>
+            this.unlinkCardMenuTask(cx, task),
+          ),
+        ),
+      )
+      .child(divider())
+      .child(
+        row(
+          "kb-menu-delete",
+          "mods/workspace-chrome/x.svg",
+          this.confirmDelete
+            ? tr(lang, live ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
+            : tr(lang, "deleteBtn"),
+          (_e, cx) => this.deleteCardMenuTask(cx, task),
+          t.blocked,
+        ),
+      );
+  }
+
   // Stacked, closable, collapsible terminal dock bar.
   renderTerminalsBar(t) {
     const lang = getLang();
@@ -1615,6 +2027,7 @@ export default class Kanban extends View {
     const paneList = panes();
     const termByAddr = new Map(terminals().map((tm) => [tm.address, tm]));
     const collapsed = this.isDockCollapsed();
+    const blockedAgents = agents().filter((a) => a.status === "blocked");
 
     let urgentStatus = null;
     let urgentRank = 0;
@@ -1680,6 +2093,36 @@ export default class Kanban extends View {
           )
           .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(tr(lang, "dockLabel")))
           .child(div().text_size(11).text_color(t.muted).child(countText)),
+      )
+      .when(blockedAgents.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .id("kb-dock-needs-you")
+            .h(24)
+            .px(8)
+            .gap(5)
+            .flex_none()
+            .items_center()
+            .rounded(6)
+            .bg(t.raised)
+            .border(1)
+            .border_color(t.blocked)
+            .text_size(11)
+            .font_medium()
+            .text_color(t.blocked)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .active((s) => s.opacity(0.76))
+            .tooltip(tr(lang, "needsYouJumpTip"))
+            .on_mouse_down("left", stop)
+            .on_click(() => {
+              this.blockedCursor = (this.blockedCursor + 1) % blockedAgents.length;
+              const target = blockedAgents[this.blockedCursor];
+              run("terminal.peek", { terminal: target.address });
+            })
+            .child(dot(t.blocked, 6))
+            .child(tr(lang, "needsYouJump", { n: blockedAgents.length })),
+        ),
       )
       .child(
         h_flex()
@@ -2387,7 +2830,9 @@ export default class Kanban extends View {
       .w_full()
       .flex_none()
       .gap(4)
-      .when(isInsertBefore, (el) => el.child(div().w_full().h(2).rounded(2).bg(t.accent)))
+      .when(isInsertBefore, (el) =>
+        el.child(div().w_full().h(3).rounded(2).bg(t.accent).spring("opacity", { response: 160, damping: 1 })),
+      )
       .child(
         v_flex()
           .id(`kb-card-${task.id}`)
@@ -2400,25 +2845,27 @@ export default class Kanban extends View {
           .border(1)
           .border_color(live?.status === "blocked" ? t.blocked : isFocused ? t.accent : t.border)
           .cursor_grab()
+          .spring("opacity", { response: 160, damping: 1 })
           .when(this.dragTaskId === task.id, (el) => el.cursor_grabbing())
           .when(isDragging, (el) => el.opacity(0.42))
           .hover((s) => s.border_color(live?.status === "blocked" ? t.blocked : isFocused ? t.accent : t.muted).bg(t.raised))
           .on_mouse_down("left", (e, cx) => {
             if (e.click_count >= 2) {
-              this.dragTaskId = null;
-              this.dragOriginCol = null;
-              this.dragOverCol = null;
-              this.dragOverTaskId = null;
+              this.clearDragState();
               this.openEditor(task);
               return;
             }
-            this.dragTaskId = task.id;
-            this.dragOriginCol = task.column;
-            this.dragOverCol = task.column;
-            this.dragOverTaskId = null;
-            cx.notify();
+            this.dragArmedId = task.id;
+            this.dragArmedCol = task.column;
+            this.dragStartPos = e.position ? { x: e.position.x, y: e.position.y } : null;
+          })
+          .on_mouse_down("right", (_e, cx) => {
+            cx.stop_propagation();
+            this.clearDragState();
+            this.openCardMenu(task, live, unmet);
           })
           .on_mouse_move((e, cx) => {
+            this.promoteArmedDrag(e, cx);
             if (!this.dragTaskId || this.dragTaskId === task.id) return;
             if (e.pressed_button !== "left") return;
             if (this.dragOverCol !== task.column || this.dragOverTaskId !== task.id) {
@@ -2429,11 +2876,9 @@ export default class Kanban extends View {
           })
           .on_mouse_up("left", (_e, cx) => {
             const dragId = this.dragTaskId;
-            if (!dragId || dragId === task.id) return;
-            this.dragTaskId = null;
-            this.dragOriginCol = null;
-            this.dragOverCol = null;
-            this.dragOverTaskId = null;
+            const moveBefore = Boolean(dragId && dragId !== task.id);
+            this.clearDragState(cx);
+            if (!moveBefore) return;
             cx.stop_propagation();
             this.moveTask(cx, dragId, task.column, task.id);
           })
@@ -2667,6 +3112,20 @@ export default class Kanban extends View {
     }
     const unlinkedAgents = agentList.filter((a) => !linkedAddrs.has(a.address));
 
+    if (!checking()) {
+      const activity = summarizeBoardActivity(allTasks, liveByTaskId);
+      const badgeText = activity.blocked > 0 ? String(activity.blocked) : null;
+      if (badgeText !== this.lastBadgeText) {
+        this.lastBadgeText = badgeText;
+        setBadge(badgeText);
+      }
+      const winTitle = formatWindowTitle(activity, lang);
+      if (winTitle !== this.lastWindowTitle) {
+        this.lastWindowTitle = winTitle;
+        setWindowTitle(winTitle);
+      }
+    }
+
     const compact = normalizeDensity(shared(DENSITY_KEY)) === "compact";
     const spaceById = new Map(spaceList.map((s) => [s.id, s]));
 
@@ -2691,15 +3150,7 @@ export default class Kanban extends View {
     const urgentOrder = ["blocked", "working", "done", "idle"];
     setAgentOrder(urgentOrder.flatMap((st) => agentList.filter((a) => a.status === st).map((a) => a.address)));
 
-    const clearDrag = (cx) => {
-      if (this.dragTaskId) {
-        this.dragTaskId = null;
-        this.dragOriginCol = null;
-        this.dragOverCol = null;
-        this.dragOverTaskId = null;
-        cx.notify();
-      }
-    };
+    const clearDrag = (cx) => this.clearDragState(cx);
 
     const doneCount = allTasks.filter((x) => x.column === "done").length;
 
@@ -2719,6 +3170,7 @@ export default class Kanban extends View {
       .bg(t.canvas)
       .on_mouse_up("left", (_e, cx) => clearDrag(cx))
       .on_mouse_move((e, cx) => {
+        this.promoteArmedDrag(e, cx);
         if (this.dragTaskId && e.pressed_button !== "left") clearDrag(cx);
       })
       .child(
@@ -2749,6 +3201,7 @@ export default class Kanban extends View {
                 .border(1)
                 .border_color(isDropTarget ? t.accent : t.border)
                 .on_mouse_move((e, cx) => {
+                  this.promoteArmedDrag(e, cx);
                   if (!this.dragTaskId) return;
                   if (e.pressed_button !== "left") {
                     clearDrag(cx);
@@ -2763,15 +3216,11 @@ export default class Kanban extends View {
                 .on_mouse_up("left", (_e, cx) => {
                   const id = this.dragTaskId;
                   const origin = this.dragOriginCol;
-                  this.dragTaskId = null;
-                  this.dragOriginCol = null;
-                  this.dragOverCol = null;
-                  this.dragOverTaskId = null;
+                  this.clearDragState(cx);
                   if (id && origin !== col.key) {
                     cx.stop_propagation();
                     this.moveTask(cx, id, col.key);
                   }
-                  cx.notify();
                 })
                 .child(
                   h_flex()
@@ -2988,6 +3437,7 @@ export default class Kanban extends View {
         el.child(
           h_flex()
             .id("kb-external-notice")
+            .spring("opacity", { response: 200, damping: 1 })
             .h(30)
             .flex_none()
             .px(14)
@@ -3034,6 +3484,7 @@ export default class Kanban extends View {
     const t = theme();
     if (this.role === "header") return this.renderHeader(t, cx);
     if (this.role === "space-picker") return this.renderSpacePicker(t);
+    if (this.role === "card-menu") return this.renderCardMenu(t);
     if (this.role === "terminals") return this.renderTerminalsBar(t);
     if (this.role === "pane") return this.renderPaneHeader(t);
     if (this.role === "editor") return this.renderEditor(t, cx);
