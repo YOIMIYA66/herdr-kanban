@@ -27,6 +27,10 @@ import {
   resolveEffectiveDensity,
   formatSpaceMark,
   computeProgramInkColors,
+  normalizeMotionMode,
+  computeSegmentedThumbGeometry,
+  normalizeHeaderWidth,
+  computeCompletionProgress,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -595,6 +599,57 @@ test("normalizeDensity passes compact and defaults to comfortable", () => {
   assert.equal(normalizeDensity(null), "comfortable");
 });
 
+test("normalizeMotionMode only enables reduced motion explicitly", () => {
+  assert.equal(normalizeMotionMode("reduced"), "reduced");
+  for (const raw of ["smooth", "invalid", undefined, null, "REDUCED", 42]) {
+    assert.equal(normalizeMotionMode(raw), "smooth");
+  }
+});
+
+test("computeSegmentedThumbGeometry measures every deterministic segment and gap", () => {
+  const widths = [36, 52, 28];
+  assert.deepEqual(computeSegmentedThumbGeometry(widths, 0), { left: 0, width: 36 });
+  assert.deepEqual(computeSegmentedThumbGeometry(widths, 1), { left: 38, width: 52 });
+  assert.deepEqual(computeSegmentedThumbGeometry(widths, 2), { left: 92, width: 28 });
+  assert.deepEqual(computeSegmentedThumbGeometry(widths, 2, 4), { left: 96, width: 28 });
+  for (const [segments, index] of [[[], 0], [widths, -1], [widths, 3], [widths, 1.5]]) {
+    assert.deepEqual(computeSegmentedThumbGeometry(segments, index), { left: 0, width: 0 });
+  }
+});
+
+test("normalizeHeaderWidth converts on_size_change window pixels to unscaled track width", () => {
+  assert.equal(normalizeHeaderWidth(500, 1), 500);
+  assert.equal(normalizeHeaderWidth(1000, 1.25), 800);
+  assert.equal(normalizeHeaderWidth(500.5, 1), 501);
+  assert.equal(normalizeHeaderWidth(500, 0), 500);
+  assert.equal(normalizeHeaderWidth(500, NaN), 500);
+  assert.equal(normalizeHeaderWidth(-20, 1.25), 0);
+  assert.equal(normalizeHeaderWidth(undefined, 1.25), 0);
+  assert.equal(computeCompletionProgress([{ column: "done" }], normalizeHeaderWidth(1000, 1.25)).fillWidth, 800);
+});
+
+test("computeCompletionProgress counts completion and clamps rounded fill widths", () => {
+  assert.deepEqual(computeCompletionProgress([], 100), { total: 0, done: 0, ratio: 0, fillWidth: 0, allDone: false });
+  const partial = [{ column: "done" }, { column: "todo" }, { column: "done" }, { column: "in_review" }];
+  assert.deepEqual(computeCompletionProgress(partial, 101), { total: 4, done: 2, ratio: 0.5, fillWidth: 51, allDone: false });
+  assert.deepEqual(computeCompletionProgress([{ column: "done" }, { column: "done" }], 99.6), {
+    total: 2,
+    done: 2,
+    ratio: 1,
+    fillWidth: 100,
+    allDone: true,
+  });
+  assert.deepEqual(computeCompletionProgress(partial, 0), { total: 4, done: 2, ratio: 0.5, fillWidth: 0, allDone: false });
+  assert.deepEqual(computeCompletionProgress(partial, -20), { total: 4, done: 2, ratio: 0.5, fillWidth: 0, allDone: false });
+  assert.deepEqual(computeCompletionProgress([{ column: "done" }, { column: "todo" }, { column: "todo" }], 10.4), {
+    total: 3,
+    done: 1,
+    ratio: 1 / 3,
+    fillWidth: 3,
+    allDone: false,
+  });
+});
+
 test("resolveEffectiveDensity combines option defaults, local toggles, and legacy strings", () => {
   assert.equal(resolveEffectiveDensity(undefined), "comfortable");
   assert.equal(resolveEffectiveDensity(undefined, "compact"), "compact");
@@ -646,11 +701,12 @@ test("computeProgramInkColors chooses readable dynamic ink and rejects malformed
 test("kanban layout defines seamless sheet, live Look options, and bare inspectors", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/kanban.json", import.meta.url), "utf8"));
   assert.equal(layout.terminal_padding.join(","), "10,14");
-  assert.deepEqual(Object.keys(layout.options), ["pane_gaps", "pane_veil", "space_marks", "card_density"]);
+  assert.deepEqual(Object.keys(layout.options), ["pane_gaps", "pane_veil", "space_marks", "card_density", "motion"]);
   assert.equal(layout.options.pane_gaps.default, "off");
   assert.equal(layout.options.pane_veil.default, "subtle");
   assert.equal(layout.options.space_marks.default, "color");
   assert.equal(layout.options.card_density.default, "comfortable");
+  assert.equal(layout.options.motion.default, "smooth");
   for (const value of ["4", "8", "12"]) {
     const set = layout.options.pane_gaps.set[value];
     assert.equal(set["dock-sheet"].gap, Number(value));

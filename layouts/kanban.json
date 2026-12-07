@@ -137,6 +137,16 @@
         { "value": "comfortable", "label": "Comfortable" },
         { "value": "compact", "label": "Compact" }
       ]
+    },
+    "motion": {
+      "kind": "choice",
+      "label": "Motion",
+      "description": "Use smooth native GPUI springs and subtle attention pulses, or instant transitions.",
+      "default": "smooth",
+      "choices": [
+        { "value": "smooth", "label": "Smooth" },
+        { "value": "reduced", "label": "Reduced" }
+      ]
     }
   },
   "children": [
