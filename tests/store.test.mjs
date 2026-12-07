@@ -49,6 +49,8 @@ import {
   restoreArchivedTask,
   removeArchivedTask,
   buildStarterTasks,
+  shouldShowWelcomeCard,
+  clearStarterTasks,
   appendDroppedPathsToPrompt,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
@@ -638,7 +640,39 @@ test("buildStarterTasks localizes four useful columns with a valid DAG", () => {
     assert.equal(tasks[1].role, "codex");
     assert.equal(lang === "zh" ? tasks[0].title.includes("项目") : tasks[0].title.includes("project"), true);
   }
-  assert.ok(buildStarterTasks().every((task) => task.role === "shell"));
+  assert.ok(buildStarterTasks().every((task) => task.role === "shell" && task.starter === true));
+});
+
+test("shouldShowWelcomeCard shows only once on a truly fresh empty board", () => {
+  const fresh = { version: 2, nextSeq: 1, tasks: [], archived: [] };
+  assert.equal(shouldShowWelcomeCard({ store: fresh, welcomeSeen: false, query: "" }), true);
+  assert.equal(shouldShowWelcomeCard({ store: fresh, welcomeSeen: true, query: "" }), false);
+  assert.equal(shouldShowWelcomeCard({ store: fresh, welcomeSeen: false, query: "auth" }), false);
+  assert.equal(shouldShowWelcomeCard({ store: { ...fresh, nextSeq: 5 }, welcomeSeen: false }), false);
+  assert.equal(shouldShowWelcomeCard({ store: { ...fresh, tasks: [{ id: "T-1" }] }, welcomeSeen: false }), false);
+  assert.equal(shouldShowWelcomeCard({ store: { ...fresh, archived: [{ id: "T-1" }] }, welcomeSeen: false }), false);
+});
+
+test("clearStarterTasks removes only untouched starter items and strips dangling dependsOn", () => {
+  const starter = buildStarterTasks({ lang: "en", now: 10 });
+  const data = normalizeStore({
+    version: 2,
+    nextSeq: 6,
+    tasks: [
+      ...starter,
+      { id: "T-5", title: "Real task", column: "todo", dependsOn: ["T-1", "T-2"] },
+    ],
+    archived: [],
+  });
+  // Promote T-2 to a real task as saveEditor does when edited
+  delete data.tasks[1].starter;
+  const res = clearStarterTasks(data);
+  assert.equal(res.count, 3);
+  assert.deepEqual(res.removed.map((t) => t.id), ["T-1", "T-3", "T-4"]);
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2", "T-5"]);
+  assert.deepEqual(data.tasks[0].dependsOn, []);
+  assert.deepEqual(data.tasks[1].dependsOn, ["T-2"]);
+  assert.equal(clearStarterTasks(data).count, 0);
 });
 
 test("appendDroppedPathsToPrompt makes clean relative references and deduplicates paths", () => {

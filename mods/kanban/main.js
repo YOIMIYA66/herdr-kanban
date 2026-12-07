@@ -85,6 +85,8 @@ import {
   restoreArchivedTask,
   removeArchivedTask,
   buildStarterTasks,
+  shouldShowWelcomeCard,
+  clearStarterTasks,
   appendDroppedPathsToPrompt,
 } from "./store.js";
 
@@ -104,6 +106,7 @@ const DENSITY_KEY = "kanban.density";
 const SPACE_PICKER_OPEN_KEY = "kanban.spacePickerOpen";
 const SPACE_PICKER_CLOSED_AT_KEY = "kanban.spacePickerClosedAt";
 const SPACE_TRIGGER_BOUNDS_KEY = "kanban.spaceTriggerBounds";
+const WELCOME_SEEN_KEY = "kanban.welcomeSeen";
 
 const STATUS_META = {
   blocked: { labelKey: "stBlocked", token: "blocked", rank: 4 },
@@ -155,7 +158,7 @@ function undoActionLabel(lang, entry) {
     const idKinds = ["move", "create", "edit", "delete", "duplicate", "unlink", "restore", "archive_delete", "handoff", "worktree", "run"];
     if (id && idKinds.includes(entry?.kind)) return tr(lang, "undoWithId", { action, id });
     const count = Number(entry?.count) || 0;
-    if (count > 0 && ["archive", "archive_clear", "starter"].includes(entry?.kind)) {
+    if (count > 0 && ["archive", "archive_clear", "starter", "clear_starter"].includes(entry?.kind)) {
       return tr(lang, "undoWithCount", { action, count });
     }
     return action;
@@ -651,6 +654,7 @@ export default class Kanban extends View {
       this.undoBanner = null;
       this.undoBannerTimer = null;
       this.undoing = false;
+      this.starterStripDismissed = false;
       this.lastRecordedRev = shared(REV_KEY) ?? 0;
       this.hasLoadedStore = false;
       this.watchingChange = false;
@@ -813,6 +817,13 @@ export default class Kanban extends View {
     if (this.role !== "board") {
       this.store = nextStore;
       return;
+    }
+    if (
+      !checking() &&
+      !shared(WELCOME_SEEN_KEY) &&
+      (nextStore.tasks.length > 0 || nextStore.archived.length > 0 || (Number(nextStore.nextSeq) || 1) > 1)
+    ) {
+      setShared(WELCOME_SEEN_KEY, true);
     }
     if (!this.hasLoadedStore) {
       this.store = nextStore;
@@ -1601,10 +1612,17 @@ export default class Kanban extends View {
     });
   }
 
+  dismissWelcome(cx) {
+    if (!checking()) setShared(WELCOME_SEEN_KEY, true);
+    cx?.notify?.();
+  }
+
   seedStarterTasks(cx) {
     const lang = getLang();
     const activeSpace = spaces().find((s) => s.active) ?? null;
     const boundFolder = activeSpace ? spaceFolderOf(activeSpace, panes()) : "";
+    if (!checking()) setShared(WELCOME_SEEN_KEY, true);
+    this.starterStripDismissed = false;
     cx.spawn(async (cx) => {
       let seeded = false;
       const updated = await mutateStore((data) => {
@@ -1620,6 +1638,26 @@ export default class Kanban extends View {
           meta: { kind: "starter", count: 4 },
         });
         notify({ title: tr(lang, "starterNotice"), level: "info" });
+        if (!this.disposed) cx.notify();
+      }
+    });
+  }
+
+  clearStarterSamples(cx) {
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      let removed = [];
+      const meta = { kind: "clear_starter", count: 0 };
+      const updated = await mutateStore((data) => {
+        const res = clearStarterTasks(data);
+        removed = res.removed;
+        meta.count = res.count;
+        return res.count > 0;
+      }, lang, meta);
+      if (updated && removed.length > 0) {
+        for (const task of removed) closeLinkedTerminal(task);
+        this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+        notify({ title: tr(lang, "starterClearedNotice", { count: removed.length }), level: "info" });
         if (!this.disposed) cx.notify();
       }
     });
@@ -1894,6 +1932,7 @@ export default class Kanban extends View {
           if (folder) item.folder = folder;
           item.dependsOn = validDeps;
           if (this.unlinkRequested) item.tabName = "";
+          delete item.starter;
           item.updatedAt = now;
         } else {
           const id = `T-${data.nextSeq}`;
@@ -5041,7 +5080,14 @@ export default class Kanban extends View {
               const isDropTarget = Boolean(
                 this.dragTaskId && this.dragOverCol === col.key && this.dragOriginCol !== col.key && !this.dragOverTaskId,
               );
-              const showWelcome = col.key === "todo" && cards.length === 0 && allTasks.length === 0 && archivedCount === 0 && !query;
+              const showWelcome =
+                col.key === "todo" &&
+                cards.length === 0 &&
+                shouldShowWelcomeCard({
+                  store: this.store,
+                  welcomeSeen: Boolean(shared(WELCOME_SEEN_KEY)),
+                  query,
+                });
 
               return v_flex()
                 .id(`kb-col-${col.key}`)
@@ -5276,7 +5322,25 @@ export default class Kanban extends View {
                               .gap(7)
                               .items_center()
                               .child(svg("mods/kanban/sparkle.svg").size(16).text_color(t.accent).flex_none())
-                              .child(div().text_size(13).font_semibold().text_color(t.foreground).child(tr(lang, "welcomeTitle"))),
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .text_size(13)
+                                  .font_semibold()
+                                  .text_color(t.foreground)
+                                  .child(tr(lang, "welcomeTitle")),
+                              )
+                              .child(
+                                this.ghostIconBtn(
+                                  t,
+                                  "kb-welcome-dismiss",
+                                  "mods/workspace-chrome/x.svg",
+                                  tr(lang, "welcomeDismissTip"),
+                                  (_e, cx) => this.dismissWelcome(cx),
+                                  { size: 22, iconSize: 11 },
+                                ),
+                              ),
                           )
                           .child(div().text_size(11).text_color(t.muted).child(tr(lang, "welcomeBody")))
                           .child(
@@ -5295,7 +5359,10 @@ export default class Kanban extends View {
                               .cursor_pointer()
                               .hover((s) => s.opacity(0.88))
                               .active((s) => s.opacity(0.76))
-                              .on_click(() => this.openAiPlanner("repo"))
+                              .on_click((_e, cx) => {
+                                this.dismissWelcome(cx);
+                                this.openAiPlanner("repo");
+                              })
                               .child(svg("mods/kanban/sparkle.svg").size(13).text_color(t.solid_foreground).flex_none())
                               .child(tr(lang, "welcomeAiScanBtn")),
                           )
@@ -5399,6 +5466,71 @@ export default class Kanban extends View {
                 ),
             ),
         ),
+      )
+      .child(
+        (() => {
+          const starterCount = allTasks.filter((task) => task?.starter === true).length;
+          const showStarterStrip = starterCount > 0 && !this.starterStripDismissed;
+          return div()
+            .id("kb-starter-strip-shell")
+            .w_full()
+            .flex_none()
+            .overflow_hidden()
+            .h(showStarterStrip ? 32 : 0)
+            .opacity(showStarterStrip ? 1 : 0)
+            .when(smooth, (el) =>
+              el
+                .spring("height", { response: 220, damping: 1 })
+                .spring("opacity", { response: 160, damping: 1 }),
+            )
+            .when(showStarterStrip, (inner) =>
+              inner.child(
+                h_flex()
+                  .id("kb-starter-strip")
+                  .h(32)
+                  .flex_none()
+                  .px(14)
+                  .gap(8)
+                  .items_center()
+                  .bg(t.chrome)
+                  .border_t(1)
+                  .border_color(t.border)
+                  .child(dot(t.dim, 6))
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .text_size(11)
+                      .text_color(t.muted)
+                      .truncate()
+                      .child(tr(lang, "starterBannerLabel", { n: starterCount })),
+                  )
+                  .child(
+                    this.cardPillBtn(
+                      t,
+                      "kb-clear-starter",
+                      tr(lang, "clearStarterBtn"),
+                      tr(lang, "clearStarterTip"),
+                      (_e, cx) => this.clearStarterSamples(cx),
+                      { h: 20, px: 8 },
+                    ),
+                  )
+                  .child(
+                    this.ghostIconBtn(
+                      t,
+                      "kb-starter-strip-dismiss",
+                      "mods/workspace-chrome/x.svg",
+                      tr(lang, "dismissTip"),
+                      (_e, cx) => {
+                        this.starterStripDismissed = true;
+                        cx.notify();
+                      },
+                      { size: 22, iconSize: 11 },
+                    ),
+                  ),
+              ),
+            );
+        })(),
       )
       .child(
         div()
