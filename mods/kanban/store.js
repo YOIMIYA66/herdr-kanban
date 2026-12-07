@@ -79,6 +79,7 @@ export function normalizeTask(raw) {
     runCount: typeof raw.runCount === "number" && raw.runCount >= 0 ? Math.floor(raw.runCount) : raw.tabName ? 1 : 0,
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now(),
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+    ...(raw.starter === true ? { starter: true } : {}),
   };
 }
 
@@ -542,7 +543,34 @@ export function buildStarterTasks({ lang = "en", space = null, folder = "", exec
     runCount: 0,
     createdAt: now + index,
     updatedAt: now + index,
+    starter: true,
   }));
+}
+
+export function shouldShowWelcomeCard({ store = null, welcomeSeen = false, query = "" } = {}) {
+  if (welcomeSeen) return false;
+  if (String(query ?? "").trim().length > 0) return false;
+  const tasksLen = Array.isArray(store?.tasks) ? store.tasks.length : 0;
+  const archivedLen = Array.isArray(store?.archived) ? store.archived.length : 0;
+  const nextSeq = Number(store?.nextSeq) || 1;
+  return tasksLen === 0 && archivedLen === 0 && nextSeq <= 1;
+}
+
+export function clearStarterTasks(data) {
+  if (!data || !Array.isArray(data.tasks)) return { removed: [], count: 0 };
+  const removed = [];
+  const kept = [];
+  for (const task of data.tasks) {
+    if (task?.starter === true) removed.push(task);
+    else kept.push(task);
+  }
+  if (removed.length === 0) return { removed: [], count: 0 };
+  const removedIds = new Set(removed.map((task) => task.id));
+  data.tasks = kept.map((task) => ({
+    ...task,
+    dependsOn: (task.dependsOn ?? []).filter((depId) => !removedIds.has(depId)),
+  }));
+  return { removed, count: removed.length };
 }
 
 export function appendDroppedPathsToPrompt(currentDesc, paths, baseFolder = "") {
@@ -609,6 +637,32 @@ export function computeSegmentedThumbGeometry(widths, activeIndex, gap = 2) {
 export function normalizeHeaderWidth(width, zoom = 1) {
   const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   return Math.max(0, Math.round((width ?? 0) / safeZoom));
+}
+
+export function computeDockMenuAnchor(bounds, { zoom = 1, menuWidth = 250, menuHeight = 512, gapY = 6 } = {}) {
+  if (
+    !bounds ||
+    !Number.isFinite(bounds.x) ||
+    !Number.isFinite(bounds.y) ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height)
+  ) {
+    return null;
+  }
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return {
+    x: Math.max(0, Math.round(bounds.x + bounds.width - menuWidth * safeZoom)),
+    y: Math.max(0, Math.round(bounds.y - (menuHeight + gapY) * safeZoom)),
+  };
+}
+
+export function countOpenTasksBySpace(tasks) {
+  const counts = {};
+  for (const task of tasks ?? []) {
+    if (!task || task.column === "done" || !task.spaceId) continue;
+    counts[task.spaceId] = (counts[task.spaceId] ?? 0) + 1;
+  }
+  return counts;
 }
 
 export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macInset = 14, zoom = 1 } = {}) {

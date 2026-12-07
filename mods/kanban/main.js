@@ -19,6 +19,7 @@ import {
   openOverlay,
   closeOverlay,
   pickFolder,
+  pickFiles,
   setAgentOrder,
   appHome,
   readTextFile,
@@ -70,6 +71,8 @@ import {
   normalizeMotionMode,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
+  computeDockMenuAnchor,
+  countOpenTasksBySpace,
   computeSpacePickerLayout,
   computeCompletionProgress,
   extractTerminalTailLines,
@@ -82,6 +85,8 @@ import {
   restoreArchivedTask,
   removeArchivedTask,
   buildStarterTasks,
+  shouldShowWelcomeCard,
+  clearStarterTasks,
   appendDroppedPathsToPrompt,
 } from "./store.js";
 
@@ -93,6 +98,7 @@ const SCOPE_KEY = "kanban.scope";
 const PRIO_KEY = "kanban.priority";
 const QUERY_KEY = "kanban.query";
 const FOCUS_SEARCH_KEY = "kanban.focusSearch";
+const FOCUS_BOARD_KEY = "kanban.focusBoard";
 const KNOWN_CACHE_KEY = "new-menu.agents";
 const WORKSPACE_MODE_KEY = "kanban.workspaceMode";
 const LAST_EXPANDED_MODE_KEY = "kanban.lastExpandedMode";
@@ -100,6 +106,7 @@ const DENSITY_KEY = "kanban.density";
 const SPACE_PICKER_OPEN_KEY = "kanban.spacePickerOpen";
 const SPACE_PICKER_CLOSED_AT_KEY = "kanban.spacePickerClosedAt";
 const SPACE_TRIGGER_BOUNDS_KEY = "kanban.spaceTriggerBounds";
+const WELCOME_SEEN_KEY = "kanban.welcomeSeen";
 
 const STATUS_META = {
   blocked: { labelKey: "stBlocked", token: "blocked", rank: 4 },
@@ -145,7 +152,17 @@ function getLang() {
 }
 
 function undoActionLabel(lang, entry) {
-  if (entry?.kind !== "external") return tr(lang, entry?.kind || "change");
+  if (entry?.kind !== "external") {
+    const action = tr(lang, entry?.kind || "change");
+    const id = String(entry?.id ?? "").trim();
+    const idKinds = ["move", "create", "edit", "delete", "duplicate", "unlink", "restore", "archive_delete", "handoff", "worktree", "run"];
+    if (id && idKinds.includes(entry?.kind)) return tr(lang, "undoWithId", { action, id });
+    const count = Number(entry?.count) || 0;
+    if (count > 0 && ["archive", "archive_clear", "starter", "clear_starter"].includes(entry?.kind)) {
+      return tr(lang, "undoWithCount", { action, count });
+    }
+    return action;
+  }
   const diff = entry.diff;
   const summary = diff
     ? [
@@ -405,6 +422,7 @@ export default class Kanban extends View {
     this.disposed = false;
     this.lastRev = shared(REV_KEY) ?? 0;
     this.lastSearchFocus = shared(FOCUS_SEARCH_KEY) ?? 0;
+    this.lastBoardFocus = shared(FOCUS_BOARD_KEY) ?? 0;
 
     const activeMachine = spaces().find((s) => s.active)?.machine ?? null;
     this.executors = cachedExecutors(activeMachine);
@@ -453,6 +471,16 @@ export default class Kanban extends View {
       this.handle.focus();
       this.confirmDelete = false;
       this.menuBusy = false;
+      this.cardMenuCursor = 0;
+      this.popupRevealed = checking() || !isSmoothMotion();
+      if (!this.popupRevealed) {
+        cx.timer.after(16, (cx) => {
+          if (!this.disposed) {
+            this.popupRevealed = true;
+            cx.notify();
+          }
+        });
+      }
       return;
     }
 
@@ -622,9 +650,11 @@ export default class Kanban extends View {
       this.lastKnownRaw = null;
       this.folderWatch = null;
       this.undoStack = [];
+      this.redoStack = [];
       this.undoBanner = null;
       this.undoBannerTimer = null;
       this.undoing = false;
+      this.starterStripDismissed = false;
       this.lastRecordedRev = shared(REV_KEY) ?? 0;
       this.hasLoadedStore = false;
       this.watchingChange = false;
@@ -678,6 +708,10 @@ export default class Kanban extends View {
             if (this.undoStack.length > 0) this.undoLastChange(cx);
             else notify({ title: tr(getLang(), "undoEmptyTitle"), body: tr(getLang(), "undoEmptyBody"), level: "info" });
           }
+          else if (cmd === "redo") {
+            if (this.redoStack.length > 0) this.redoLastChange(cx);
+            else notify({ title: tr(getLang(), "redoEmptyTitle"), body: tr(getLang(), "redoEmptyBody"), level: "info" });
+          }
           else if (cmd === "toggle_changes") this.toggleInspector("changes");
           else if (cmd === "toggle_files") this.toggleInspector("files");
           else if (cmd === "toggle_dock") this.toggleDock();
@@ -712,6 +746,7 @@ export default class Kanban extends View {
     this.undoBannerTimer = null;
     this.undoBanner = null;
     this.undoStack = [];
+    this.redoStack = [];
     for (const h of Object.values(this.colScrollHandles ?? {})) {
       try { h.release(); } catch {}
     }
@@ -783,6 +818,13 @@ export default class Kanban extends View {
       this.store = nextStore;
       return;
     }
+    if (
+      !checking() &&
+      !shared(WELCOME_SEEN_KEY) &&
+      (nextStore.tasks.length > 0 || nextStore.archived.length > 0 || (Number(nextStore.nextSeq) || 1) > 1)
+    ) {
+      setShared(WELCOME_SEEN_KEY, true);
+    }
     if (!this.hasLoadedStore) {
       this.store = nextStore;
       this.lastKnownRaw = raw;
@@ -802,8 +844,9 @@ export default class Kanban extends View {
           diff,
           at: Date.now(),
         });
+        this.redoStack = [];
         this.showUndoBanner(cx, 15_000);
-      } else if (meta?.kind !== "undo") {
+      } else if (meta?.kind !== "undo" && meta?.kind !== "redo") {
         this.undoStack = pushUndoEntry(this.undoStack, {
           snapshot: this.store,
           nextSnapshot: nextStore,
@@ -812,6 +855,7 @@ export default class Kanban extends View {
           count: meta?.count || 0,
           at: Date.now(),
         });
+        this.redoStack = [];
         this.showUndoBanner(cx, 8_000);
       }
     }
@@ -823,10 +867,16 @@ export default class Kanban extends View {
     }
   }
 
-  showUndoBanner(cx, duration) {
-    if (this.disposed || this.undoStack.length === 0) return;
-    const entry = this.undoStack[this.undoStack.length - 1];
-    this.undoBanner = { kind: entry.kind, id: entry.id, count: entry.count, diff: entry.diff };
+  showUndoBanner(cx, duration, fallbackEntry = null) {
+    const entry = this.undoStack[this.undoStack.length - 1] ?? fallbackEntry;
+    if (this.disposed || !entry) return;
+    this.undoBanner = {
+      kind: entry.kind,
+      id: entry.id,
+      count: entry.count,
+      diff: entry.diff,
+      undid: this.undoStack.length === 0 && Boolean(fallbackEntry),
+    };
     try { this.undoBannerTimer?.cancel?.(); } catch {}
     this.undoBannerTimer = cx.timer.after(duration, (cx) => {
       this.undoBannerTimer = null;
@@ -844,6 +894,11 @@ export default class Kanban extends View {
 
   syncIfStale(cx) {
     if (checking()) return;
+    const focusReq = shared(FOCUS_BOARD_KEY) ?? 0;
+    if (focusReq !== this.lastBoardFocus) {
+      this.lastBoardFocus = focusReq;
+      this.boardHandle?.focus();
+    }
     const rev = shared(REV_KEY) ?? 0;
     if (rev !== this.lastRev && !this.loading) {
       this.lastRev = rev;
@@ -919,6 +974,7 @@ export default class Kanban extends View {
     if (this.undoing || this.undoStack.length === 0) return;
     const popped = popUndoEntry(this.undoStack);
     const entry = popped.entry;
+    const beforeUndo = cloneStoreSnapshot(this.store);
     const snap = cloneStoreSnapshot(entry.snapshot);
     this.undoing = true;
     const lang = getLang();
@@ -930,17 +986,68 @@ export default class Kanban extends View {
           data.tasks = snap.tasks;
           data.archived = snap.archived;
         }, lang, { kind: "undo" });
-        if (updated) {
+        if (updated !== null) {
           this.undoStack = popped.stack;
+          this.redoStack = pushUndoEntry(this.redoStack, {
+            snapshot: beforeUndo,
+            kind: entry.kind,
+            id: entry.id,
+            count: entry.count,
+            diff: entry.diff,
+            at: Date.now(),
+          });
           const rev = shared(REV_KEY) ?? this.lastRecordedRev;
           this.applyLoadedStore(updated, undefined, cx, { rev, meta: { kind: "undo" } });
           this.lastRecordedRev = rev;
           this.lastRev = rev;
-          if (this.undoStack.length > 0) this.showUndoBanner(cx, 6_000);
-          else this.dismissUndoBanner(cx);
+          this.showUndoBanner(cx, 6_000, entry);
           notify({
             title: tr(lang, "undoDoneTitle"),
             body: tr(lang, "undoDoneBody", { action: undoActionLabel(lang, entry) }),
+            level: "info",
+          });
+        }
+      } finally {
+        this.undoing = false;
+        if (!this.disposed) cx.notify();
+      }
+    });
+  }
+
+  redoLastChange(cx) {
+    if (this.undoing || this.redoStack.length === 0) return;
+    const popped = popUndoEntry(this.redoStack);
+    const entry = popped.entry;
+    const beforeRedo = cloneStoreSnapshot(this.store);
+    const snap = cloneStoreSnapshot(entry.snapshot);
+    this.undoing = true;
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      try {
+        const updated = await mutateStore((data) => {
+          data.version = 2;
+          data.nextSeq = snap.nextSeq;
+          data.tasks = snap.tasks;
+          data.archived = snap.archived;
+        }, lang, { kind: "redo" });
+        if (updated !== null) {
+          this.redoStack = popped.stack;
+          this.undoStack = pushUndoEntry(this.undoStack, {
+            snapshot: beforeRedo,
+            kind: entry.kind,
+            id: entry.id,
+            count: entry.count,
+            diff: entry.diff,
+            at: Date.now(),
+          });
+          const rev = shared(REV_KEY) ?? this.lastRecordedRev;
+          this.applyLoadedStore(updated, undefined, cx, { rev, meta: { kind: "redo" } });
+          this.lastRecordedRev = rev;
+          this.lastRev = rev;
+          this.showUndoBanner(cx, 6_000);
+          notify({
+            title: tr(lang, "redoDoneTitle"),
+            body: tr(lang, "redoDoneBody", { action: undoActionLabel(lang, entry) }),
             level: "info",
           });
         }
@@ -1149,14 +1256,25 @@ export default class Kanban extends View {
       Number(task.column === "in_progress" || task.column === "in_review") +
       Number(!isDoneCol) +
       Number(Boolean(task.tabName));
+    const cardWidth = 256;
+    const padX = 8;
+    const padTop = 2;
+    const padBottom = 16;
+    const cardHeight = 164 + (runtimeRows + operationRows) * 32;
     openOverlay({
       mod: "kanban",
       kind: "popup",
+      frame: "none",
       at: "pointer",
-      width: 256,
-      height: 162 + (runtimeRows + operationRows) * 32,
+      width: cardWidth + padX * 2,
+      height: cardHeight + padTop + padBottom,
       props: {
         role: "card-menu",
+        cardWidth,
+        cardHeight,
+        padX,
+        padTop,
+        padBottom,
         task,
         live,
         unmet,
@@ -1221,7 +1339,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 460,
-      height: 584,
+      height: 616,
       props: { role: "shortcuts" },
     });
   }
@@ -1324,6 +1442,7 @@ export default class Kanban extends View {
         padRight: spec.padRight,
         padTop: spec.padTop,
         padBottom: spec.padBottom,
+        spaceTaskCounts: countOpenTasksBySpace(this.store?.tasks ?? []),
       },
     });
     if (!checking()) setShared(SPACE_PICKER_OPEN_KEY, id || "open");
@@ -1343,8 +1462,9 @@ export default class Kanban extends View {
     }
   }
 
-  openNewMenu() {
-    openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 });
+  openNewMenu(bounds = null) {
+    const at = computeDockMenuAnchor(bounds, { zoom: Number(settings()?.zoom) || 1 });
+    openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512, ...(at ? { at } : {}) });
   }
 
   moveTask(cx, taskId, targetCol, beforeTaskId = null) {
@@ -1492,10 +1612,17 @@ export default class Kanban extends View {
     });
   }
 
+  dismissWelcome(cx) {
+    if (!checking()) setShared(WELCOME_SEEN_KEY, true);
+    cx?.notify?.();
+  }
+
   seedStarterTasks(cx) {
     const lang = getLang();
     const activeSpace = spaces().find((s) => s.active) ?? null;
     const boundFolder = activeSpace ? spaceFolderOf(activeSpace, panes()) : "";
+    if (!checking()) setShared(WELCOME_SEEN_KEY, true);
+    this.starterStripDismissed = false;
     cx.spawn(async (cx) => {
       let seeded = false;
       const updated = await mutateStore((data) => {
@@ -1511,6 +1638,26 @@ export default class Kanban extends View {
           meta: { kind: "starter", count: 4 },
         });
         notify({ title: tr(lang, "starterNotice"), level: "info" });
+        if (!this.disposed) cx.notify();
+      }
+    });
+  }
+
+  clearStarterSamples(cx) {
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      let removed = [];
+      const meta = { kind: "clear_starter", count: 0 };
+      const updated = await mutateStore((data) => {
+        const res = clearStarterTasks(data);
+        removed = res.removed;
+        meta.count = res.count;
+        return res.count > 0;
+      }, lang, meta);
+      if (updated && removed.length > 0) {
+        for (const task of removed) closeLinkedTerminal(task);
+        this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+        notify({ title: tr(lang, "starterClearedNotice", { count: removed.length }), level: "info" });
         if (!this.disposed) cx.notify();
       }
     });
@@ -1785,6 +1932,7 @@ export default class Kanban extends View {
           if (folder) item.folder = folder;
           item.dependsOn = validDeps;
           if (this.unlinkRequested) item.tabName = "";
+          delete item.starter;
           item.updatedAt = now;
         } else {
           const id = `T-${data.nextSeq}`;
@@ -2084,7 +2232,10 @@ export default class Kanban extends View {
       .tooltip(tooltipText)
       .hover((s) => s.bg(t.hover).text_color(opts.hoverColor ?? t.foreground))
       .active((s) => s.opacity(0.76))
-      .on_mouse_down("left", stop)
+      .on_mouse_down("left", (e, cx) => {
+        stop(e, cx);
+        opts.onMouseDown?.(e, cx);
+      })
       .on_click(onClick)
       .child(svg(iconPath).size(opts.iconSize ?? 12).flex_none());
   }
@@ -2313,7 +2464,7 @@ export default class Kanban extends View {
       .child(
         h_flex()
           .id("kb-search-box")
-          .w(156)
+          .w(this.searchFocused || Boolean(query) ? 204 : 156)
           .h(28)
           .px(8)
           .gap(6)
@@ -2323,7 +2474,19 @@ export default class Kanban extends View {
           .bg(t.background)
           .border(1)
           .border_color(this.searchFocused ? t.accent : t.border)
+          .when(smooth, (el) => el.spring("width", { response: 210, damping: 0.94 }))
           .on_mouse_down("left", stop)
+          .on_key_down((e, cx) => {
+            if (e.key !== "escape") return;
+            if (query) {
+              this.searchInputs?.en?.set_value("");
+              this.searchInputs?.zh?.set_value("");
+              setShared(QUERY_KEY, "");
+            }
+            setShared(FOCUS_BOARD_KEY, Date.now());
+            cx.stop_propagation();
+            cx.notify();
+          })
           .child(svg("mods/workspace-chrome/search.svg").size(12).text_color(t.dim).flex_none())
           .child(
             div()
@@ -2580,11 +2743,25 @@ export default class Kanban extends View {
                   .children(
                     allSpaces.map((s, idx) => {
                       const stToken = STATUS_META[s.status]?.token;
+                      const openCount = Number(p.spaceTaskCounts?.[s.id]) || 0;
                       const trailing = h_flex()
                         .gap(6)
                         .items_center()
                         .flex_none()
                         .when(hasRemoteSpaces && Boolean(s.machine), (el) => el.child(machineChip(t, s.machine)))
+                        .when(openCount > 0, (el) =>
+                          el.child(
+                            div()
+                              .px(5)
+                              .py(1)
+                              .rounded(5)
+                              .bg(t.chrome)
+                              .text_size(10)
+                              .text_color(t.dim)
+                              .flex_none()
+                              .child(tr(lang, "spaceOpenTasks", { n: openCount })),
+                          ),
+                        )
                         .child(
                           s.active
                             ? svg("mods/workspace-chrome/check.svg").size(13).text_color(t.accent)
@@ -2649,27 +2826,16 @@ export default class Kanban extends View {
     const live = p.live ?? null;
     const unmet = Array.isArray(p.unmet) ? p.unmet : [];
     const isDoneCol = task.column === "done";
-    const stop = (_e, cx) => cx.stop_propagation();
+    const smooth = isSmoothMotion();
+    const revealed = Boolean(this.popupRevealed) || !smooth;
+    const cardWidth = Number(p.cardWidth) || 256;
+    const cardHeight = Number(p.cardHeight) || 162;
+    const padX = Number(p.padX ?? 8);
+    const padTop = Number(p.padTop ?? 2);
+    const padBottom = Number(p.padBottom ?? 16);
     const divider = () => div().h(1).my(3).mx(6).bg(t.border);
-    const row = (id, iconPath, label, onClick, color = t.muted) =>
-      h_flex()
-        .id(id)
-        .h(30)
-        .px(10)
-        .gap(8)
-        .rounded(7)
-        .items_center()
-        .flex_none()
-        .bg(t.popover)
-        .text_size(12)
-        .text_color(color)
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(color === t.muted ? t.foreground : color))
-        .active((s) => s.bg(t.selected))
-        .on_mouse_down("left", stop)
-        .on_click(onClick)
-        .when(Boolean(iconPath), (el) => el.child(svg(iconPath).size(13).text_color(color).flex_none()))
-        .child(div().flex_1().min_w(0).truncate().child(label));
+    const rows = [];
+    const addRow = (id, iconPath, label, onClick, color = t.muted) => rows.push({ id, iconPath, label, onClick, color });
     const pill = (id, label, active, onClick, color = null) =>
       h_flex()
         .id(id)
@@ -2708,196 +2874,237 @@ export default class Kanban extends View {
     const priorityLabelKeys = { high: "prioHigh", medium: "prioMediumMenu", low: "prioLow" };
     const shortTitle = task.title.length > 24 ? `${task.title.slice(0, 24)}…` : task.title;
 
+    const row = (idx) => {
+      const r = rows[idx];
+      const focused = idx === cursor;
+      return h_flex()
+        .id(r.id)
+        .h(30)
+        .px(10)
+        .gap(8)
+        .rounded(7)
+        .items_center()
+        .flex_none()
+        .bg(focused ? t.hover : t.popover)
+        .text_size(12)
+        .text_color(focused && r.color === t.muted ? t.foreground : r.color)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(r.color === t.muted ? t.foreground : r.color))
+        .active((s) => s.bg(t.selected))
+        .on_hover((hovered, cx) => {
+          if (hovered && this.cardMenuCursor !== idx) {
+            this.cardMenuCursor = idx;
+            cx.notify();
+          }
+        })
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((e, cx) => r.onClick(e, cx))
+        .when(Boolean(r.iconPath), (el) => el.child(svg(r.iconPath).size(13).text_color(r.color).flex_none()))
+        .child(div().flex_1().min_w(0).truncate().child(r.label));
+    };
+
+    if (!isDoneCol) {
+      addRow(
+        `kb-menu-primary-${task.id}`,
+        null,
+        primaryLabel,
+        (_e, cx) => {
+          this.runOrFocusTask(cx, task, live, unmet, p.overlay);
+        },
+        unmet.length > 0 && !live ? t.blocked : t.accent,
+      );
+    }
+    if (!isDoneCol && live?.status === "blocked" && Boolean(live.address)) {
+      addRow(`kb-menu-peek-${task.id}`, null, tr(lang, "peekTerminal"), () => {
+        run("terminal.peek", { terminal: live.address });
+        closeOverlay(p.overlay);
+      }, t.blocked);
+    }
+    if (task.column === "in_progress" && live?.status === "done") {
+      addRow(`kb-menu-review-${task.id}`, null, tr(lang, "moveToReview"), (_e, cx) => {
+        this.moveTask(cx, task.id, "in_review");
+        closeOverlay(p.overlay);
+      }, t.accent);
+    }
+    if (isDoneCol && Boolean(live)) {
+      addRow(`kb-menu-close-term-${task.id}`, null, tr(lang, "closeLinkedTerm"), () => {
+        closeLinkedTerminal(task);
+        closeOverlay(p.overlay);
+      }, t.working);
+    }
+    if (isDoneCol) {
+      addRow(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
+        this.moveTask(cx, task.id, "todo");
+        closeOverlay(p.overlay);
+      });
+    }
+    const runtimeCount = rows.length;
+    addRow("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
+      closeOverlay(p.overlay);
+      this.openQuickLook(task);
+    });
+    if (task.column === "in_progress" || task.column === "in_review") {
+      addRow("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
+        closeOverlay(p.overlay);
+        this.openHandoff(task);
+      });
+    }
+    if (!isDoneCol) {
+      addRow("kb-menu-worktree", "mods/workspace-chrome/git-branch.svg", tr(lang, "worktreeMenu"), (_e, cx) => {
+        this.launchInWorktree(cx, task, p.overlay);
+      });
+    }
+    addRow("kb-menu-edit", "mods/workspace-chrome/square-pen.svg", tr(lang, "editTaskMenu"), () => {
+      closeOverlay(p.overlay);
+      this.openEditor(task, "", this.allTasks);
+    });
+    addRow("kb-menu-duplicate", "mods/workspace-chrome/plus.svg", tr(lang, "duplicateTask"), (_e, cx) =>
+      this.duplicateCardMenuTask(cx, task),
+    );
+    addRow("kb-menu-copy", "mods/workspace-chrome/file-text.svg", tr(lang, "copyPrompt"), (_e, cx) => {
+      const description = task.description?.trim();
+      cx.write_to_clipboard(description ? `${task.title}\n\n${description}` : task.title);
+      notify({ title: tr(lang, "copiedClipboard"), level: "info" });
+      closeOverlay(p.overlay);
+    });
+    if (Boolean(task.tabName)) {
+      addRow("kb-menu-unlink", "mods/workspace-chrome/x.svg", tr(lang, "unlinkBtn"), (_e, cx) =>
+        this.unlinkCardMenuTask(cx, task),
+      );
+    }
+    addRow(
+      "kb-menu-delete",
+      "mods/workspace-chrome/x.svg",
+      this.confirmDelete
+        ? tr(lang, live ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
+        : tr(lang, "deleteBtn"),
+      (_e, cx) => this.deleteCardMenuTask(cx, task),
+      t.blocked,
+    );
+
+    const cursor = rows.length > 0 ? Math.max(0, Math.min(rows.length - 1, this.cardMenuCursor ?? 0)) : -1;
+    const invokeRow = (idx, cx) => {
+      const r = rows[idx];
+      if (!r) return;
+      r.onClick(undefined, cx);
+    };
+
     return v_flex()
       .id("kb-card-menu")
       .track_focus(this.handle)
+      .on_mouse_down("left", () => closeOverlay(p.overlay))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           closeOverlay(p.overlay);
           cx.stop_propagation();
+          return;
+        }
+        if (rows.length === 0) return;
+        if (e.key === "down" || e.key === "j") {
+          this.cardMenuCursor = (cursor + 1) % rows.length;
+          cx.notify();
+          cx.stop_propagation();
+        } else if (e.key === "up" || e.key === "k") {
+          this.cardMenuCursor = (cursor - 1 + rows.length) % rows.length;
+          cx.notify();
+          cx.stop_propagation();
+        } else if (e.key === "enter") {
+          invokeRow(cursor, cx);
+          cx.stop_propagation();
         }
       })
       .size_full()
-      .p(6)
-      .gap(2)
-      .bg(t.popover)
+      .pl(padX)
+      .pr(padX)
+      .pt(padTop)
+      .pb(padBottom)
       .child(
-        div()
-          .px(10)
-          .pt(3)
-          .pb(4)
-          .text_size(10.5)
-          .text_color(t.dim)
-          .truncate()
-          .child(`${task.id} · ${shortTitle}`),
-      )
-      .when(!isDoneCol, (el) =>
-        el.child(
-          row(
-            `kb-menu-primary-${task.id}`,
-            null,
-            primaryLabel,
-            (_e, cx) => {
-              this.runOrFocusTask(cx, task, live, unmet, p.overlay);
-            },
-            unmet.length > 0 && !live ? t.blocked : t.accent,
+        v_flex()
+          .id("kb-card-menu-card")
+          .relative()
+          .w(cardWidth)
+          .h(cardHeight)
+          .top(revealed ? 0 : -6)
+          .opacity(revealed ? 1 : 0.01)
+          .rounded(10)
+          .bg(t.popover)
+          .border(1)
+          .border_color(t.border)
+          .shadow_lg()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .when(smooth, (el) =>
+            el
+              .spring("top", { response: 165, damping: 0.92 })
+              .spring("opacity", { response: 120, damping: 1 }),
+          )
+          .child(
+            v_flex()
+              .size_full()
+              .rounded(9)
+              .overflow_hidden()
+              .p(6)
+              .gap(2)
+              .child(
+                div()
+                  .px(10)
+                  .pt(3)
+                  .pb(4)
+                  .text_size(10.5)
+                  .text_color(t.dim)
+                  .truncate()
+                  .flex_none()
+                  .child(`${task.id} · ${shortTitle}`),
+              )
+              .children(rows.slice(0, runtimeCount).map((_r, idx) => row(idx)))
+              .child(divider())
+              .child(
+                h_flex()
+                  .h(24)
+                  .px(10)
+                  .gap(3)
+                  .items_center()
+                  .flex_none()
+                  .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "moveToMenu")))
+                  .children(
+                    COLUMNS.map((col) =>
+                      pill(
+                        `kb-menu-move-${task.id}-${col.key}`,
+                        tr(lang, menuColumnKeys[col.key]),
+                        task.column === col.key,
+                        (_e, cx) => {
+                          if (task.column === col.key) return;
+                          this.moveTask(cx, task.id, col.key);
+                          closeOverlay(p.overlay);
+                        },
+                        col.key === "todo" ? null : t[col.token],
+                      ),
+                    ),
+                  ),
+              )
+              .child(
+                h_flex()
+                  .h(24)
+                  .px(10)
+                  .gap(3)
+                  .items_center()
+                  .flex_none()
+                  .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "fieldPriority")))
+                  .children(
+                    PRIORITIES.map((prio) =>
+                      pill(
+                        `kb-menu-prio-${task.id}-${prio.key}`,
+                        tr(lang, priorityLabelKeys[prio.key]),
+                        task.priority === prio.key,
+                        (_e, cx) => this.setCardMenuPriority(cx, task, prio.key),
+                        t[prio.token],
+                      ),
+                    ),
+                  ),
+              )
+              .child(divider())
+              .children(rows.slice(runtimeCount, -1).map((_r, i) => row(runtimeCount + i)))
+              .when(rows.length > runtimeCount, (el) => el.child(divider()).child(row(rows.length - 1))),
           ),
-        ),
-      )
-      .when(!isDoneCol && live?.status === "blocked" && Boolean(live.address), (el) =>
-        el.child(
-          row(
-            `kb-menu-peek-${task.id}`,
-            null,
-            tr(lang, "peekTerminal"),
-            () => {
-              run("terminal.peek", { terminal: live.address });
-              closeOverlay(p.overlay);
-            },
-            t.blocked,
-          ),
-        ),
-      )
-      .when(task.column === "in_progress" && live?.status === "done", (el) =>
-        el.child(
-          row(
-            `kb-menu-review-${task.id}`,
-            null,
-            tr(lang, "moveToReview"),
-            (_e, cx) => {
-              this.moveTask(cx, task.id, "in_review");
-              closeOverlay(p.overlay);
-            },
-            t.accent,
-          ),
-        ),
-      )
-      .when(isDoneCol && Boolean(live), (el) =>
-        el.child(
-          row(
-            `kb-menu-close-term-${task.id}`,
-            null,
-            tr(lang, "closeLinkedTerm"),
-            () => {
-              closeLinkedTerminal(task);
-              closeOverlay(p.overlay);
-            },
-            t.working,
-          ),
-        ),
-      )
-      .when(isDoneCol, (el) =>
-        el.child(
-          row(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
-            this.moveTask(cx, task.id, "todo");
-            closeOverlay(p.overlay);
-          }),
-        ),
-      )
-      .child(divider())
-      .child(
-        h_flex()
-          .h(24)
-          .px(10)
-          .gap(3)
-          .items_center()
-          .flex_none()
-          .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "moveToMenu")))
-          .children(
-            COLUMNS.map((col) =>
-              pill(
-                `kb-menu-move-${task.id}-${col.key}`,
-                tr(lang, menuColumnKeys[col.key]),
-                task.column === col.key,
-                (_e, cx) => {
-                  if (task.column === col.key) return;
-                  this.moveTask(cx, task.id, col.key);
-                  closeOverlay(p.overlay);
-                },
-                col.key === "todo" ? null : t[col.token],
-              ),
-            ),
-          ),
-      )
-      .child(
-        h_flex()
-          .h(24)
-          .px(10)
-          .gap(3)
-          .items_center()
-          .flex_none()
-          .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "fieldPriority")))
-          .children(
-            PRIORITIES.map((prio) =>
-              pill(
-                `kb-menu-prio-${task.id}-${prio.key}`,
-                tr(lang, priorityLabelKeys[prio.key]),
-                task.priority === prio.key,
-                (_e, cx) => this.setCardMenuPriority(cx, task, prio.key),
-                t[prio.token],
-              ),
-            ),
-          ),
-      )
-      .child(divider())
-      .child(
-        row("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
-          closeOverlay(p.overlay);
-          this.openQuickLook(task);
-        }),
-      )
-      .when(task.column === "in_progress" || task.column === "in_review", (el) =>
-        el.child(
-          row("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
-            closeOverlay(p.overlay);
-            this.openHandoff(task);
-          }),
-        ),
-      )
-      .when(!isDoneCol, (el) =>
-        el.child(
-          row("kb-menu-worktree", "mods/workspace-chrome/git-branch.svg", tr(lang, "worktreeMenu"), (_e, cx) => {
-            this.launchInWorktree(cx, task, p.overlay);
-          }),
-        ),
-      )
-      .child(
-        row("kb-menu-edit", "mods/workspace-chrome/square-pen.svg", tr(lang, "editTaskMenu"), () => {
-          closeOverlay(p.overlay);
-          this.openEditor(task, "", this.allTasks);
-        }),
-      )
-      .child(
-        row("kb-menu-duplicate", "mods/workspace-chrome/plus.svg", tr(lang, "duplicateTask"), (_e, cx) =>
-          this.duplicateCardMenuTask(cx, task),
-        ),
-      )
-      .child(
-        row("kb-menu-copy", "mods/workspace-chrome/file-text.svg", tr(lang, "copyPrompt"), (_e, cx) => {
-          const description = task.description?.trim();
-          cx.write_to_clipboard(description ? `${task.title}\n\n${description}` : task.title);
-          notify({ title: tr(lang, "copiedClipboard"), level: "info" });
-          closeOverlay(p.overlay);
-        }),
-      )
-      .when(Boolean(task.tabName), (el) =>
-        el.child(
-          row("kb-menu-unlink", "mods/workspace-chrome/x.svg", tr(lang, "unlinkBtn"), (_e, cx) =>
-            this.unlinkCardMenuTask(cx, task),
-          ),
-        ),
-      )
-      .child(divider())
-      .child(
-        row(
-          "kb-menu-delete",
-          "mods/workspace-chrome/x.svg",
-          this.confirmDelete
-            ? tr(lang, live ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
-            : tr(lang, "deleteBtn"),
-          (_e, cx) => this.deleteCardMenuTask(cx, task),
-          t.blocked,
-        ),
       );
   }
 
@@ -3073,7 +3280,8 @@ export default class Kanban extends View {
               "kb-dock-add",
               "mods/workspace-chrome/plus.svg",
               tr(lang, "dockNewTip"),
-              () => this.openNewMenu(),
+              () => {},
+              { onMouseDown: (e) => this.openNewMenu(e?.bounds ?? null) },
             ),
           )
           .when(!collapsed && spaceTabs.length > 0, (el) =>
@@ -3327,8 +3535,8 @@ export default class Kanban extends View {
       .pb(5)
       .gap(8)
       .items_center()
-      .child(div().text_size(11.5).font_medium().text_color(t.muted).child(text))
-      .when(Boolean(hint), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(hint)));
+      .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(text))
+      .when(Boolean(hint), (el) => el.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(hint)));
   }
 
   sheetPill(t, id, label, active, onClick, activeColor = null) {
@@ -3735,14 +3943,27 @@ export default class Kanban extends View {
       );
   }
 
+  attachPathsToEditor(paths, cx) {
+    if (this.disposed || !Array.isArray(paths) || paths.length === 0) return;
+    const allSpaces = spaces();
+    const boundSpace = this.spaceIdValue
+      ? allSpaces.find((space) => space.id === this.spaceIdValue)
+      : allSpaces.find((space) => space.active);
+    const boundFolder = boundSpace ? spaceFolderOf(boundSpace, panes()) : (this.editingTask?.folder ?? "");
+    const { text, addedCount } = appendDroppedPathsToPrompt(this.descText, paths, boundFolder);
+    if (addedCount === 0) return;
+    this.descText = text;
+    this.descInput?.set_value(text);
+    notify({ title: tr(getLang(), "editorFilesAttached", { n: addedCount }), level: "info" });
+    cx.notify();
+  }
+
   renderEditor(t, cx) {
     const lang = getLang();
     const p = props() ?? {};
     const allSpaces = spaces();
     const installedAgents = this.executors.filter((a) => a.installed);
     const selectedAgent = this.executors.find((a) => a.key === this.roleValue);
-    const boundSpace = this.spaceIdValue ? allSpaces.find((space) => space.id === this.spaceIdValue) : allSpaces.find((space) => space.active);
-    const boundFolder = boundSpace ? spaceFolderOf(boundSpace, panes()) : (this.editingTask?.folder ?? "");
     const eligibleDeps = this.allTasks.filter(
       (other) => other.id !== this.editingId && !wouldCycle(this.allTasks, this.editingId, other.id),
     );
@@ -3768,15 +3989,7 @@ export default class Kanban extends View {
           cx.stop_propagation();
         }
       })
-      .on_drop((e, cx) => {
-        const { text, addedCount } = appendDroppedPathsToPrompt(this.descText, e?.paths ?? [], boundFolder);
-        if (addedCount > 0) {
-          this.descText = text;
-          this.descInput?.set_value(text);
-          notify({ title: tr(lang, "editorFilesAttached", { n: addedCount }), level: "info" });
-          cx.notify();
-        }
-      })
+      .on_drop((e, cx) => this.attachPathsToEditor(e?.paths ?? [], cx))
       .size_full()
       .p(20)
       .bg(t.popover)
@@ -3812,7 +4025,43 @@ export default class Kanban extends View {
               .text_size(12.5)
               .text_color(t.foreground),
           )
-          .child(sectionLabel(tr(lang, "fieldPrompt"), `${tr(lang, "fieldPromptHint")} · ${tr(lang, "editorDropHint")}`))
+          .child(
+            h_flex()
+              .pt(12)
+              .pb(5)
+              .gap(8)
+              .items_center()
+              .justify_between()
+              .child(
+                h_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .gap(8)
+                  .items_center()
+                  .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(tr(lang, "fieldPrompt")))
+                  .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(tr(lang, "fieldPromptHint"))),
+              )
+              .child(
+                this.cardPillBtn(
+                  t,
+                  "ed-attach-files",
+                  h_flex()
+                    .gap(4)
+                    .items_center()
+                    .child(svg("mods/workspace-chrome/file-text.svg").size(11).flex_none())
+                    .child(tr(lang, "attachFilesBtn")),
+                  `${tr(lang, "attachFilesPrompt")} · ${tr(lang, "editorDropHint")}`,
+                  (_e, cx) => {
+                    const prompt = tr(lang, "attachFilesPrompt");
+                    cx.spawn(async (cx) => {
+                      const paths = await pickFiles({ prompt, multiple: true });
+                      this.attachPathsToEditor(paths, cx);
+                    });
+                  },
+                  { h: 20, px: 7 },
+                ),
+              ),
+          )
           .child(
             Textarea.new(this.descInput)
               .h(72)
@@ -4196,6 +4445,7 @@ export default class Kanban extends View {
           { keys: ["1 / 2 / 3"], labelKey: "shortcutWorkspaceModes" },
           { keys: ["c"], labelKey: "shortcutDensity" },
           { keys: ["Ctrl/⌘ + Z"], labelKey: "shortcutUndo" },
+          { keys: ["Ctrl/⌘ + Shift + Z"], labelKey: "shortcutRedo" },
           { keys: ["?"], labelKey: "shortcutOpenShortcuts" },
         ],
       },
@@ -4603,6 +4853,14 @@ export default class Kanban extends View {
     const key = String(e.key ?? "").toLowerCase();
     const ch = String(e.key_char ?? "");
 
+    if (
+      ((mod && shift && key === "z") || (e.modifiers?.control && !shift && key === "y")) &&
+      this.redoStack.length > 0
+    ) {
+      this.redoLastChange(cx);
+      cx.stop_propagation();
+      return;
+    }
     if (mod && !shift && key === "z" && this.undoStack.length > 0) {
       this.undoLastChange(cx);
       cx.stop_propagation();
@@ -4782,7 +5040,11 @@ export default class Kanban extends View {
     const archivedCount = this.store.archived?.length ?? 0;
 
     const ext = this.undoBanner;
-    const extLabel = ext ? undoBannerLabel(lang, ext, this.undoStack.length) : "";
+    const extLabel = ext
+      ? ext.undid
+        ? tr(lang, "undoDoneBody", { action: undoActionLabel(lang, ext) })
+        : undoBannerLabel(lang, ext, this.undoStack.length)
+      : "";
 
     return v_flex()
       .id("kb-board-root")
@@ -4818,7 +5080,14 @@ export default class Kanban extends View {
               const isDropTarget = Boolean(
                 this.dragTaskId && this.dragOverCol === col.key && this.dragOriginCol !== col.key && !this.dragOverTaskId,
               );
-              const showWelcome = col.key === "todo" && cards.length === 0 && allTasks.length === 0 && archivedCount === 0 && !query;
+              const showWelcome =
+                col.key === "todo" &&
+                cards.length === 0 &&
+                shouldShowWelcomeCard({
+                  store: this.store,
+                  welcomeSeen: Boolean(shared(WELCOME_SEEN_KEY)),
+                  query,
+                });
 
               return v_flex()
                 .id(`kb-col-${col.key}`)
@@ -5053,7 +5322,25 @@ export default class Kanban extends View {
                               .gap(7)
                               .items_center()
                               .child(svg("mods/kanban/sparkle.svg").size(16).text_color(t.accent).flex_none())
-                              .child(div().text_size(13).font_semibold().text_color(t.foreground).child(tr(lang, "welcomeTitle"))),
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .text_size(13)
+                                  .font_semibold()
+                                  .text_color(t.foreground)
+                                  .child(tr(lang, "welcomeTitle")),
+                              )
+                              .child(
+                                this.ghostIconBtn(
+                                  t,
+                                  "kb-welcome-dismiss",
+                                  "mods/workspace-chrome/x.svg",
+                                  tr(lang, "welcomeDismissTip"),
+                                  (_e, cx) => this.dismissWelcome(cx),
+                                  { size: 22, iconSize: 11 },
+                                ),
+                              ),
                           )
                           .child(div().text_size(11).text_color(t.muted).child(tr(lang, "welcomeBody")))
                           .child(
@@ -5072,7 +5359,10 @@ export default class Kanban extends View {
                               .cursor_pointer()
                               .hover((s) => s.opacity(0.88))
                               .active((s) => s.opacity(0.76))
-                              .on_click(() => this.openAiPlanner("repo"))
+                              .on_click((_e, cx) => {
+                                this.dismissWelcome(cx);
+                                this.openAiPlanner("repo");
+                              })
                               .child(svg("mods/kanban/sparkle.svg").size(13).text_color(t.solid_foreground).flex_none())
                               .child(tr(lang, "welcomeAiScanBtn")),
                           )
@@ -5178,6 +5468,71 @@ export default class Kanban extends View {
         ),
       )
       .child(
+        (() => {
+          const starterCount = allTasks.filter((task) => task?.starter === true).length;
+          const showStarterStrip = starterCount > 0 && !this.starterStripDismissed;
+          return div()
+            .id("kb-starter-strip-shell")
+            .w_full()
+            .flex_none()
+            .overflow_hidden()
+            .h(showStarterStrip ? 32 : 0)
+            .opacity(showStarterStrip ? 1 : 0)
+            .when(smooth, (el) =>
+              el
+                .spring("height", { response: 220, damping: 1 })
+                .spring("opacity", { response: 160, damping: 1 }),
+            )
+            .when(showStarterStrip, (inner) =>
+              inner.child(
+                h_flex()
+                  .id("kb-starter-strip")
+                  .h(32)
+                  .flex_none()
+                  .px(14)
+                  .gap(8)
+                  .items_center()
+                  .bg(t.chrome)
+                  .border_t(1)
+                  .border_color(t.border)
+                  .child(dot(t.dim, 6))
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .text_size(11)
+                      .text_color(t.muted)
+                      .truncate()
+                      .child(tr(lang, "starterBannerLabel", { n: starterCount })),
+                  )
+                  .child(
+                    this.cardPillBtn(
+                      t,
+                      "kb-clear-starter",
+                      tr(lang, "clearStarterBtn"),
+                      tr(lang, "clearStarterTip"),
+                      (_e, cx) => this.clearStarterSamples(cx),
+                      { h: 20, px: 8 },
+                    ),
+                  )
+                  .child(
+                    this.ghostIconBtn(
+                      t,
+                      "kb-starter-strip-dismiss",
+                      "mods/workspace-chrome/x.svg",
+                      tr(lang, "dismissTip"),
+                      (_e, cx) => {
+                        this.starterStripDismissed = true;
+                        cx.notify();
+                      },
+                      { size: 22, iconSize: 11 },
+                    ),
+                  ),
+              ),
+            );
+        })(),
+      )
+      .child(
         div()
           .id("kb-external-notice-shell")
           .w_full()
@@ -5212,14 +5567,28 @@ export default class Kanban extends View {
                     .truncate()
                     .child(extLabel),
                 )
-                .child(
-                  this.cardPillBtn(
-                    t,
-                    "kb-external-undo",
-                    tr(lang, "undoBtn"),
-                    tr(lang, "undoTip"),
-                    (_e, cx) => this.undoLastChange(cx),
-                    { kind: "accent", h: 20, px: 8 },
+                .when(this.undoStack.length > 0, (el) =>
+                  el.child(
+                    this.cardPillBtn(
+                      t,
+                      "kb-external-undo",
+                      tr(lang, "undoBtn"),
+                      tr(lang, "undoTip"),
+                      (_e, cx) => this.undoLastChange(cx),
+                      { kind: "accent", h: 20, px: 8 },
+                    ),
+                  ),
+                )
+                .when(this.redoStack.length > 0, (el) =>
+                  el.child(
+                    this.cardPillBtn(
+                      t,
+                      "kb-external-redo",
+                      tr(lang, "redoBtn"),
+                      tr(lang, "redoTip"),
+                      (_e, cx) => this.redoLastChange(cx),
+                      { h: 20, px: 8 },
+                    ),
                   ),
                 )
                 .child(
