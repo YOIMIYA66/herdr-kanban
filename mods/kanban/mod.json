@@ -21,6 +21,12 @@
       "words": "find filter query"
     },
     {
+      "title": "Kanban: Switch Space",
+      "command": "kanban.spaces",
+      "group": "Kanban",
+      "words": "space workspace project folder switch"
+    },
+    {
       "title": "Kanban: Toggle Changes Diff",
       "command": "kanban.toggle_changes",
       "group": "Kanban",

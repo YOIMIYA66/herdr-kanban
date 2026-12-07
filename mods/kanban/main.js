@@ -66,6 +66,7 @@ import {
   normalizeMotionMode,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
+  computeSpacePickerLayout,
   computeCompletionProgress,
   extractTerminalTailLines,
   findUnblockedDependents,
@@ -91,6 +92,9 @@ const KNOWN_CACHE_KEY = "new-menu.agents";
 const WORKSPACE_MODE_KEY = "kanban.workspaceMode";
 const LAST_EXPANDED_MODE_KEY = "kanban.lastExpandedMode";
 const DENSITY_KEY = "kanban.density";
+const SPACE_PICKER_OPEN_KEY = "kanban.spacePickerOpen";
+const SPACE_PICKER_CLOSED_AT_KEY = "kanban.spacePickerClosedAt";
+const SPACE_TRIGGER_BOUNDS_KEY = "kanban.spaceTriggerBounds";
 
 const STATUS_META = {
   blocked: { labelKey: "stBlocked", token: "blocked", rank: 4 },
@@ -112,6 +116,15 @@ function breathingDot(color, size, animated = false) {
 
 function normSlash(p) {
   return String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+function headerMacInset(zoom = 1) {
+  const w = window();
+  const root = layout();
+  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && Array.isArray(root?.traffic_lights)
+    ? Math.max(14, (root.traffic_lights[0] + 66) / safeZoom)
+    : 14;
 }
 
 function storePath() {
@@ -378,6 +391,7 @@ export default class Kanban extends View {
     if (this.role === "header") {
       this.headerRawWidth = 0;
       this.searchFocused = false;
+      if (!checking()) setShared(SPACE_PICKER_OPEN_KEY, null);
       const initQuery = String(shared(QUERY_KEY) ?? "");
       this.searchInputs = {
         en: InputState.new({ value: initQuery, placeholder: tr("en", "searchPlaceholder") }),
@@ -462,6 +476,17 @@ export default class Kanban extends View {
     }
 
     if (this.role === "space-picker") {
+      const activeIdx = spaces().findIndex((s) => s.active);
+      this.spaceCursor = activeIdx >= 0 ? activeIdx : 0;
+      this.popupRevealed = checking() || !isSmoothMotion();
+      if (!this.popupRevealed) {
+        cx.timer.after(16, (cx) => {
+          if (!this.disposed) {
+            this.popupRevealed = true;
+            cx.notify();
+          }
+        });
+      }
       this.handle = cx.focus_handle();
       this.handle.focus();
       return;
@@ -610,6 +635,7 @@ export default class Kanban extends View {
           if (cmd === "new") this.openEditor(null);
           else if (cmd === "ai_plan") this.openAiPlanner();
           else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now());
+          else if (cmd === "spaces") this.toggleSpacePicker();
           else if (cmd === "focus") this.boardHandle?.focus();
           else if (cmd === "shortcuts") this.openShortcutsOverlay();
           else if (cmd === "archive") this.openArchive();
@@ -626,6 +652,14 @@ export default class Kanban extends View {
 
   close() {
     this.disposed = true;
+    if (this.role === "space-picker" && !checking()) {
+      const overlayId = props()?.overlay;
+      const openId = shared(SPACE_PICKER_OPEN_KEY);
+      if (!openId || !overlayId || openId === overlayId || openId === "open") {
+        setShared(SPACE_PICKER_OPEN_KEY, null);
+      }
+      setShared(SPACE_PICKER_CLOSED_AT_KEY, Date.now());
+    }
     if (this.role === "board" && !checking()) {
       setBadge(null);
       setWindowTitle(null);
@@ -1142,15 +1176,77 @@ export default class Kanban extends View {
     closeOverlay(props()?.overlay);
   }
 
-  openSpacePicker() {
-    const count = spaces().length;
-    openOverlay({
+  toggleSpacePicker(bounds = null, macInset = null, zoom = null) {
+    const openId = shared(SPACE_PICKER_OPEN_KEY);
+    if (openId) {
+      if (typeof openId === "string" && openId !== "open") closeOverlay(openId);
+      if (!checking()) {
+        setShared(SPACE_PICKER_OPEN_KEY, null);
+        setShared(SPACE_PICKER_CLOSED_AT_KEY, Date.now());
+      }
+      return;
+    }
+    const closedAt = Number(shared(SPACE_PICKER_CLOSED_AT_KEY) ?? 0);
+    if (bounds && closedAt > 0 && Date.now() - closedAt < 180) return;
+
+    const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : (Number(settings()?.zoom) || 1);
+    const safeInset = typeof macInset === "number" && Number.isFinite(macInset) ? macInset : headerMacInset(safeZoom);
+    const cached = shared(SPACE_TRIGGER_BOUNDS_KEY);
+    const cachedMatchesZoom =
+      cached &&
+      typeof cached === "object" &&
+      Math.abs((Number(cached.zoom) || 0) - safeZoom) < 0.001 &&
+      Math.abs((Number(cached.macInset) || 14) - safeInset) < 0.001;
+    const effectiveBounds = bounds ?? (cachedMatchesZoom ? cached : null);
+    if (bounds && !checking()) {
+      setShared(SPACE_TRIGGER_BOUNDS_KEY, {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        zoom: safeZoom,
+        macInset: safeInset,
+      });
+    }
+
+    const spec = computeSpacePickerLayout({
+      spaceCount: spaces().length,
+      bounds: effectiveBounds,
+      macInset: safeInset,
+      zoom: safeZoom,
+    });
+    const id = openOverlay({
       mod: "kanban",
       kind: "popup",
-      width: 248,
-      height: Math.min(380, 128 + Math.max(1, count) * 32),
-      props: { role: "space-picker" },
+      frame: "none",
+      at: spec.at,
+      width: spec.overlayWidth,
+      height: spec.overlayHeight,
+      props: {
+        role: "space-picker",
+        cardWidth: spec.cardWidth,
+        cardHeight: spec.cardHeight,
+        padLeft: spec.padLeft,
+        padRight: spec.padRight,
+        padTop: spec.padTop,
+        padBottom: spec.padBottom,
+      },
     });
+    if (!checking()) setShared(SPACE_PICKER_OPEN_KEY, id || "open");
+  }
+
+  activateSpaceEntry(entry, overlayId, lang) {
+    closeOverlay(overlayId);
+    if (!entry) return;
+    if (entry.kind === "space") {
+      run("space.select", { id: entry.space.id });
+    } else if (entry.kind === "open_folder") {
+      pickFolder({ prompt: tr(lang, "pickFolderPrompt") }).then((folder) => {
+        if (folder) run("space.new", { folder });
+      });
+    } else if (entry.kind === "new_space") {
+      run("space.new");
+    }
   }
 
   openNewMenu() {
@@ -1961,11 +2057,8 @@ export default class Kanban extends View {
       activeSearch?.focus();
     }
 
-    const root = layout();
-    const macInset =
-      w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && Array.isArray(root?.traffic_lights)
-        ? Math.max(14, (root.traffic_lights[0] + 66) / zoom)
-        : 14;
+    const macInset = headerMacInset(zoom);
+    const spacePickerOpen = Boolean(shared(SPACE_PICKER_OPEN_KEY));
     const stop = (_e, cx) => cx.stop_propagation();
 
     return h_flex()
@@ -2003,15 +2096,21 @@ export default class Kanban extends View {
           .flex_none()
           .items_center()
           .rounded(7)
-          .bg(t.surface)
+          .bg(spacePickerOpen ? t.raised : t.surface)
           .border(1)
-          .border_color(t.border)
+          .border_color(spacePickerOpen ? t.accent : t.border)
+          .when(spacePickerOpen, (el) => el.shadow_2xs())
           .cursor_pointer()
           .tooltip(tr(lang, "spaceSwitcherTip"))
-          .hover((s) => s.bg(t.hover).border_color(t.muted))
+          .hover((s) =>
+            s.bg(spacePickerOpen ? t.raised : t.hover).border_color(spacePickerOpen ? t.accent : t.muted),
+          )
           .active((s) => s.bg(t.selected))
-          .on_mouse_down("left", stop)
-          .on_click(() => this.openSpacePicker())
+          .on_mouse_down("left", (e, cx) => {
+            cx.stop_propagation();
+            this.toggleSpacePicker(e?.bounds ?? null, macInset, zoom);
+            cx.notify();
+          })
           .child(
             spaceMark(
               t,
@@ -2032,7 +2131,22 @@ export default class Kanban extends View {
           )
           .when(showMachineBadge, (el) => el.child(machineChip(t, active.machine)))
           .when(showWslBadge, (el) => el.child(machineChip(t, `WSL · ${wslDistro}`)))
-          .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).text_color(t.dim).flex_none()),
+          .child(
+            div()
+              .id("kb-space-chevron")
+              .relative()
+              .top(spacePickerOpen ? -1 : 0)
+              .flex()
+              .items_center()
+              .justify_center()
+              .flex_none()
+              .when(smooth, (el) => el.spring("top", { response: 170, damping: 0.9 }))
+              .child(
+                svg(spacePickerOpen ? "mods/kanban/chevron-up.svg" : "mods/workspace-chrome/chevron-down.svg")
+                  .size(11)
+                  .text_color(spacePickerOpen ? t.accent : t.dim),
+              ),
+          ),
       )
       .child(
         this.segmented(t, "kb-seg-scope", [
@@ -2214,25 +2328,42 @@ export default class Kanban extends View {
     const allSpaces = spaces();
     const hasRemoteSpaces = allSpaces.some((s) => Boolean(s.machine));
     const spaceMarkMode = readLayoutOptions().space_marks === "letter" ? "letter" : "color";
+    const smooth = isSmoothMotion();
+    const fallbackSpec = computeSpacePickerLayout({ spaceCount: allSpaces.length });
+    const cardWidth = Number(p.cardWidth) || fallbackSpec.cardWidth;
+    const cardHeight = Number(p.cardHeight) || fallbackSpec.cardHeight;
+    const padLeft = Number(p.padLeft ?? fallbackSpec.padLeft);
+    const padRight = Number(p.padRight ?? fallbackSpec.padRight);
+    const padTop = Number(p.padTop ?? fallbackSpec.padTop);
+    const padBottom = Number(p.padBottom ?? fallbackSpec.padBottom);
+    const revealed = Boolean(this.popupRevealed) || !smooth;
+    const collapsedHeight = Math.min(cardHeight, 44);
 
-    const row = (id, leading, label, trailing, active, onClick) =>
+    const entries = [
+      ...allSpaces.map((s) => ({ kind: "space", space: s })),
+      { kind: "open_folder" },
+      { kind: "new_space" },
+    ];
+    const cursor = entries.length > 0 ? Math.max(0, Math.min(entries.length - 1, this.spaceCursor ?? 0)) : -1;
+
+    const row = (id, leading, label, trailing, { active = false, focused = false, height = 30, entry }) =>
       h_flex()
         .id(id)
-        .h(30)
-        .px(10)
+        .h(height)
+        .px(9)
         .gap(8)
         .rounded(7)
         .items_center()
         .flex_none()
-        .bg(active ? t.raised : t.popover)
-        .text_size(12)
-        .text_color(active ? t.foreground : t.muted)
+        .bg(active && focused ? t.selected : active ? t.raised : focused ? t.hover : t.popover)
+        .text_size(12.25)
+        .when(active, (el) => el.font_medium())
+        .text_color(active || focused ? t.foreground : t.muted)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => {
-          closeOverlay(p.overlay);
-          onClick();
-        })
+        .hover((s) => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
+        .active((s) => s.bg(t.selected))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => this.activateSpaceEntry(entry, p.overlay, lang))
         .child(leading)
         .child(div().flex_1().min_w(0).truncate().child(label))
         .when(Boolean(trailing), (el) => el.child(trailing));
@@ -2240,74 +2371,150 @@ export default class Kanban extends View {
     return v_flex()
       .id("kb-space-popup")
       .track_focus(this.handle)
+      .on_mouse_down("left", () => closeOverlay(p.overlay))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           closeOverlay(p.overlay);
           cx.stop_propagation();
+          return;
+        }
+        if (entries.length === 0) return;
+        if (e.key === "down" || e.key === "j") {
+          this.spaceCursor = (cursor + 1) % entries.length;
+          cx.notify();
+          cx.stop_propagation();
+        } else if (e.key === "up" || e.key === "k") {
+          this.spaceCursor = (cursor - 1 + entries.length) % entries.length;
+          cx.notify();
+          cx.stop_propagation();
+        } else if (e.key === "enter") {
+          this.activateSpaceEntry(entries[cursor], p.overlay, lang);
+          cx.stop_propagation();
         }
       })
       .size_full()
-      .p(6)
-      .gap(2)
-      .bg(t.popover)
-      .child(div().px(10).pt(4).pb(4).text_size(11).font_medium().text_color(t.dim).child(tr(lang, "spacesHeading")))
+      .pl(padLeft)
+      .pr(padRight)
+      .pt(padTop)
+      .pb(padBottom)
       .child(
         v_flex()
-          .flex_1()
-          .min_h(0)
-          .overflow_y_scrollbar()
-          .gap(2)
-          .when(allSpaces.length === 0, (el) =>
-            el.child(div().px(10).py(6).text_size(11.5).text_color(t.dim).child(tr(lang, "noSpace"))),
+          .id("kb-space-card")
+          .relative()
+          .w(cardWidth)
+          .h(revealed ? cardHeight : collapsedHeight)
+          .top(revealed ? 0 : -6)
+          .opacity(revealed ? 1 : 0.01)
+          .rounded(10)
+          .bg(t.popover)
+          .border(1)
+          .border_color(t.border)
+          .shadow_lg()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .when(smooth, (el) =>
+            el
+              .spring("height", { response: 210, damping: 0.9 })
+              .spring("top", { response: 175, damping: 0.92 })
+              .spring("opacity", { response: 130, damping: 1 }),
           )
-          .children(
-            allSpaces.map((s) => {
-              const stToken = STATUS_META[s.status]?.token;
-              const trailing = h_flex()
-                .gap(6)
-                .items_center()
-                .flex_none()
-                .when(hasRemoteSpaces && Boolean(s.machine), (el) => el.child(machineChip(t, s.machine)))
-                .child(
-                  s.active
-                    ? svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)
-                    : div().text_size(10.5).text_color(t.dim).child(String((s.tabs ?? []).length)),
-                );
-              return row(
-                `kb-sp-${s.id}`,
-                spaceMark(t, s, stToken ? t[stToken] : s.active ? t.accent : t.dim, spaceMarkMode),
-                s.name,
-                trailing,
-                s.active,
-                () => run("space.select", { id: s.id }),
-              );
-            }),
+          .child(
+            v_flex()
+              .size_full()
+              .rounded(9)
+              .overflow_hidden()
+              .p(6)
+              .gap(2)
+              .child(
+                h_flex()
+                  .h(22)
+                  .px(9)
+                  .items_center()
+                  .justify_between()
+                  .flex_none()
+                  .child(div().text_size(11).font_medium().text_color(t.dim).child(tr(lang, "spacesHeading")))
+                  .when(allSpaces.length > 0, (el) =>
+                    el.child(div().text_size(10.5).text_color(t.dim).child(String(allSpaces.length))),
+                  ),
+              )
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_h(0)
+                  .overflow_y_scrollbar()
+                  .gap(2)
+                  .when(allSpaces.length === 0, (el) =>
+                    el.child(
+                      h_flex()
+                        .h(32)
+                        .px(9)
+                        .items_center()
+                        .text_size(11.5)
+                        .text_color(t.dim)
+                        .child(tr(lang, "noSpace")),
+                    ),
+                  )
+                  .children(
+                    allSpaces.map((s, idx) => {
+                      const stToken = STATUS_META[s.status]?.token;
+                      const trailing = h_flex()
+                        .gap(6)
+                        .items_center()
+                        .flex_none()
+                        .when(hasRemoteSpaces && Boolean(s.machine), (el) => el.child(machineChip(t, s.machine)))
+                        .child(
+                          s.active
+                            ? svg("mods/workspace-chrome/check.svg").size(13).text_color(t.accent)
+                            : div().text_size(10.5).text_color(t.dim).child(String((s.tabs ?? []).length)),
+                        );
+                      return row(
+                        `kb-sp-${s.id}`,
+                        spaceMark(
+                          t,
+                          s,
+                          stToken ? t[stToken] : s.active ? t.accent : t.dim,
+                          spaceMarkMode,
+                          s.status === "blocked" && smooth,
+                        ),
+                        s.name,
+                        trailing,
+                        { active: s.active, focused: cursor === idx, height: 32, entry: entries[idx] },
+                      );
+                    }),
+                  ),
+              )
+              .child(div().h(1).my(4).mx(6).bg(t.border).flex_none())
+              .child(
+                v_flex()
+                  .gap(2)
+                  .flex_none()
+                  .child(
+                    row(
+                      "kb-sp-open-folder",
+                      svg("mods/workspace-chrome/folder-plus.svg").size(13).text_color(t.muted).flex_none(),
+                      tr(lang, "openFolder"),
+                      null,
+                      {
+                        focused: cursor === allSpaces.length,
+                        height: 30,
+                        entry: entries[allSpaces.length],
+                      },
+                    ),
+                  )
+                  .child(
+                    row(
+                      "kb-sp-new",
+                      svg("mods/workspace-chrome/plus.svg").size(13).text_color(t.muted).flex_none(),
+                      tr(lang, "newSpace"),
+                      null,
+                      {
+                        focused: cursor === allSpaces.length + 1,
+                        height: 30,
+                        entry: entries[allSpaces.length + 1],
+                      },
+                    ),
+                  ),
+              ),
           ),
-      )
-      .child(div().h(1).my(4).mx(6).bg(t.border))
-      .child(
-        row(
-          "kb-sp-open-folder",
-          svg("mods/workspace-chrome/folder-plus.svg").size(13).text_color(t.muted),
-          tr(lang, "openFolder"),
-          null,
-          false,
-          () => {
-            pickFolder({ prompt: tr(lang, "pickFolderPrompt") }).then((folder) => {
-              if (folder) run("space.new", { folder });
-            });
-          },
-        ),
-      )
-      .child(
-        row(
-          "kb-sp-new",
-          svg("mods/workspace-chrome/plus.svg").size(13).text_color(t.muted),
-          tr(lang, "newSpace"),
-          null,
-          false,
-          () => run("space.new"),
-        ),
       );
   }
 

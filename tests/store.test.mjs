@@ -30,6 +30,7 @@ import {
   normalizeMotionMode,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
+  computeSpacePickerLayout,
   computeCompletionProgress,
   extractTerminalTailLines,
   findUnblockedDependents,
@@ -957,6 +958,7 @@ test("kanban manifest registers the complete native command palette", () => {
       "kanban.new",
       "kanban.ai_plan",
       "kanban.search",
+      "kanban.spaces",
       "kanban.toggle_changes",
       "kanban.toggle_files",
       "kanban.shortcuts",
@@ -971,4 +973,45 @@ test("kanban manifest registers the complete native command palette", () => {
     assert.ok(entry.title.startsWith("Kanban: "));
     assert.ok(entry.words.length > 0);
   }
+});
+
+test("computeSpacePickerLayout anchors flush under trigger bounds and scales across zoom levels", () => {
+  const fromBounds = computeSpacePickerLayout({
+    spaceCount: 2,
+    bounds: { x: 47, y: 15, width: 120, height: 35 },
+    zoom: 1.25,
+  });
+  // Overlay left shifted by 8 * 1.25 = 10px so card left aligns flush with triggerLeft (47)
+  assert.equal(fromBounds.at.x, 37);
+  assert.equal(fromBounds.padLeft, 8);
+  // Trigger bottom is 50; gapY(5) - padTop(2) = 3 * 1.25 = 3.75 -> 54
+  assert.equal(fromBounds.at.y, 54);
+  assert.equal(fromBounds.cardWidth, 256);
+  assert.equal(fromBounds.cardHeight, 181);
+  assert.equal(fromBounds.overlayWidth, 272);
+  assert.equal(fromBounds.overlayHeight, 199);
+
+  const fallback = computeSpacePickerLayout({ spaceCount: 1, macInset: 14, zoom: 1 });
+  assert.equal(fallback.at.x, 30);
+  assert.equal(fallback.at.y, 43);
+  assert.equal(fallback.cardHeight, 147);
+
+  const macFallback = computeSpacePickerLayout({ spaceCount: 10, macInset: 80, zoom: 1 });
+  assert.equal(macFallback.at.x, 96);
+  // Capped at 6 visible rows so large space lists scroll cleanly
+  assert.equal(macFallback.cardHeight, 317);
+
+  const nearLeftEdge = computeSpacePickerLayout({
+    spaceCount: 1,
+    bounds: { x: 3, y: 12, width: 90, height: 28 },
+    zoom: 1,
+  });
+  assert.equal(nearLeftEdge.at.x, 0);
+  assert.equal(nearLeftEdge.padLeft, 3);
+});
+
+test("chevron-up.svg uses monochrome currentColor with zero hardcoded hex colors", () => {
+  const svgSrc = readFileSync(new URL("../mods/kanban/chevron-up.svg", import.meta.url), "utf8");
+  assert.ok(svgSrc.includes("currentColor"));
+  assert.equal(/#[0-9a-fA-F]{3,8}/.test(svgSrc), false);
 });

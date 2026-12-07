@@ -576,6 +576,46 @@ export function normalizeHeaderWidth(width, zoom = 1) {
   return Math.max(0, Math.round((width ?? 0) / safeZoom));
 }
 
+export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macInset = 14, zoom = 1 } = {}) {
+  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const safeInset = typeof macInset === "number" && Number.isFinite(macInset) && macInset >= 0 ? macInset : 14;
+  const cardWidth = 256;
+  const padX = 8;
+  const padTop = 2;
+  const padBottom = 16;
+  const gapY = 5;
+
+  const rows = Math.max(1, Math.min(6, Math.max(0, Math.floor(Number(spaceCount) || 0))));
+  const listHeight = rows * 32 + Math.max(0, rows - 1) * 2;
+  // border(2) + padding(12) + heading(22) + list + divider(9) + actions(62) + gaps(6) + rounding(2)
+  const cardHeight = 2 + 12 + 22 + listHeight + 9 + 62 + 6 + 2;
+
+  const hasBounds =
+    bounds &&
+    Number.isFinite(Number(bounds.x)) &&
+    Number.isFinite(Number(bounds.y)) &&
+    Number.isFinite(Number(bounds.height));
+  const triggerLeft = hasBounds ? Number(bounds.x) : (safeInset + 23.5) * safeZoom;
+  const triggerBottom = hasBounds ? Number(bounds.y) + Number(bounds.height) : 40 * safeZoom;
+
+  const desiredX = triggerLeft - padX * safeZoom;
+  const overlayX = Math.max(0, Math.round(desiredX));
+  const padLeft = Math.max(0, Math.round((triggerLeft - overlayX) / safeZoom));
+  const overlayY = Math.max(0, Math.round(triggerBottom + (gapY - padTop) * safeZoom));
+
+  return {
+    at: { x: overlayX, y: overlayY },
+    cardWidth,
+    cardHeight,
+    padLeft,
+    padRight: padX,
+    padTop,
+    padBottom,
+    overlayWidth: cardWidth + padLeft + padX,
+    overlayHeight: cardHeight + padTop + padBottom,
+  };
+}
+
 export function computeCompletionProgress(tasks, trackWidth) {
   const total = tasks.length;
   const done = tasks.filter((t) => t?.column === "done").length;
