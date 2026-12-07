@@ -611,6 +611,32 @@ export function normalizeHeaderWidth(width, zoom = 1) {
   return Math.max(0, Math.round((width ?? 0) / safeZoom));
 }
 
+export function computeDockMenuAnchor(bounds, { zoom = 1, menuWidth = 250, menuHeight = 512, gapY = 6 } = {}) {
+  if (
+    !bounds ||
+    !Number.isFinite(bounds.x) ||
+    !Number.isFinite(bounds.y) ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height)
+  ) {
+    return null;
+  }
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return {
+    x: Math.max(0, Math.round(bounds.x + bounds.width - menuWidth * safeZoom)),
+    y: Math.max(0, Math.round(bounds.y - (menuHeight + gapY) * safeZoom)),
+  };
+}
+
+export function countOpenTasksBySpace(tasks) {
+  const counts = {};
+  for (const task of tasks ?? []) {
+    if (!task || task.column === "done" || !task.spaceId) continue;
+    counts[task.spaceId] = (counts[task.spaceId] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macInset = 14, zoom = 1 } = {}) {
   const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const safeInset = typeof macInset === "number" && Number.isFinite(macInset) && macInset >= 0 ? macInset : 14;

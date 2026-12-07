@@ -35,6 +35,8 @@ import {
   normalizeMotionMode,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
+  computeDockMenuAnchor,
+  countOpenTasksBySpace,
   computeSpacePickerLayout,
   computeCompletionProgress,
   extractTerminalTailLines,
@@ -721,7 +723,7 @@ test("card-menu move and run completions stay silent after the view closes", asy
   const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
   const herdrExports = [
     "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
-    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "setAgentOrder", "appHome",
+    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
     "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
     "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
   ];
@@ -889,7 +891,7 @@ test("board undo stack records unified mutations and survives dismissal and fail
   const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
   const herdrExports = [
     "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
-    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "setAgentOrder", "appHome",
+    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
     "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
     "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
   ];
@@ -933,6 +935,8 @@ test("board undo stack records unified mutations and survives dismissal and fail
       },
       spaces: () => [],
       panes: () => [],
+      agents: () => [],
+      terminals: () => [],
       run: () => { runtimeRuns += 1; },
       notify: (notice) => notifications.push(notice),
     };
@@ -993,6 +997,7 @@ test("board undo stack records unified mutations and survives dismissal and fail
       lastRev: 0,
       hasLoadedStore: false,
       watchingChange: false,
+      redoStack: [],
     });
     board.applyLoadedStore(normalizeStore(initial), runtime.raw, cx, { rev: 0 });
     assert.equal(board.undoStack.length, 0);
@@ -1065,9 +1070,13 @@ test("board undo stack records unified mutations and survives dismissal and fail
     assert.equal(board.store.tasks[0].title, "Ship fix");
     assert.equal(board.store.tasks[0].column, "todo");
     assert.equal(board.undoStack.length, 0);
-    assert.equal(board.undoBanner, null);
+    assert.equal(board.undoBanner.undid, true);
+    assert.equal(board.undoBanner.kind, "move");
+    // Each undo appends its pre-undo snapshot, so redo replays the most recent action first
+    assert.deepEqual(board.redoStack.map((entry) => entry.kind), ["external", "edit", "move"]);
     assert.equal(board.undoStack.some((entry) => entry.kind === "undo"), false);
     assert.equal(runtimeRuns, 0);
+    assert.equal(notifications.at(-1).body, "Undid: Move task T-1.");
 
     assert.equal(mutationWrites.length, 5);
     for (const metadata of mutationWrites) {
@@ -1078,18 +1087,89 @@ test("board undo stack records unified mutations and survives dismissal and fail
     }
     assert.equal(mutationWrites.at(-1).kind, "undo");
 
+    board.redoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks[0].title, "Ship fix");
+    assert.equal(board.store.tasks[0].column, "done");
+    assert.equal(board.store.tasks[0].description, "");
+    assert.deepEqual(board.redoStack.map((entry) => entry.kind), ["external", "edit"]);
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move"]);
+    assert.equal(board.undoBanner.kind, "move");
+    assert.equal(timers.at(-1).duration, 6_000);
+    assert.equal(mutationWrites.at(-1).kind, "redo");
+    assert.equal(board.undoStack.some((entry) => entry.kind === "redo"), false);
+    assert.equal(notifications.at(-1).body, "Redid: Move task T-1.");
+
+    board.redoLastChange(cx);
+    await runNext();
+    board.redoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks[0].title, "Edited task");
+    assert.equal(board.store.tasks[0].column, "in_review");
+    assert.equal(board.store.tasks[0].description, "External notes");
+    assert.equal(board.redoStack.length, 0);
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move", "edit", "external"]);
+    assert.equal(runtimeRuns, 0);
+    board.redoLastChange(cx);
+    assert.equal(jobs.length, 0);
+
+    board.undoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks[0].column, "done");
+    assert.deepEqual(board.redoStack.map((entry) => entry.kind), ["external"]);
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move", "edit"]);
+
+    const beforeFailedRedo = cloneStoreSnapshot(board.store);
+    const undoBeforeFailedRedo = JSON.parse(JSON.stringify(board.undoStack));
+    const redoBeforeFailedRedo = JSON.parse(JSON.stringify(board.redoStack));
+    runtime.failWrites = true;
+    board.redoLastChange(cx);
+    await runNext();
+    assert.deepEqual(board.redoStack, redoBeforeFailedRedo);
+    assert.deepEqual(board.undoStack, undoBeforeFailedRedo);
+    assert.deepEqual(board.store, beforeFailedRedo);
+    assert.equal(board.undoing, false);
+    assert.equal(notifications.at(-1).title, "Kanban save failed");
+    runtime.failWrites = false;
+
     board.moveTask(cx, "T-1", "in_progress");
     await runNext();
-    assert.equal(board.undoStack.length, 1);
+    assert.equal(board.redoStack.length, 0);
+    assert.equal(board.undoStack.length, 3);
     const beforeFailedUndo = cloneStoreSnapshot(board.store);
     runtime.failWrites = true;
     board.undoLastChange(cx);
     await runNext();
-    assert.equal(board.undoStack.length, 1);
-    assert.equal(board.undoStack[0].kind, "move");
+    assert.equal(board.undoStack.length, 3);
+    assert.equal(board.undoStack.at(-1).kind, "move");
+    assert.equal(board.redoStack.length, 0);
     assert.deepEqual(board.store, beforeFailedUndo);
     assert.equal(board.undoing, false);
     assert.equal(notifications.at(-1).title, "Kanban save failed");
+    assert.equal(runtimeRuns, 0);
+    runtime.failWrites = false;
+
+    board.moveTask(cx, "T-1", "done");
+    await runNext();
+    board.archiveDone(cx);
+    assert.equal(jobs.length, 0);
+    assert.equal(board.confirmArchive, true);
+    board.archiveDone(cx);
+    await runNext();
+    assert.equal(board.store.tasks.length, 0);
+    assert.equal(board.undoStack.at(-1).kind, "archive");
+    assert.equal(board.undoStack.at(-1).count, 1);
+    board.undoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks.length, 1);
+    assert.equal(board.store.tasks[0].column, "done");
+    assert.equal(notifications.at(-1).body, "Undid: Archive completed tasks (1).");
+    assert.deepEqual(board.redoStack.map((entry) => entry.kind), ["archive"]);
+    board.redoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks.length, 0);
+    assert.equal(notifications.at(-1).body, "Redid: Archive completed tasks (1).");
+    assert.equal(runtimeRuns, 0);
   } finally {
     hooks.deregister();
     delete globalThis[runtimeKey];
@@ -1271,6 +1351,7 @@ test("kanban manifest registers the complete native command palette", () => {
       "kanban.toggle_density",
       "kanban.archive",
       "kanban.undo",
+      "kanban.redo",
       "kanban.lang",
     ],
   );
@@ -1314,6 +1395,42 @@ test("computeSpacePickerLayout anchors flush under trigger bounds and scales acr
   });
   assert.equal(nearLeftEdge.at.x, 0);
   assert.equal(nearLeftEdge.padLeft, 3);
+});
+
+test("computeDockMenuAnchor right-aligns the new-menu above the dock + button and clamps at zero", () => {
+  const bounds = { x: 1000, y: 740, width: 28, height: 28 };
+  assert.deepEqual(computeDockMenuAnchor(bounds), { x: 778, y: 222 });
+  // 250 * 1.25 = 312.5 -> 715.5 rounds to 716; (512 + 6) * 1.25 = 647.5 -> 92.5 rounds to 93
+  assert.deepEqual(computeDockMenuAnchor(bounds, { zoom: 1.25 }), { x: 716, y: 93 });
+  assert.deepEqual(computeDockMenuAnchor(bounds, { zoom: 0 }), { x: 778, y: 222 });
+  assert.deepEqual(computeDockMenuAnchor({ x: 10, y: 100, width: 20, height: 20 }), { x: 0, y: 0 });
+  assert.deepEqual(
+    computeDockMenuAnchor({ x: 400, y: 600, width: 20, height: 20 }, { menuWidth: 200, menuHeight: 100, gapY: 10 }),
+    { x: 220, y: 490 },
+  );
+  assert.equal(computeDockMenuAnchor(null), null);
+  assert.equal(computeDockMenuAnchor(undefined), null);
+  assert.equal(computeDockMenuAnchor({}), null);
+  assert.equal(computeDockMenuAnchor({ x: 1, y: 2, width: 20 }), null);
+  assert.equal(computeDockMenuAnchor({ x: "1", y: 2, width: 20, height: 20 }), null);
+  assert.equal(computeDockMenuAnchor({ x: NaN, y: 2, width: 20, height: 20 }), null);
+});
+
+test("countOpenTasksBySpace aggregates open tasks per space and skips done or unscoped tasks", () => {
+  const tasks = [
+    { id: "T-1", column: "todo", spaceId: "s1" },
+    { id: "T-2", column: "in_progress", spaceId: "s1" },
+    { id: "T-3", column: "done", spaceId: "s1" },
+    { id: "T-4", column: "todo", spaceId: "s2" },
+    { id: "T-5", column: "todo", spaceId: "" },
+    { id: "T-6", column: "in_review" },
+    null,
+  ];
+  assert.deepEqual(countOpenTasksBySpace(tasks), { s1: 2, s2: 1 });
+  assert.deepEqual(countOpenTasksBySpace([]), {});
+  assert.deepEqual(countOpenTasksBySpace(null), {});
+  assert.deepEqual(countOpenTasksBySpace(undefined), {});
+  assert.equal(JSON.stringify(countOpenTasksBySpace(tasks)), '{"s1":2,"s2":1}');
 });
 
 test("chevron-up.svg uses monochrome currentColor with zero hardcoded hex colors", () => {

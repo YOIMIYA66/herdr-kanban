@@ -69,6 +69,12 @@
       "words": "undo revert restore history ctrl z"
     },
     {
+      "title": "Kanban: Redo Last Change",
+      "command": "kanban.redo",
+      "group": "Kanban",
+      "words": "redo restore forward history ctrl shift z"
+    },
+    {
       "title": "Kanban: Switch Language (EN/中文)",
       "command": "kanban.lang",
       "group": "Kanban",
