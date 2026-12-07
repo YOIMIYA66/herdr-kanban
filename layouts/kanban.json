@@ -147,6 +147,16 @@
         { "value": "smooth", "label": "Smooth" },
         { "value": "reduced", "label": "Reduced" }
       ]
+    },
+    "blocked_preview": {
+      "kind": "choice",
+      "label": "Blocked card preview",
+      "description": "Show the latest terminal line directly on blocked cards when attached.",
+      "default": "on",
+      "choices": [
+        { "value": "on", "label": "On" },
+        { "value": "off", "label": "Off" }
+      ]
     }
   },
   "children": [

@@ -2,7 +2,7 @@
 // Invariants: zero network requests, zero exec/hc calls, zero third-party deps, pure local JSON storage.
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle, TextView } from "gpui-base";
 import {
   agents,
   spaces,
@@ -33,6 +33,7 @@ import {
   setWindowTitle,
   layoutOptions,
   home,
+  terminalRows,
 } from "herdr";
 import { tr } from "./i18n.js";
 import {
@@ -66,6 +67,17 @@ import {
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
   computeCompletionProgress,
+  extractTerminalTailLines,
+  findUnblockedDependents,
+  pickDefaultReviewer,
+  buildReviewTabName,
+  buildReviewerPrompt,
+  buildWorktreeBranchName,
+  filterArchivedTasks,
+  restoreArchivedTask,
+  removeArchivedTask,
+  buildStarterTasks,
+  appendDroppedPathsToPrompt,
 } from "./store.js";
 
 const REV_KEY = "kanban.rev";
@@ -116,6 +128,20 @@ function getLang() {
 
 function readLayoutOptions() {
   return typeof layoutOptions === "function" ? (layoutOptions() ?? {}) : {};
+}
+
+function readTerminalTail(address, maxLines = 6) {
+  if (!address || checking() || typeof terminalRows !== "function") return null;
+  try {
+    const probe = terminalRows(address, 0, 1);
+    if (!probe || typeof probe.total !== "number") return null;
+    if (probe.total <= 0) return [];
+    const count = Math.min(32, probe.total);
+    const from = Math.max(0, probe.total - count);
+    return extractTerminalTailLines(terminalRows(address, from, count), maxLines);
+  } catch {
+    return null;
+  }
 }
 
 function isSmoothMotion() {
@@ -384,6 +410,57 @@ export default class Kanban extends View {
       return;
     }
 
+    if (this.role === "quick-look") {
+      const p = props() ?? {};
+      this.qlTaskId = p.taskId;
+      this.qlHistory = [];
+      this.allTasks = Array.isArray(p.allTasks) ? p.allTasks : [];
+      this.executors = Array.isArray(p.executors) ? p.executors : cachedExecutors(activeMachine);
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      if (!checking()) this.load(cx);
+      return;
+    }
+
+    if (this.role === "handoff") {
+      const p = props() ?? {};
+      const lang = getLang();
+      this.handoffTask = p.task ?? null;
+      this.executors = Array.isArray(p.executors) ? p.executors : cachedExecutors(activeMachine);
+      this.handoffRole = pickDefaultReviewer(this.executors, this.handoffTask?.role)?.key ?? "";
+      this.handoffOpenChanges = true;
+      this.handoffNote = "";
+      this.handoffBusy = false;
+      this.handoffInput = InputState.new({ value: "", placeholder: tr(lang, "handoffNotePlaceholder") });
+      this.handoffInput.on("change", (_e, cx) => {
+        this.handoffNote = this.handoffInput.value();
+        cx.notify();
+      });
+      this.handoffInput.on("submit", (_e, cx) => this.startHandoff(cx));
+      this.handle = cx.focus_handle();
+      cx.timer.after(80, () => this.handoffInput?.focus());
+      if (!checking() && this.executors.filter((a) => a.installed && a.key !== "shell").length === 0) {
+        this.refreshExecutors(cx, activeMachine);
+      }
+      return;
+    }
+
+    if (this.role === "archive") {
+      const lang = getLang();
+      this.archiveQuery = "";
+      this.archiveBusy = false;
+      this.confirmClearArchive = false;
+      this.archiveSearchInput = InputState.new({ value: "", placeholder: tr(lang, "archiveSearchPlaceholder") });
+      this.archiveSearchInput.on("change", (_e, cx) => {
+        this.archiveQuery = this.archiveSearchInput.value();
+        cx.notify();
+      });
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      if (!checking()) this.load(cx);
+      return;
+    }
+
     if (this.role === "space-picker") {
       this.handle = cx.focus_handle();
       this.handle.focus();
@@ -454,7 +531,7 @@ export default class Kanban extends View {
     if (this.role === "ai-planner") {
       const p = props() ?? {};
       const lang = getLang();
-      this.aiMode = "plan";
+      this.aiMode = normalizeAiPlanMode(p.initialMode);
       this.aiText = "";
       this.aiError = "";
       this.aiFocused = true;
@@ -535,6 +612,7 @@ export default class Kanban extends View {
           else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now());
           else if (cmd === "focus") this.boardHandle?.focus();
           else if (cmd === "shortcuts") this.openShortcutsOverlay();
+          else if (cmd === "archive") this.openArchive();
           else if (cmd === "toggle_changes") this.toggleInspector("changes");
           else if (cmd === "toggle_files") this.toggleInspector("files");
           else if (cmd === "toggle_dock") this.toggleDock();
@@ -568,7 +646,7 @@ export default class Kanban extends View {
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
-    for (const ref of ["quickAddInputs", "searchInputs", "titleInput", "descInput", "aiInput"]) {
+    for (const ref of ["quickAddInputs", "searchInputs", "titleInput", "descInput", "aiInput", "handoffInput", "archiveSearchInput"]) {
       const holder = this[ref];
       if (!holder) continue;
       const list = ref === "quickAddInputs" || ref === "searchInputs" ? Object.values(holder) : [holder];
@@ -591,6 +669,9 @@ export default class Kanban extends View {
           if (this.role === "ai-planner") {
             const selected = list.find((a) => a.installed && a.key !== "shell" && a.key === this.aiExecutor);
             if (!selected) this.aiExecutor = list.find((a) => a.installed && a.key !== "shell")?.key ?? "";
+          } else if (this.role === "handoff") {
+            const selected = list.find((a) => a.installed && a.key !== "shell" && a.key === this.handoffRole);
+            if (!selected) this.handoffRole = pickDefaultReviewer(list, this.handoffTask?.role)?.key ?? "";
           }
           setShared(KNOWN_CACHE_KEY, { ...(shared(KNOWN_CACHE_KEY) ?? {}), [where]: list });
         }
@@ -935,7 +1016,11 @@ export default class Kanban extends View {
       Number(task.column === "in_progress" && live?.status === "done") +
       Number(isDoneCol && Boolean(live)) +
       Number(isDoneCol);
-    const operationRows = 3 + Number(Boolean(task.tabName));
+    const operationRows =
+      4 +
+      Number(task.column === "in_progress" || task.column === "in_review") +
+      Number(!isDoneCol) +
+      Number(Boolean(task.tabName));
     openOverlay({
       mod: "kanban",
       kind: "popup",
@@ -951,6 +1036,30 @@ export default class Kanban extends View {
         executors: this.executors,
       },
     });
+  }
+
+  openQuickLook(task) {
+    openOverlay({
+      mod: "kanban",
+      kind: "dialog",
+      width: 560,
+      height: 520,
+      props: { role: "quick-look", taskId: task.id, allTasks: this.store.tasks.length > 0 ? this.store.tasks : (this.allTasks ?? []), executors: this.executors },
+    });
+  }
+
+  openHandoff(task) {
+    openOverlay({
+      mod: "kanban",
+      kind: "dialog",
+      width: 460,
+      height: 370,
+      props: { role: "handoff", task, executors: this.executors },
+    });
+  }
+
+  openArchive() {
+    openOverlay({ mod: "kanban", kind: "dialog", width: 540, height: 470, props: { role: "archive" } });
   }
 
   openEditor(task = null, initialTitle = "", allTasks = null) {
@@ -969,13 +1078,13 @@ export default class Kanban extends View {
     });
   }
 
-  openAiPlanner() {
+  openAiPlanner(initialMode = "plan") {
     openOverlay({
       mod: "kanban",
       kind: "dialog",
       width: 540,
       height: 470,
-      props: { role: "ai-planner", executors: this.executors, taskCount: this.store.tasks.length },
+      props: { role: "ai-planner", initialMode, executors: this.executors, taskCount: this.store.tasks.length },
     });
   }
 
@@ -984,7 +1093,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 460,
-      height: 556,
+      height: 584,
       props: { role: "shortcuts" },
     });
   }
@@ -1112,6 +1221,95 @@ export default class Kanban extends View {
     });
   }
 
+  restoreArchiveTask(cx, taskId) {
+    if (this.archiveBusy) return;
+    this.archiveBusy = true;
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      let restored = null;
+      const updated = await mutateStore((data) => {
+        restored = restoreArchivedTask(data, taskId);
+        return Boolean(restored);
+      }, lang);
+      this.archiveBusy = false;
+      if (updated && restored) {
+        this.store = updated;
+        notify({ title: tr(lang, "archiveRestored", { id: taskId }), level: "info" });
+      }
+      if (!this.disposed) cx.notify();
+    });
+  }
+
+  deleteArchiveTask(cx, taskId) {
+    if (this.archiveBusy) return;
+    this.archiveBusy = true;
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      let removed = false;
+      const updated = await mutateStore((data) => {
+        removed = removeArchivedTask(data, taskId);
+        return removed;
+      }, lang);
+      this.archiveBusy = false;
+      if (updated && removed) {
+        this.store = updated;
+        notify({ title: tr(lang, "archiveDeleted", { id: taskId }), level: "info" });
+      }
+      if (!this.disposed) cx.notify();
+    });
+  }
+
+  clearArchive(cx) {
+    if (this.archiveBusy) return;
+    if (!this.confirmClearArchive) {
+      this.confirmClearArchive = true;
+      cx.notify();
+      cx.timer.after(3500, (cx) => {
+        if (this.confirmClearArchive) {
+          this.confirmClearArchive = false;
+          if (!this.disposed) cx.notify();
+        }
+      });
+      return;
+    }
+    this.archiveBusy = true;
+    this.confirmClearArchive = false;
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      const updated = await mutateStore((data) => {
+        if (data.archived.length === 0) return false;
+        data.archived = [];
+      }, lang);
+      this.archiveBusy = false;
+      if (updated) {
+        this.store = updated;
+        notify({ title: tr(lang, "archiveCleared"), level: "info" });
+      }
+      if (!this.disposed) cx.notify();
+    });
+  }
+
+  seedStarterTasks(cx) {
+    const lang = getLang();
+    const activeSpace = spaces().find((s) => s.active) ?? null;
+    const boundFolder = activeSpace ? spaceFolderOf(activeSpace, panes()) : "";
+    cx.spawn(async (cx) => {
+      let seeded = false;
+      const updated = await mutateStore((data) => {
+        if (data.tasks.length > 0 || data.archived.length > 0) return false;
+        const starter = buildStarterTasks({ lang, space: activeSpace, folder: boundFolder, executors: this.executors });
+        data.tasks.push(...starter);
+        data.nextSeq = Math.max(data.nextSeq, 5);
+        seeded = true;
+      }, lang);
+      if (updated && seeded) {
+        this.store = updated;
+        notify({ title: tr(lang, "starterNotice"), level: "info" });
+        if (!this.disposed) cx.notify();
+      }
+    });
+  }
+
   resolveArgvForTask(task, machine) {
     if (!task.role || task.role === "shell") return { ok: true, argv: null, name: tr(getLang(), "shellName") };
     const list = this.executors.length > 0 ? this.executors : cachedExecutors(machine);
@@ -1122,7 +1320,7 @@ export default class Kanban extends View {
     return { ok: false, argv: null, name: executorLabel(task.role, list, getLang()) };
   }
 
-  runOrFocusTask(cx, task, live, unmetDeps) {
+  runOrFocusTask(cx, task, live, unmetDeps, overlayId = null) {
     const lang = getLang();
     if (live) {
       this.expandDock();
@@ -1132,6 +1330,7 @@ export default class Kanban extends View {
         run("space.select", { id: live.spaceId });
         run("tab.select", { id: live.tabId });
       }
+      if (overlayId) closeOverlay(overlayId);
       return;
     }
 
@@ -1141,6 +1340,7 @@ export default class Kanban extends View {
         body: tr(lang, "warnBlockedBody", { deps: unmetDeps.join(", ") }),
         level: "warning",
       });
+      if (overlayId) closeOverlay(overlayId);
       return;
     }
 
@@ -1220,6 +1420,109 @@ export default class Kanban extends View {
         this.store = updated;
         if (!this.disposed) cx.notify();
       }
+      if (overlayId) closeOverlay(overlayId);
+    });
+  }
+
+  startHandoff(cx) {
+    if (this.handoffBusy) return;
+    const task = this.handoffTask;
+    const lang = getLang();
+    const reviewer = this.executors.find(
+      (agent) => agent.key === this.handoffRole && agent.installed && agent.key !== "shell" && Array.isArray(agent.run),
+    );
+    if (!task || !reviewer) {
+      notify({ title: tr(lang, "handoffNoReviewer"), level: "warning" });
+      cx.notify();
+      return;
+    }
+    const targetSpace = spaces().find((space) => space.id === task.spaceId) ?? spaces().find((space) => space.active);
+    if (!targetSpace) {
+      notify({ title: tr(lang, "noSpace"), level: "warning" });
+      return;
+    }
+    const targetFolder = spaceFolderOf(targetSpace, panes()) || task.folder || "";
+    const reviewTab = buildReviewTabName(task);
+    const reviewPrompt = buildReviewerPrompt(task, this.handoffNote);
+    const overlayId = props()?.overlay;
+    this.handoffBusy = true;
+    cx.spawn(async (cx) => {
+      let handedOff = false;
+      const updated = await mutateStore((data) => {
+        const item = data.tasks.find((candidate) => candidate.id === task.id);
+        if (!item) return false;
+        handedOff = true;
+        item.column = "in_review";
+        item.role = reviewer.key;
+        item.tabName = reviewTab;
+        item.runCount = (item.runCount ?? 0) + 1;
+        item.updatedAt = Date.now();
+      }, lang);
+      this.handoffBusy = false;
+      if (!updated || !handedOff) {
+        if (!this.disposed) cx.notify();
+        return;
+      }
+      this.store = updated;
+      this.expandDock();
+      if (this.handoffOpenChanges && findNode(layout(), "inspector")) {
+        run("layout.select", { stack: "inspector-body", child: "inspector-changes" });
+        run("layout.show", { id: "inspector" });
+      }
+      run("tab.new", {
+        name: reviewTab,
+        space: targetSpace.id,
+        ...(targetFolder ? { folder: targetFolder } : {}),
+        argv: reviewer.run,
+        task: reviewPrompt,
+        focus: true,
+      });
+      notify({ title: tr(lang, "handoffStarted", { id: task.id, name: reviewer.name ?? reviewer.key }), level: "info" });
+      if (overlayId) closeOverlay(overlayId);
+    });
+  }
+
+  launchInWorktree(cx, task, overlayId = null) {
+    if (this.worktreeBusy) return;
+    const lang = getLang();
+    const targetSpace = spaces().find((space) => space.id === task.spaceId) ?? spaces().find((space) => space.active);
+    if (!targetSpace) {
+      notify({ title: tr(lang, "worktreeNoSpace"), level: "warning" });
+      if (overlayId) closeOverlay(overlayId);
+      return;
+    }
+    const branch = buildWorktreeBranchName(task);
+    const tabName = buildTabName(task);
+    const agent = this.executors.find((candidate) => candidate.key === task.role && candidate.installed && Array.isArray(candidate.run));
+    if (task.description?.trim()) {
+      cx.write_to_clipboard(task.description);
+      notify({ title: tr(lang, "worktreePromptCopied"), level: "info" });
+    }
+    this.worktreeBusy = true;
+    cx.spawn(async () => {
+      let linked = false;
+      const updated = await mutateStore((data) => {
+        const item = data.tasks.find((candidate) => candidate.id === task.id);
+        if (!item) return false;
+        linked = true;
+        item.tabName = tabName;
+        item.updatedAt = Date.now();
+      }, lang);
+      this.worktreeBusy = false;
+      if (!updated || !linked) return;
+      this.store = updated;
+      if (overlayId) closeOverlay(overlayId);
+      openOverlay({
+        mod: "worktree",
+        kind: "dialog",
+        props: {
+          space: targetSpace.id,
+          action: "new",
+          branch,
+          tab: tabName,
+          ...(agent ? { argv: agent.run } : {}),
+        },
+      });
     });
   }
 
@@ -2104,8 +2407,7 @@ export default class Kanban extends View {
             null,
             primaryLabel,
             (_e, cx) => {
-              this.runOrFocusTask(cx, task, live, unmet);
-              closeOverlay(p.overlay);
+              this.runOrFocusTask(cx, task, live, unmet, p.overlay);
             },
             unmet.length > 0 && !live ? t.blocked : t.accent,
           ),
@@ -2207,6 +2509,27 @@ export default class Kanban extends View {
           ),
       )
       .child(divider())
+      .child(
+        row("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
+          closeOverlay(p.overlay);
+          this.openQuickLook(task);
+        }),
+      )
+      .when(task.column === "in_progress" || task.column === "in_review", (el) =>
+        el.child(
+          row("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
+            closeOverlay(p.overlay);
+            this.openHandoff(task);
+          }),
+        ),
+      )
+      .when(!isDoneCol, (el) =>
+        el.child(
+          row("kb-menu-worktree", "mods/workspace-chrome/git-branch.svg", tr(lang, "worktreeMenu"), (_e, cx) => {
+            this.launchInWorktree(cx, task, p.overlay);
+          }),
+        ),
+      )
       .child(
         row("kb-menu-edit", "mods/workspace-chrome/square-pen.svg", tr(lang, "editTaskMenu"), () => {
           closeOverlay(p.overlay);
@@ -2727,12 +3050,368 @@ export default class Kanban extends View {
       .child(label);
   }
 
+  renderArchive(t, cx) {
+    const lang = getLang();
+    const p = props() ?? {};
+    const archived = Array.isArray(this.store.archived) ? this.store.archived : [];
+    const filtered = filterArchivedTasks(archived, this.archiveQuery);
+    return v_flex()
+      .id("kanban-archive")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          closeOverlay(p.overlay);
+          cx.stop_propagation();
+        }
+      })
+      .size_full()
+      .p(18)
+      .gap(10)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .items_center()
+          .gap(7)
+          .child(div().text_size(15.5).font_semibold().child(tr(lang, "archiveTitle")))
+          .child(div().px(6).py(1).rounded(5).bg(t.raised).text_size(10.5).text_color(t.muted).child(String(archived.length)))
+          .child(div().flex_1())
+          .child(div().text_size(11).text_color(t.dim).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Esc")),
+      )
+      .child(
+        Input.new(this.archiveSearchInput)
+          .h(34)
+          .px(10)
+          .rounded(8)
+          .border_1()
+          .border_color(t.input)
+          .bg(t.background)
+          .text_size(12)
+          .text_color(t.foreground),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .pr(3)
+          .gap(7)
+          .when(filtered.length === 0, (el) =>
+            el.child(div().p(18).rounded(9).bg(t.background).border(1).border_color(t.border).text_size(11.5).text_color(t.dim).child(tr(lang, archived.length === 0 ? "archiveEmpty" : "archiveNoMatches"))),
+          )
+          .children(filtered.map((task) =>
+            v_flex()
+              .id(`kb-archive-item-${task.id}`)
+              .flex_none()
+              .p(10)
+              .gap(6)
+              .rounded(9)
+              .bg(t.surface)
+              .border(1)
+              .border_color(t.border)
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(div().w(3).h(14).rounded(2).bg(t[PRIORITIES.find((prio) => prio.key === task.priority)?.token] ?? t.dim).flex_none())
+                  .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(task.id))
+                  .child(div().px(5).py(1).rounded(4).bg(t.chrome).text_size(9.5).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, this.executors, lang)))
+                  .child(div().flex_1().min_w(0).text_size(12).font_semibold().truncate().child(task.title)),
+              )
+              .when(Boolean(task.description), (el) => el.child(div().text_size(10.5).text_color(t.dim).truncate().child(task.description.replace(/\s+/g, " "))))
+              .child(
+                h_flex()
+                  .gap(6)
+                  .child(div().flex_1())
+                  .child(this.cardPillBtn(t, `kb-archive-restore-${task.id}`, tr(lang, "archiveRestore"), tr(lang, "archiveRestore"), (_e, cx) => this.restoreArchiveTask(cx, task.id), { kind: "accent", h: 23, px: 9 }))
+                  .child(this.cardPillBtn(t, `kb-archive-delete-${task.id}`, "×", tr(lang, "archiveDeleteTip", { id: task.id }), (_e, cx) => this.deleteArchiveTask(cx, task.id), { kind: "blocked", h: 23, px: 8 })),
+              ),
+          )),
+      )
+      .when(archived.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .flex_none()
+            .child(div().flex_1())
+            .child(this.sheetFooterBtn(t, "kb-archive-clear", tr(lang, this.confirmClearArchive ? "archiveClearConfirm" : "archiveClearAll"), "danger", (_e, cx) => this.clearArchive(cx))),
+        ),
+      );
+  }
+
+  renderHandoff(t, cx) {
+    const lang = getLang();
+    const p = props() ?? {};
+    const task = this.handoffTask;
+    const installed = this.executors.filter((agent) => agent.installed && agent.key !== "shell");
+    const canStart = installed.some((agent) => agent.key === this.handoffRole && Array.isArray(agent.run));
+    return v_flex()
+      .id("kanban-handoff")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          closeOverlay(p.overlay);
+          cx.stop_propagation();
+        }
+      })
+      .size_full()
+      .p(20)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .items_center()
+          .pb(6)
+          .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "handoffTitle")))
+          .child(div().text_size(11).text_color(t.dim).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Esc")),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .pr(3)
+          .child(div().text_size(12).font_semibold().child(task ? `${task.id} · ${task.title}` : ""))
+          .child(div().pt(5).text_size(11).text_color(t.dim).child(tr(lang, "handoffBody", { id: task?.id ?? "" })))
+          .child(this.sheetSectionLabel(t, tr(lang, "handoffReviewer")))
+          .child(
+            h_flex()
+              .gap(6)
+              .flex_wrap()
+              .children(installed.map((agent) =>
+                this.sheetPill(t, `kb-handoff-agent-${agent.key}`, agent.name ?? agent.key, this.handoffRole === agent.key, (_e, cx) => {
+                  this.handoffRole = agent.key;
+                  cx.notify();
+                }),
+              )),
+          )
+          .when(installed.length === 0, (el) => el.child(div().pt(5).text_size(11).text_color(t.working).child(tr(lang, "handoffNoReviewer"))))
+          .child(
+            h_flex()
+              .pt(10)
+              .child(this.sheetPill(t, "kb-handoff-changes", tr(lang, "handoffOpenChanges"), this.handoffOpenChanges, (_e, cx) => {
+                this.handoffOpenChanges = !this.handoffOpenChanges;
+                cx.notify();
+              })),
+          )
+          .child(this.sheetSectionLabel(t, tr(lang, "handoffNoteLabel")))
+          .child(
+            Input.new(this.handoffInput)
+              .h(34)
+              .px(10)
+              .rounded(8)
+              .border_1()
+              .border_color(t.input)
+              .bg(t.background)
+              .text_size(12)
+              .text_color(t.foreground),
+          ),
+      )
+      .child(
+        h_flex()
+          .pt(14)
+          .gap(8)
+          .child(div().flex_1())
+          .child(this.sheetFooterBtn(t, "kb-handoff-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
+          .child(this.sheetFooterBtn(t, "kb-handoff-start", tr(lang, "handoffStart"), canStart ? "primary" : "disabled", (_e, cx) => this.startHandoff(cx))),
+      );
+  }
+
+  renderQuickLook(t, cx) {
+    const lang = getLang();
+    const p = props() ?? {};
+    const tasks = this.store.tasks.length > 0 ? this.store.tasks : this.allTasks;
+    const task = tasks.find((candidate) => candidate.id === this.qlTaskId) ?? null;
+    const byId = new Map(tasks.map((candidate) => [candidate.id, candidate]));
+    const live = task
+      ? matchLiveTask(task, agents(), panes(), new Map(terminals().map((terminal) => [terminal.address, terminal])), spaces())
+      : null;
+    const tail = live ? readTerminalTail(live.address, 6) : null;
+    const isDoneCol = task?.column === "done";
+    const stMeta = live?.status ? STATUS_META[live.status] : null;
+    const close = () => closeOverlay(p.overlay);
+    const action = (id, label, onClick, kind = "ghost") =>
+      this.cardPillBtn(t, id, label, label, onClick, { kind, h: 25, px: 9 });
+    const depChip = (dep) =>
+      this.sheetPill(t, `kb-ql-dep-${this.qlTaskId}-${dep.id}`, `${dep.id} ${dep.title}`, false, (_e, cx) => {
+        this.qlHistory.push(this.qlTaskId);
+        this.qlTaskId = dep.id;
+        cx.notify();
+      }, t.accent);
+
+    return v_flex()
+      .id("kanban-quick-look")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        const key = String(e.key ?? "").toLowerCase();
+        const ch = String(e.key_char ?? "");
+        if (key === "escape" || key === "space" || key === " " || ch === " ") {
+          close();
+          cx.stop_propagation();
+        } else if (key === "e" && task) {
+          close();
+          this.openEditor(task, "", tasks);
+          cx.stop_propagation();
+        } else if (key === "p" && live?.status === "blocked" && live.address) {
+          run("terminal.peek", { terminal: live.address });
+          cx.stop_propagation();
+        } else if (key === "r") {
+          cx.notify();
+          cx.stop_propagation();
+        }
+      })
+      .size_full()
+      .p(16)
+      .gap(10)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .flex_none()
+          .when(this.qlHistory.length > 0, (el) =>
+            el.child(action("kb-ql-back", `← ${tr(lang, "qlBack")}`, (_e, cx) => {
+              this.qlTaskId = this.qlHistory.pop() ?? this.qlTaskId;
+              cx.notify();
+            })),
+          )
+          .when(Boolean(task), (el) =>
+            el
+              .child(div().text_size(11).font_semibold().text_color(t.dim).flex_none().child(task.id))
+              .child(div().px(6).py(2).rounded(5).bg(t.raised).text_size(10).text_color(t[COLUMNS.find((col) => col.key === task.column)?.token] ?? t.muted).flex_none().child(tr(lang, COLUMNS.find((col) => col.key === task.column)?.labelKey ?? "colTodo")))
+              .child(dot(t[PRIORITIES.find((prio) => prio.key === task.priority)?.token] ?? t.dim, 6))
+              .child(div().px(6).py(2).rounded(5).bg(t.chrome).text_size(10).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, this.executors, lang))),
+          )
+          .child(div().flex_1())
+          .when(Boolean(stMeta), (el) =>
+            el.child(
+              h_flex()
+                .gap(4)
+                .items_center()
+                .flex_none()
+                .when(live.status === "blocked", (row) => row.child(breathingDot(t.blocked, 6, isSmoothMotion())))
+                .child(div().text_size(10.5).font_medium().text_color(t[stMeta.token] ?? t.muted).child(tr(lang, stMeta.labelKey))),
+            ),
+          )
+          .child(div().id("kb-ql-close").px(5).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(close).child("Esc")),
+      )
+      .when(!task, (el) => el.child(div().flex_1().items_center().justify_center().text_size(12).text_color(t.dim).child(tr(lang, "qlTaskMissing"))))
+      .when(Boolean(task), (el) =>
+        el
+          .child(div().flex_none().text_size(16).font_semibold().text_color(t.foreground).child(task.title))
+          .child(
+            v_flex()
+              .flex_1()
+              .min_h(0)
+              .overflow_y_scrollbar()
+              .pr(3)
+              .gap(8)
+              .child(this.sheetSectionLabel(t, tr(lang, "qlPrompt")))
+              .when(Boolean(task.description.trim()), (section) =>
+                section.child(
+                  div()
+                    .p(12)
+                    .rounded(8)
+                    .bg(t.background)
+                    .border(1)
+                    .border_color(t.border)
+                    .child(TextView.markdown(`kb-ql-md-${task.id}`, task.description).raw_html(false).selectable(true)),
+                ),
+              )
+              .when(!task.description.trim(), (section) => section.child(div().text_size(11.5).text_color(t.dim).child(tr(lang, "qlNoPrompt"))))
+              .when(task.dependsOn.length > 0 || findUnblockedDependents(tasks, task.id).length > 0, (section) =>
+                section
+                  .child(this.sheetSectionLabel(t, tr(lang, "qlDependencies")))
+                  .when(task.dependsOn.length > 0, (deps) =>
+                    deps.child(
+                      v_flex()
+                        .gap(5)
+                        .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "qlWaitingOn")))
+                        .child(h_flex().gap(5).flex_wrap().children(task.dependsOn.map((id) => byId.get(id)).filter(Boolean).map(depChip))),
+                    ),
+                  )
+                  .when(findUnblockedDependents(tasks, task.id).length > 0, (deps) =>
+                    deps.child(
+                      v_flex()
+                        .gap(5)
+                        .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "qlUnblocks")))
+                        .child(h_flex().gap(5).flex_wrap().children(findUnblockedDependents(tasks, task.id).map(depChip))),
+                    ),
+                  ),
+              )
+              .when(Boolean(live), (section) =>
+                section
+                  .child(
+                    h_flex()
+                      .items_center()
+                      .child(div().flex_1().child(this.sheetSectionLabel(t, tr(lang, "qlLiveTerminal"))))
+                      .child(action("kb-ql-refresh", "↻", (_e, cx) => cx.notify())),
+                  )
+                  .when(tail === null, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalDetached"))))
+                  .when(Array.isArray(tail) && tail.length === 0, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalEmpty"))))
+                  .when(Array.isArray(tail) && tail.length > 0, (terminal) =>
+                    terminal.child(
+                      v_flex()
+                        .p(10)
+                        .gap(3)
+                        .rounded(8)
+                        .bg(t.background)
+                        .border(1)
+                        .border_color(t.border)
+                        .children(
+                          tail.map((line, index) =>
+                            div()
+                              .id(`kb-ql-tail-${index}`)
+                              .text_size(10.5)
+                              .font_family(String(settings()?.font || "JetBrains Mono"))
+                              .text_color(t.muted)
+                              .truncate()
+                              .child(line),
+                          ),
+                        ),
+                    ),
+                  ),
+              ),
+          )
+          .child(
+            h_flex()
+              .flex_none()
+              .gap(5)
+              .flex_wrap()
+              .items_center()
+              .child(action("kb-ql-edit", tr(lang, "editTask"), () => { close(); this.openEditor(task, "", tasks); }))
+              .child(action("kb-ql-copy", tr(lang, "copyPrompt"), (_e, cx) => {
+                cx.write_to_clipboard(task.description?.trim() ? `${task.title}\n\n${task.description}` : task.title);
+                notify({ title: tr(lang, "copiedClipboard"), level: "info" });
+              }))
+              .when(task.column === "in_progress" || task.column === "in_review", (footer) =>
+                footer.child(action("kb-ql-handoff", tr(lang, "handoffMenu"), () => { close(); this.openHandoff(task); }, "accent")),
+              )
+              .when(!isDoneCol, (footer) => footer.child(action("kb-ql-worktree", tr(lang, "worktreeMenu"), (_e, cx) => this.launchInWorktree(cx, task, p.overlay))))
+              .child(div().flex_1())
+              .when(live?.status === "blocked" && live.address && tail !== null, (footer) =>
+                footer
+                  .child(action("kb-ql-send-esc", tr(lang, "qlSendEsc"), () => run("terminal.send_key", { keys: "escape", terminal: live.address }), "blocked"))
+                  .child(action("kb-ql-send-enter", tr(lang, "qlSendEnter"), () => run("terminal.send_key", { keys: "enter", terminal: live.address }), "blocked"))
+                  .child(action("kb-ql-peek", tr(lang, "peekBtn"), () => run("terminal.peek", { terminal: live.address }), "blocked")),
+              )
+              .when(!isDoneCol, (footer) =>
+                footer.child(action("kb-ql-run", live ? tr(lang, "focusBtn") : tr(lang, "runBtn"), (_e, cx) => {
+                  this.runOrFocusTask(cx, task, live, unmetDepsOf(task, byId), p.overlay);
+                }, "primary")),
+              ),
+          ),
+      );
+  }
+
   renderEditor(t, cx) {
     const lang = getLang();
     const p = props() ?? {};
     const allSpaces = spaces();
     const installedAgents = this.executors.filter((a) => a.installed);
     const selectedAgent = this.executors.find((a) => a.key === this.roleValue);
+    const boundSpace = this.spaceIdValue ? allSpaces.find((space) => space.id === this.spaceIdValue) : allSpaces.find((space) => space.active);
+    const boundFolder = boundSpace ? spaceFolderOf(boundSpace, panes()) : (this.editingTask?.folder ?? "");
     const eligibleDeps = this.allTasks.filter(
       (other) => other.id !== this.editingId && !wouldCycle(this.allTasks, this.editingId, other.id),
     );
@@ -2756,6 +3435,15 @@ export default class Kanban extends View {
         if (e.key === "escape") {
           closeOverlay(p.overlay);
           cx.stop_propagation();
+        }
+      })
+      .on_drop((e, cx) => {
+        const { text, addedCount } = appendDroppedPathsToPrompt(this.descText, e?.paths ?? [], boundFolder);
+        if (addedCount > 0) {
+          this.descText = text;
+          this.descInput?.set_value(text);
+          notify({ title: tr(lang, "editorFilesAttached", { n: addedCount }), level: "info" });
+          cx.notify();
         }
       })
       .size_full()
@@ -2793,7 +3481,7 @@ export default class Kanban extends View {
               .text_size(12.5)
               .text_color(t.foreground),
           )
-          .child(sectionLabel(tr(lang, "fieldPrompt"), tr(lang, "fieldPromptHint")))
+          .child(sectionLabel(tr(lang, "fieldPrompt"), `${tr(lang, "fieldPromptHint")} · ${tr(lang, "editorDropHint")}`))
           .child(
             Textarea.new(this.descInput)
               .h(72)
@@ -3162,6 +3850,7 @@ export default class Kanban extends View {
         titleKey: "shortcutGroupCardActions",
         rows: [
           { keys: ["Enter"], labelKey: "shortcutRunFocus" },
+          { keys: ["Space"], labelKey: "shortcutQuickLook" },
           { keys: ["p"], labelKey: "shortcutPeekBlocked" },
           { keys: ["e"], labelKey: "shortcutEditCard" },
           { keys: [tr(lang, "shortcutRightClick")], labelKey: "shortcutCardMenu" },
@@ -3258,6 +3947,7 @@ export default class Kanban extends View {
     const elapsedLabel = elapsedSince === null ? "" : formatElapsedAge(elapsedSince);
     const machineName = spaceById?.get(task.spaceId)?.machine ?? "";
     const canPeek = !isDoneCol && live?.status === "blocked" && Boolean(live.address);
+    const whisper = canPeek && readLayoutOptions().blocked_preview !== "off" ? (readTerminalTail(live.address, 1)?.[0] ?? "") : "";
     const pillH = compact ? 20 : 23;
     const ghostSize = { size: compact ? 20 : 22, iconSize: compact ? 10.5 : 11 };
     const pillPx = (base) => (compact ? 7 : base);
@@ -3434,6 +4124,21 @@ export default class Kanban extends View {
                   .when(Boolean(machineName), (s) => s.child(machineChip(t, machineName))),
               ),
           )
+          .when(Boolean(whisper), (el) =>
+            el.child(
+              div()
+                .px(7)
+                .py(4)
+                .rounded(6)
+                .bg(t.background)
+                .border(1)
+                .border_color(t.border)
+                .text_size(10.5)
+                .text_color(t.muted)
+                .truncate()
+                .child(whisper),
+            ),
+          )
           // Row 4: Quiet left icons + focused right action(s)
           .child(
             h_flex()
@@ -3606,6 +4311,11 @@ export default class Kanban extends View {
       return;
     }
 
+    if ((key === "space" || key === " " || ch === " ") && selectedTask) {
+      this.openQuickLook(selectedTask);
+      cx.stop_propagation();
+      return;
+    }
     if (key === "enter" && selectedTask) {
       if (selectedTask.column === "done") this.openEditor(selectedTask);
       else this.runOrFocusTask(cx, selectedTask, selectedLive, selectedUnmet);
@@ -3738,6 +4448,7 @@ export default class Kanban extends View {
     const clearDrag = (cx) => this.clearDragState(cx);
 
     const doneCount = allTasks.filter((x) => x.column === "done").length;
+    const archivedCount = this.store.archived?.length ?? 0;
 
     const ext = this.externalNotice;
     const extSummary = ext
@@ -3784,6 +4495,7 @@ export default class Kanban extends View {
               const isDropTarget = Boolean(
                 this.dragTaskId && this.dragOverCol === col.key && this.dragOriginCol !== col.key && !this.dragOverTaskId,
               );
+              const showWelcome = col.key === "todo" && cards.length === 0 && allTasks.length === 0 && archivedCount === 0 && !query;
 
               return v_flex()
                 .id(`kb-col-${col.key}`)
@@ -3858,6 +4570,18 @@ export default class Kanban extends View {
                           tr(lang, "addInTodoTip"),
                           (_e, cx) => this.toggleQuickAdd(cx),
                           { size: 22, iconSize: 12, color: this.quickAddOpen ? t.accent : t.dim },
+                        ),
+                      ),
+                    )
+                    .when(col.key === "done" && archivedCount > 0, (el) =>
+                      el.child(
+                        this.ghostIconBtn(
+                          t,
+                          "kb-open-archive",
+                          "mods/workspace-chrome/clock.svg",
+                          tr(lang, "openArchiveTip", { n: archivedCount }),
+                          () => this.openArchive(),
+                          { size: 22, iconSize: 12 },
                         ),
                       ),
                     )
@@ -3990,7 +4714,68 @@ export default class Kanban extends View {
                     .overflow_y_scrollbar()
                     .when(Boolean(this.colScrollHandles?.[col.key]), (el) => el.track_scroll(this.colScrollHandles[col.key]))
                     .gap(compact ? 5 : 8)
-                    .when(cards.length === 0, (el) =>
+                    .when(showWelcome, (el) =>
+                      el.child(
+                        v_flex()
+                          .id("kb-welcome-card")
+                          .w_full()
+                          .rounded(12)
+                          .p(14)
+                          .gap(10)
+                          .bg(t.surface)
+                          .border(1)
+                          .border_color(t.border)
+                          .child(
+                            h_flex()
+                              .gap(7)
+                              .items_center()
+                              .child(svg("mods/kanban/sparkle.svg").size(16).text_color(t.accent).flex_none())
+                              .child(div().text_size(13).font_semibold().text_color(t.foreground).child(tr(lang, "welcomeTitle"))),
+                          )
+                          .child(div().text_size(11).text_color(t.muted).child(tr(lang, "welcomeBody")))
+                          .child(
+                            h_flex()
+                              .id("kb-welcome-ai-scan")
+                              .h(34)
+                              .px(11)
+                              .gap(7)
+                              .items_center()
+                              .justify_center()
+                              .rounded(8)
+                              .bg(t.solid)
+                              .text_size(11.5)
+                              .font_medium()
+                              .text_color(t.solid_foreground)
+                              .cursor_pointer()
+                              .hover((s) => s.opacity(0.88))
+                              .active((s) => s.opacity(0.76))
+                              .on_click(() => this.openAiPlanner("repo"))
+                              .child(svg("mods/kanban/sparkle.svg").size(13).text_color(t.solid_foreground).flex_none())
+                              .child(tr(lang, "welcomeAiScanBtn")),
+                          )
+                          .child(
+                            h_flex()
+                              .id("kb-welcome-starter")
+                              .h(34)
+                              .px(11)
+                              .items_center()
+                              .justify_center()
+                              .rounded(8)
+                              .bg(t.raised)
+                              .border(1)
+                              .border_color(t.border)
+                              .text_size(11.5)
+                              .font_medium()
+                              .text_color(t.foreground)
+                              .cursor_pointer()
+                              .hover((s) => s.bg(t.hover))
+                              .active((s) => s.opacity(0.76))
+                              .on_click((_e, cx) => this.seedStarterTasks(cx))
+                              .child(tr(lang, "welcomeStarterBtn")),
+                          ),
+                      ),
+                    )
+                    .when(cards.length === 0 && !showWelcome, (el) =>
                       el.child(
                         div()
                           .px(11)
@@ -4138,6 +4923,9 @@ export default class Kanban extends View {
     if (this.role === "pane") return this.renderPaneHeader(t);
     if (this.role === "editor") return this.renderEditor(t, cx);
     if (this.role === "ai-planner") return this.renderAiPlanner(t, cx);
+    if (this.role === "quick-look") return this.renderQuickLook(t, cx);
+    if (this.role === "handoff") return this.renderHandoff(t, cx);
+    if (this.role === "archive") return this.renderArchive(t, cx);
     if (this.role === "shortcuts") return this.renderShortcuts(t);
     return this.renderBoard(t, cx);
   }

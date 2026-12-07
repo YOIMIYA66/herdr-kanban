@@ -51,6 +51,12 @@
       "words": "compact comfortable density"
     },
     {
+      "title": "Kanban: Browse Archived Tasks",
+      "command": "kanban.archive",
+      "group": "Kanban",
+      "words": "archive history done restore"
+    },
+    {
       "title": "Kanban: Switch Language (EN/中文)",
       "command": "kanban.lang",
       "group": "Kanban",
