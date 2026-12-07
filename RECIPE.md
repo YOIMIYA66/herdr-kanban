@@ -72,8 +72,12 @@ The layout declares six native options, read by the mod through `layoutOptions()
 ## Built from
 
 - **Layout** (`layouts/kanban.json`): root `column` with `titlebar: "none"`, `traffic_lights: [12, 16]`, `preview: "mods/kanban/preview.svg"`, six `options` (`pane_gaps`, `pane_veil`, `space_marks`, `card_density`, `motion`, `blocked_preview`), and three children: `kanban-header`, `kanban-board`, and `workspace` (`workspace-title` + `dock-sheet` containing `live-terminals` and `inspector`).
-- **One mod split cleanly into three ES modules** (`mods/kanban/`):
-  - `main.js`: single `View` class dispatched by `props().role`: `header`, `space-picker`, `card-menu`, `terminals`, `pane`, `editor`, `ai-planner`, `quick-look`, `handoff`, `archive`, `shortcuts`, or default `board`.
+- **One mod split cleanly into acyclic ES modules** (`mods/kanban/`):
+  - `main.js`: single `View` class managing lifecycle, store mutations, board rendering, and role dispatch across `header`, `space-picker`, `card-menu`, `terminals`, `pane`, `editor`, `ai-planner`, `quick-look`, `handoff`, `archive`, `shortcuts`, and default `board`.
+  - `ui.js`: shared state keys, Herdr runtime helpers, and reusable GPUI UI primitives (`segmented`, `headerBtn`, `ghostIconBtn`, `cardPillBtn`, `winBtn`, `sheetSectionLabel`, `sheetPill`, `sheetFooterBtn`).
+  - `chrome.js`: `renderHeader`, `renderSpacePicker`, `renderTerminalsBar`, and `renderPaneHeader`.
+  - `editor.js`: `renderEditor` and `renderAiPlanner`.
+  - `overlays.js`: `renderCardMenu`, `renderArchive`, `renderHandoff`, `renderQuickLook`, and `renderShortcuts`.
   - `store.js`: pure, zero-runtime-import domain logic (`normalizeStore`, `sanitizeDependencies`, `wouldCycle`, `unmetDepsOf`, `canMoveTask`, `moveOrReorderTask`, `moveBoardSelection`, `filterTasks`, `archiveDoneTasks`, `pushUndoEntry`, `popUndoEntry`, `cloneStoreSnapshot`, `hasStoreContentChanged`, `hasExceededDragDeadzone`, `duplicateTaskInStore`, `formatElapsedAge`, `resolveLiveElapsedSince`, `fingerprintText`, `summarizeStoreDiff`, `buildAiPlannerPrompt`, `pickDefaultReviewer`, `buildReviewTabName`, `buildReviewerPrompt`, `buildWorktreeBranchName`, `filterArchivedTasks`, `restoreArchivedTask`, `removeArchivedTask`, `buildStarterTasks`, `shouldShowWelcomeCard`, `clearStarterTasks`, `appendDroppedPathsToPrompt`, `extractTerminalTailLines`, `computeDockMenuAnchor`, `countOpenTasksBySpace`, `computeSpacePickerLayout`, `computeSegmentedThumbGeometry`, `computeCompletionProgress`, `computeProgramInkColors`, `formatSpaceMark`, `formatWindowTitle`, `summarizeBoardActivity`).
   - `i18n.js`: English (`en`) and Simplified Chinese (`zh`) string dictionary (`DICT`, `tr`, `normalizeLang`).
   - `mod.json`: `{ "place": "none", "focusable": true }` plus the 13-command `palette`; assets include `preview.svg` (`Settings › Look` thumbnail) plus monochrome `currentColor` icons `sparkle.svg` and `chevron-up.svg`.

@@ -55,6 +55,208 @@ import {
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
+async function loadKanbanModule(runtimeKey) {
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
+    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
+    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
+    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
+  ];
+  const herdrSource = `
+    const runtime = () => globalThis.${runtimeKey};
+    ${herdrExports.map((name) => `export const ${name} = (...args) => runtime().${name}(...args);`).join("\n")}
+  `;
+  const gpuiElementSource = `
+    const createElement = () => {
+      const element = new Proxy({}, { get: () => () => element });
+      return element;
+    };
+  `;
+  const moduleUrls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${gpuiElementSource} export class View {}; export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${gpuiElementSource} export const h_flex = createElement; export const v_flex = createElement; export class InputState {}; export const Input = { new: createElement }; export class TextareaState {}; export const Textarea = { new: createElement }; export class ScrollHandle {}; export const TextView = { new: createElement, markdown: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const url = moduleUrls.get(specifier);
+      if (url) return { url, shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+
+  try {
+    const { default: Kanban } = await import(`../mods/kanban/main.js?${runtimeKey}`);
+    return {
+      Kanban,
+      importModule: (name) => import(`../mods/kanban/${name}.js?${runtimeKey}`),
+      deregister: () => hooks.deregister(),
+    };
+  } catch (error) {
+    hooks.deregister();
+    throw error;
+  }
+}
+
+test("Kanban renderer modules are acyclic and export their public renderers", () => {
+  const files = ["ui", "chrome", "editor", "overlays", "main"];
+  const sources = Object.fromEntries(files.map((name) => [
+    name,
+    readFileSync(new URL(`../mods/kanban/${name}.js`, import.meta.url), "utf8"),
+  ]));
+  for (const name of files.slice(0, -1)) {
+    assert.doesNotMatch(sources[name], /from\s+["']\.\/main\.js["']/);
+  }
+  assert.doesNotMatch(sources.ui, /from\s+["']\.\/(?:chrome|editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.chrome, /from\s+["']\.\/(?:editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.editor, /from\s+["']\.\/(?:chrome|overlays)\.js["']/);
+  assert.doesNotMatch(sources.overlays, /from\s+["']\.\/(?:chrome|editor)\.js["']/);
+  const renderers = {
+    chrome: ["renderHeader", "renderSpacePicker", "renderTerminalsBar", "renderPaneHeader"],
+    editor: ["renderEditor", "renderAiPlanner"],
+    overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts"],
+  };
+  for (const [name, exports] of Object.entries(renderers)) {
+    for (const exported of exports) {
+      assert.match(sources[name], new RegExp(`export function ${exported}\\(view,`));
+    }
+  }
+  assert.match(sources.main, /export default class Kanban extends View/);
+});
+
+test("all extracted chrome, editor, and overlay renderers execute cleanly", async () => {
+  const runtimeKey = "__kanbanAllRenderersSmokeTest";
+  const task = {
+    id: "T-1",
+    title: "Ship fix",
+    description: "Inspect parser",
+    column: "todo",
+    priority: "medium",
+    role: "shell",
+    spaceId: "s-1",
+    dependsOn: [],
+    runCount: 0,
+    tabName: "",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const space = { id: "s-1", name: "acme-api", active: true, folder: "/work/acme-api", tabs: [{ id: "tab-1", name: "shell", active: true }] };
+  const pane = { id: "pane-1", tab: "tab-1", focused: true, terminal: "term-1", cwd: "/work/acme-api", program: { name: "shell" } };
+  let activeProps = { lang: "en", overlay: "card-menu", task, pane: "pane-1" };
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [space],
+    panes: () => [pane],
+    terminals: () => [{ address: "term-1", status: "idle" }],
+    focused: () => ({ pane: "pane-1", tab: "tab-1" }),
+    props: () => activeProps,
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1, wsl: "" }),
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    pickFiles: async () => [],
+    layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
+    home: () => "/home/user",
+    terminalRows: () => ({ total: 0, rows: [] }),
+  };
+  const { importModule, deregister } = await loadKanbanModule(runtimeKey);
+
+  try {
+    const { renderHeader, renderSpacePicker, renderTerminalsBar, renderPaneHeader } = await importModule("chrome");
+    const { renderEditor, renderAiPlanner } = await importModule("editor");
+    const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } = await importModule("overlays");
+    const t = {
+      background: "bg", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
+      border: "border", input: "input", hover: "hover", selected: "selected", foreground: "fg",
+      muted: "muted", dim: "dim", accent: "accent", solid: "solid", solid_foreground: "sfg",
+      working: "working", blocked: "blocked", idle: "idle", ansi2: "ansi2",
+    };
+    const cx = { notify: () => {}, spawn: () => {}, stop_propagation: () => {} };
+    const view = {
+      handle: {},
+      store: { tasks: [task], archived: [{ ...task, id: "T-2", column: "done", archivedAt: 10 }] },
+      allTasks: [task],
+      executors: [{ key: "codex", name: "Codex", installed: true, run: ["codex"] }],
+      headerRawWidth: 1200,
+      lastSearchFocus: 0,
+      searchFocused: false,
+      searchInputs: { en: { focus: () => {}, set_value: () => {} }, zh: { focus: () => {}, set_value: () => {} } },
+      popupRevealed: true,
+      spaceCursor: 0,
+      cardMenuCursor: 0,
+      paneHovered: false,
+      tabsScroll: {},
+      editingId: "T-1",
+      editingTask: task,
+      titleInput: {},
+      descInput: {},
+      titleFocused: false,
+      descFocused: false,
+      titleText: task.title,
+      descText: task.description,
+      colValue: "todo",
+      prioValue: "medium",
+      roleValue: "shell",
+      spaceIdValue: "s-1",
+      dependsOn: [],
+      unlinkRequested: false,
+      saving: false,
+      aiMode: "plan",
+      aiRole: "codex",
+      aiSpaceId: "s-1",
+      aiGoalInput: {},
+      aiGoalFocused: false,
+      aiGoalText: "",
+      aiLaunching: false,
+      archiveInput: {},
+      archiveFocused: false,
+      archiveQuery: "",
+      archiveBusy: false,
+      confirmClearArchive: false,
+      handoffTask: task,
+      handoffRole: "codex",
+      handoffNoteInput: {},
+      handoffNoteFocused: false,
+      handoffNote: "",
+      handoffOpenChanges: false,
+      handoffBusy: false,
+      qlHistory: [],
+      qlTaskId: "T-1",
+      syncIfStale: () => {},
+      currentWorkspaceMode: () => "split",
+      activeInspectorTab: () => null,
+      isDockCollapsed: () => false,
+    };
+
+    assert.doesNotThrow(() => renderHeader(view, t, cx));
+    assert.doesNotThrow(() => renderSpacePicker(view, t));
+    assert.doesNotThrow(() => renderTerminalsBar(view, t));
+    assert.doesNotThrow(() => renderPaneHeader(view, t));
+    assert.doesNotThrow(() => renderEditor(view, t, cx));
+    assert.doesNotThrow(() => renderAiPlanner(view, t, cx));
+    assert.doesNotThrow(() => renderCardMenu(view, t));
+    assert.doesNotThrow(() => renderArchive(view, t, cx));
+    assert.doesNotThrow(() => renderHandoff(view, t, cx));
+    activeProps = { lang: "en", overlay: "quick-look", taskId: "T-1", task };
+    assert.doesNotThrow(() => renderQuickLook(view, t, cx));
+    assert.doesNotThrow(() => renderShortcuts(view, t));
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
 test("i18n en and zh dictionaries have identical key sets", () => {
   const enKeys = Object.keys(DICT.en).sort();
   const zhKeys = Object.keys(DICT.zh).sort();
@@ -754,31 +956,9 @@ test("formatWindowTitle localizes activity and orders statuses by urgency", () =
 
 test("card-menu move and run completions stay silent after the view closes", async () => {
   const runtimeKey = "__kanbanDisposedViewTest";
-  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
-  const herdrExports = [
-    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
-    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
-    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
-    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
-  ];
-  const herdrSource = `
-    const runtime = () => globalThis.${runtimeKey};
-    ${herdrExports.map((name) => `export const ${name} = (...args) => runtime().${name}(...args);`).join("\n")}
-  `;
-  const moduleUrls = new Map([
-    ["herdr", dataUrl(herdrSource)],
-    ["gpui-kit", dataUrl("export class View {}; export const div = () => {}; export const svg = () => {}; export const image = () => {};")],
-    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {}; export class ScrollHandle {}; export const TextView = {};")],
-  ]);
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      const url = moduleUrls.get(specifier);
-      return url ? { url, shortCircuit: true } : nextResolve(specifier, context);
-    },
-  });
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
 
   try {
-    const { default: Kanban } = await import("../mods/kanban/main.js?disposed-view-regression");
     const task = {
       id: "T-1",
       title: "Ship fix",
@@ -915,38 +1095,16 @@ test("card-menu move and run completions stay silent after the view closes", asy
     assert.ok(launch.args.task.includes("Focus on edge cases"));
     assert.equal(launch.args.focus, true);
   } finally {
-    hooks.deregister();
+    deregister();
     delete globalThis[runtimeKey];
   }
 });
 
 test("board undo stack records unified mutations and survives dismissal and failed writes", async () => {
   const runtimeKey = "__kanbanUnifiedUndoTest";
-  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
-  const herdrExports = [
-    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
-    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
-    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
-    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
-  ];
-  const herdrSource = `
-    const runtime = () => globalThis.${runtimeKey};
-    ${herdrExports.map((name) => `export const ${name} = (...args) => runtime().${name}(...args);`).join("\n")}
-  `;
-  const moduleUrls = new Map([
-    ["herdr", dataUrl(herdrSource)],
-    ["gpui-kit", dataUrl("export class View {}; export const div = () => {}; export const svg = () => {}; export const image = () => {};")],
-    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {}; export class ScrollHandle {}; export const TextView = {};")],
-  ]);
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      const url = moduleUrls.get(specifier);
-      return url ? { url, shortCircuit: true } : nextResolve(specifier, context);
-    },
-  });
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
 
   try {
-    const { default: Kanban } = await import("../mods/kanban/main.js?unified-undo-regression");
     const sharedValues = {};
     const mutationWrites = [];
     const notifications = [];
@@ -1205,7 +1363,7 @@ test("board undo stack records unified mutations and survives dismissal and fail
     assert.equal(notifications.at(-1).body, "Redid: Archive completed tasks (1).");
     assert.equal(runtimeRuns, 0);
   } finally {
-    hooks.deregister();
+    deregister();
     delete globalThis[runtimeKey];
   }
 });

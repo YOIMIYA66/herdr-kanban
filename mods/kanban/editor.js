@@ -1,0 +1,433 @@
+import { div, svg } from "gpui-kit";
+import { h_flex, v_flex, Input, Textarea } from "gpui-base";
+import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
+import { tr } from "./i18n.js";
+import { COLUMNS, PRIORITIES, wouldCycle, AI_PLAN_MODES, normalizeAiPlanMode } from "./store.js";
+import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, sheetSectionLabel, sheetPill, sheetFooterBtn } from "./ui.js";
+
+export function renderEditor(view, t, cx) {
+  const lang = getLang();
+  const p = props() ?? {};
+  const allSpaces = spaces();
+  const installedAgents = view.executors.filter((a) => a.installed);
+  const selectedAgent = view.executors.find((a) => a.key === view.roleValue);
+  const eligibleDeps = view.allTasks.filter(
+    (other) => other.id !== view.editingId && !wouldCycle(view.allTasks, view.editingId, other.id),
+  );
+
+  const sectionLabel = (text, hint = "") => sheetSectionLabel(t, text, hint);
+  const pill = (id, label, active, onClick, activeColor = null) =>
+    sheetPill(t, id, label, active, onClick, activeColor);
+  const footerBtn = (id, label, kind, onClick) => sheetFooterBtn(t, id, label, kind, onClick);
+
+  const executorHint =
+    view.roleValue === "shell"
+      ? tr(lang, "shellHint")
+      : selectedAgent?.installed
+        ? tr(lang, "agentHint")
+        : tr(lang, "agentMissingHint");
+
+  return v_flex()
+    .id("kanban-editor")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      if (e.key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+      }
+    })
+    .on_drop((e, cx) => view.attachPathsToEditor(e?.paths ?? [], cx))
+    .size_full()
+    .p(20)
+    .bg(t.popover)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .items_center()
+        .pb(4)
+        .child(
+          div()
+            .flex_1()
+            .text_size(15.5)
+            .font_semibold()
+            .child(view.editingId ? tr(lang, "editorEditTitle", { id: view.editingId }) : tr(lang, "editorNewTitle")),
+        )
+        .child(div().text_size(11).text_color(t.dim).child("Esc")),
+    )
+    .child(
+      v_flex()
+        .flex_1()
+        .min_h(0)
+        .overflow_y_scrollbar()
+        .pr(4)
+        .child(sectionLabel(tr(lang, "fieldTitle")))
+        .child(
+          Input.new(view.titleInput)
+            .h(34)
+            .px(10)
+            .rounded(8)
+            .border_1()
+            .border_color(view.titleFocused ? t.accent : t.input)
+            .bg(t.background)
+            .text_size(12.5)
+            .text_color(t.foreground),
+        )
+        .child(
+          h_flex()
+            .pt(12)
+            .pb(5)
+            .gap(8)
+            .items_center()
+            .justify_between()
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(8)
+                .items_center()
+                .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(tr(lang, "fieldPrompt")))
+                .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(tr(lang, "fieldPromptHint"))),
+            )
+            .child(
+              cardPillBtn(
+                t,
+                "ed-attach-files",
+                h_flex()
+                  .gap(4)
+                  .items_center()
+                  .child(svg("mods/workspace-chrome/file-text.svg").size(11).flex_none())
+                  .child(tr(lang, "attachFilesBtn")),
+                `${tr(lang, "attachFilesPrompt")} · ${tr(lang, "editorDropHint")}`,
+                (_e, cx) => {
+                  const prompt = tr(lang, "attachFilesPrompt");
+                  cx.spawn(async (cx) => {
+                    const paths = await pickFiles({ prompt, multiple: true });
+                    view.attachPathsToEditor(paths, cx);
+                  });
+                },
+                { h: 20, px: 7 },
+              ),
+            ),
+        )
+        .child(
+          Textarea.new(view.descInput)
+            .h(72)
+            .p(8)
+            .rounded(8)
+            .border_1()
+            .border_color(view.descFocused ? t.accent : t.input)
+            .bg(t.background)
+            .text_size(12)
+            .text_color(t.foreground),
+        )
+        .when(Boolean(view.editingId), (el) =>
+          el
+            .child(sectionLabel(tr(lang, "fieldColumn")))
+            .child(
+              segmented(
+                t,
+                "ed-seg-col",
+                COLUMNS.map((c) => ({
+                  id: `ed-col-${c.key}`,
+                  label: tr(lang, c.labelKey),
+                  px: 10,
+                  active: view.colValue === c.key,
+                  color: c.key === "todo" ? t.foreground : t[c.token],
+                  onClick: (_e, cx) => {
+                    view.colValue = c.key;
+                    cx.notify();
+                  },
+                })),
+              ),
+            ),
+        )
+        .child(sectionLabel(tr(lang, "fieldPriority")))
+        .child(
+          segmented(
+            t,
+            "ed-seg-prio",
+            PRIORITIES.map((pr) => ({
+              id: `ed-prio-${pr.key}`,
+              label: tr(lang, pr.labelKey),
+              px: 12,
+              active: view.prioValue === pr.key,
+              color: t[pr.token],
+              onClick: (_e, cx) => {
+                view.prioValue = pr.key;
+                cx.notify();
+              },
+            })),
+          ),
+        )
+        .child(sectionLabel(tr(lang, "fieldExecutor"), executorHint))
+        .child(
+          h_flex()
+            .gap(6)
+            .flex_wrap()
+            .children(
+              installedAgents.map((a) =>
+                pill(`ed-exec-${a.key}`, a.name, view.roleValue === a.key, (_e, cx) => {
+                  view.roleValue = a.key;
+                  cx.notify();
+                }),
+              ),
+            )
+            .child(
+              pill("ed-exec-shell", tr(lang, "shellName"), view.roleValue === "shell", (_e, cx) => {
+                view.roleValue = "shell";
+                cx.notify();
+              }),
+            )
+            .when(
+              Boolean(view.roleValue && view.roleValue !== "shell" && !installedAgents.some((a) => a.key === view.roleValue)),
+              (el) =>
+                el.child(
+                  pill(
+                    `ed-exec-missing-${view.roleValue}`,
+                    executorLabel(view.roleValue, view.executors, lang),
+                    true,
+                    () => {},
+                    t.working,
+                  ),
+                ),
+            ),
+        )
+        .child(sectionLabel(tr(lang, "fieldSpace")))
+        .child(
+          h_flex()
+            .gap(6)
+            .flex_wrap()
+            .child(
+              pill("ed-space-auto", tr(lang, "activeSpace"), !view.spaceIdValue, (_e, cx) => {
+                view.spaceIdValue = "";
+                cx.notify();
+              }),
+            )
+            .children(
+              allSpaces.map((s) =>
+                pill(`ed-space-${s.id}`, s.name, view.spaceIdValue === s.id, (_e, cx) => {
+                  view.spaceIdValue = s.id;
+                  cx.notify();
+                }),
+              ),
+            ),
+        )
+        .when(eligibleDeps.length > 0, (el) =>
+          el
+            .child(sectionLabel(tr(lang, "fieldDependsOn"), tr(lang, "fieldDependsHint")))
+            .child(
+              h_flex()
+                .gap(6)
+                .flex_wrap()
+                .children(
+                  eligibleDeps.slice(0, 12).map((dep) => {
+                    const active = view.dependsOn.includes(dep.id);
+                    const short = dep.title.length > 18 ? `${dep.title.slice(0, 18)}…` : dep.title;
+                    return pill(
+                      `ed-dep-${dep.id}`,
+                      `${dep.id} ${short}`,
+                      active,
+                      (_e, cx) => {
+                        if (active) view.dependsOn = view.dependsOn.filter((x) => x !== dep.id);
+                        else view.dependsOn = [...view.dependsOn, dep.id];
+                        cx.notify();
+                      },
+                      t.working,
+                    );
+                  }),
+                ),
+            ),
+        )
+        .when(view.hadLinkedTab && !view.unlinkRequested, (el) =>
+          el.child(
+            h_flex()
+              .pt(12)
+              .items_center()
+              .gap(8)
+              .child(
+                pill("ed-unlink", tr(lang, "unlinkBtn"), false, (_e, cx) => {
+                  view.unlinkRequested = true;
+                  cx.notify();
+                }),
+              )
+              .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "unlinkTip"))),
+          ),
+        )
+        .when(view.unlinkRequested, (el) =>
+          el.child(div().pt(10).text_size(11).text_color(t.accent).child(tr(lang, "unlinkedNote"))),
+        )
+        .when(Boolean(view.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(view.error))),
+    )
+    .child(
+      h_flex()
+        .pt(14)
+        .gap(8)
+        .items_center()
+        .when(Boolean(view.editingId), (el) => {
+          const hasLiveTerm = Boolean(
+            view.editingTask &&
+              matchLiveTask(
+                view.editingTask,
+                agents(),
+                panes(),
+                new Map(terminals().map((tm) => [tm.address, tm])),
+                spaces(),
+              ),
+          );
+          return el.child(
+            footerBtn(
+              "ed-delete",
+              view.confirmDelete
+                ? tr(lang, hasLiveTerm ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
+                : tr(lang, "deleteBtn"),
+              "danger",
+              (_e, cx) => view.deleteEditorTask(cx),
+            ),
+          );
+        })
+        .child(div().flex_1())
+        .child(footerBtn("ed-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
+        .child(
+          footerBtn(
+            "ed-save",
+            view.saving ? tr(lang, "savingBtn") : view.editingId ? tr(lang, "saveBtn") : tr(lang, "createBtn"),
+            "primary",
+            (_e, cx) => view.saveEditor(cx),
+          ),
+        ),
+    );
+}
+
+export function renderAiPlanner(view, t, cx) {
+  const lang = getLang();
+  const p = props() ?? {};
+  const activeSpace = spaces().find((s) => s.active) ?? null;
+  const installedAgents = view.executors.filter((a) => a.installed && a.key !== "shell");
+  const canLaunch = installedAgents.length > 0;
+  const mode = normalizeAiPlanMode(view.aiMode);
+  const labelKeys = { plan: "aiModePlan", organize: "aiModeOrganize", repo: "aiModeRepo" };
+  const descKeys = { plan: "aiModePlanDesc", organize: "aiModeOrganizeDesc", repo: "aiModeRepoDesc" };
+
+  return v_flex()
+    .id("kanban-ai-planner")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      if (e.key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .p(20)
+    .bg(t.popover)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .items_center()
+        .pb(4)
+        .child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(8)
+            .items_center()
+            .child(svg("mods/kanban/sparkle.svg").size(15).text_color(t.accent).flex_none())
+            .child(div().text_size(15.5).font_semibold().child(tr(lang, "aiPlannerTitle"))),
+        )
+        .child(div().text_size(11).text_color(t.dim).child("Esc")),
+    )
+    .child(
+      v_flex()
+        .flex_1()
+        .min_h(0)
+        .overflow_y_scrollbar()
+        .pr(4)
+        .child(sheetSectionLabel(t, tr(lang, "aiFieldMode")))
+        .child(
+          h_flex().child(
+            segmented(
+              t,
+              "kb-ai-mode-seg",
+              AI_PLAN_MODES.map((m) => ({
+                id: `ai-mode-${m}`,
+                label: tr(lang, labelKeys[m]),
+                w: lang === "zh" ? (m === "repo" ? 84 : 64) : m === "plan" ? 64 : m === "organize" ? 84 : 92,
+                active: mode === m,
+                onClick: (_e, cx) => {
+                  view.aiMode = m;
+                  view.aiError = "";
+                  cx.notify();
+                },
+              })),
+            ),
+          ),
+        )
+        .child(div().pt(6).text_size(11).text_color(t.dim).child(tr(lang, descKeys[mode])))
+        .child(
+          sheetSectionLabel(
+            t,
+            tr(lang, "aiFieldInstruction"),
+            tr(lang, mode === "plan" ? "aiInstructionRequired" : "aiInstructionOptional"),
+          ),
+        )
+        .child(
+          Textarea.new(view.aiInput)
+            .h(108)
+            .p(8)
+            .rounded(8)
+            .border_1()
+            .border_color(view.aiFocused ? t.accent : t.input)
+            .bg(t.background)
+            .text_size(12)
+            .text_color(t.foreground),
+        )
+        .child(sheetSectionLabel(t, tr(lang, "aiFieldAgent")))
+        .when(!canLaunch && view.executorsLoading, (el) =>
+          el.child(
+            h_flex()
+              .gap(6)
+              .items_center()
+              .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.dim).spin(750))
+              .child(div().text_size(11.5).text_color(t.dim).child(tr(lang, "aiDetectingAgents"))),
+          ),
+        )
+        .when(!canLaunch && !view.executorsLoading, (el) =>
+          el.child(div().text_size(11.5).text_color(t.working).child(tr(lang, "aiNoAgentInstalled"))),
+        )
+        .child(
+          h_flex()
+            .gap(6)
+            .flex_wrap()
+            .children(
+              installedAgents.map((a) =>
+                sheetPill(t, `ai-exec-${a.key}`, a.name, view.aiExecutor === a.key, (_e, cx) => {
+                  view.aiExecutor = a.key;
+                  view.aiError = "";
+                  cx.notify();
+                }),
+              ),
+            ),
+        )
+        .when(Boolean(activeSpace?.machine), (el) =>
+          el.child(div().pt(10).text_size(11).text_color(t.dim).child(tr(lang, "aiRemoteNotice"))),
+        )
+        .when(Boolean(view.aiError), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(view.aiError))),
+    )
+    .child(
+      h_flex()
+        .pt(14)
+        .gap(8)
+        .items_center()
+        .child(div().flex_1())
+        .child(sheetFooterBtn(t, "ai-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
+        .child(
+          sheetFooterBtn(
+            t,
+            "ai-launch",
+            tr(lang, "aiLaunchBtn"),
+            canLaunch ? "primary" : "disabled",
+            (_e, cx) => view.launchAiPlanner(cx),
+          ),
+        ),
+    );
+}
