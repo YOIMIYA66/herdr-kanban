@@ -1,0 +1,38 @@
+name: Feature request
+description: Propose a new capability or a workflow improvement for Herdr Kanban.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Herdr Kanban is a native GPUI mod with a deliberately small security surface.
+        Please describe the workflow problem first, then the native solution you have in mind.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / workflow friction
+      description: What are you doing today, and where does it break down?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed native solution
+      description: Describe the behavior, where it lives (board, drawer, command palette, terminal dock), and any keyboard shortcut you would expect.
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Security invariants
+      description: Every change must keep these true. See CONTRIBUTING.md for the full list.
+      options:
+        - label: This proposal needs no network access — no `fetch(`, no `WebSocket`.
+          required: true
+        - label: This proposal needs no shell execution — no `exec(`, no `hc(`; it uses Herdr's native dialogs and commands instead.
+          required: true
+        - label: This proposal adds no third-party runtime dependencies; it uses only Herdr's built-in modules.
+          required: true
+        - label: The UI stays theme-driven — no static `#hex` color literals, no frosted-glass effects; solid surfaces only.
+          required: true

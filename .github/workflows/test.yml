@@ -13,12 +13,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run pure-logic and i18n unit tests
-        run: node --test tests/store.test.mjs
-      - name: Verify security invariants (zero network, zero exec/hc)
-        run: |
-          if grep -En 'fetch\(|WebSocket|(^|[^.])\bexec\(|(^|[^.])\bhc\(' mods/kanban/*.js; then
-            echo "ERROR: Forbidden network or shell execution call detected in mods/kanban/*.js"
-            exit 1
-          fi
-          echo "Security invariants passed."
+      - name: Run repository verification (tests, JSON, invariants, assets, docs)
+        run: node scripts/verify.mjs
