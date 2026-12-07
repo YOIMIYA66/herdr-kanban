@@ -382,6 +382,35 @@ export function normalizeDensity(raw) {
   return raw === "compact" ? "compact" : "comfortable";
 }
 
+export function normalizeMotionMode(raw) {
+  return raw === "reduced" ? "reduced" : "smooth";
+}
+
+export function computeSegmentedThumbGeometry(widths, activeIndex, gap = 2) {
+  if (!Array.isArray(widths) || widths.length === 0 || !Number.isInteger(activeIndex) || activeIndex < 0 || activeIndex >= widths.length) {
+    return { left: 0, width: 0 };
+  }
+  let left = 0;
+  for (let i = 0; i < activeIndex; i += 1) left += widths[i] + gap;
+  return { left, width: widths[activeIndex] };
+}
+
+export function normalizeHeaderWidth(width, zoom = 1) {
+  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return Math.max(0, Math.round((width ?? 0) / safeZoom));
+}
+
+export function computeCompletionProgress(tasks, trackWidth) {
+  const total = tasks.length;
+  const done = tasks.filter((t) => t?.column === "done").length;
+  const ratio = total > 0 ? done / total : 0;
+  const fillWidth =
+    total > 0 && trackWidth > 0
+      ? Math.max(0, Math.min(Math.round(trackWidth), Math.round(trackWidth * ratio)))
+      : 0;
+  return { total, done, ratio, fillWidth, allDone: total > 0 && done === total };
+}
+
 export function formatElapsedAge(sinceMs, nowMs = Date.now()) {
   if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs) || sinceMs <= 0 || nowMs < sinceMs) return "";
   const diffSec = Math.floor((nowMs - sinceMs) / 1000);

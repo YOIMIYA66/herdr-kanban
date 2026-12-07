@@ -62,6 +62,10 @@ import {
   resolveEffectiveDensity,
   formatSpaceMark,
   computeProgramInkColors,
+  normalizeMotionMode,
+  computeSegmentedThumbGeometry,
+  normalizeHeaderWidth,
+  computeCompletionProgress,
 } from "./store.js";
 
 const REV_KEY = "kanban.rev";
@@ -85,6 +89,15 @@ const STATUS_META = {
 
 const dot = (color, size = 7) => div().size(size).rounded(size).bg(color).flex_none();
 
+function breathingDot(color, size, animated = false) {
+  return div()
+    .size(size)
+    .rounded(size)
+    .bg(color)
+    .flex_none()
+    .when(animated, (el) => el.loop("opacity", { from: 0.35, to: 1, period: 1600, easing: "ease-in-out" }));
+}
+
 function normSlash(p) {
   return String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
 }
@@ -103,6 +116,10 @@ function getLang() {
 
 function readLayoutOptions() {
   return typeof layoutOptions === "function" ? (layoutOptions() ?? {}) : {};
+}
+
+function isSmoothMotion() {
+  return normalizeMotionMode(readLayoutOptions().motion) === "smooth";
 }
 
 function findNode(node, id) {
@@ -171,8 +188,8 @@ function machineChip(t, machineName, maxW = 84) {
     .child(div().min_w(0).text_size(9.5).text_color(t.dim).truncate().child(machineName));
 }
 
-function spaceMark(t, space, color, mode) {
-  if (mode !== "letter") return dot(color, 6);
+function spaceMark(t, space, color, mode, animated = false) {
+  if (mode !== "letter") return breathingDot(color, 6, animated);
   return h_flex()
     .size(16)
     .rounded(4)
@@ -333,6 +350,7 @@ export default class Kanban extends View {
     if (this.role === "pane") this.paneHovered = false;
 
     if (this.role === "header") {
+      this.headerRawWidth = 0;
       this.searchFocused = false;
       const initQuery = String(shared(QUERY_KEY) ?? "");
       this.searchInputs = {
@@ -477,6 +495,7 @@ export default class Kanban extends View {
       this.lastBadgeText = undefined;
       this.boardHandle = cx.focus_handle();
       this.selectedTaskId = null;
+      this.hoveredCardId = null;
       this.colScrollHandles = checking()
         ? null
         : Object.fromEntries(COLUMNS.map((c) => [c.key, ScrollHandle.new()]));
@@ -1399,16 +1418,79 @@ export default class Kanban extends View {
   }
 
   // iOS solid segmented control (no frosted glass, crisp elevated active thumb).
-  segmented(t, id, items) {
+  segmented(t, id, items, opts = {}) {
+    const { h = 28, itemH = 22, gap = 2, radius = 8, thumbRadius = 6, textSize = 11 } = opts;
     const stop = (_e, cx) => cx.stop_propagation();
+    const smooth = isSmoothMotion();
+    const deterministic = items.length > 0 && items.every((it) => Number.isFinite(it.w) && it.w > 0);
+
+    if (deterministic) {
+      const activeIdx = items.findIndex((it) => it.active);
+      const thumb = computeSegmentedThumbGeometry(items.map((it) => it.w), activeIdx, gap);
+      return h_flex()
+        .id(id)
+        .h(h)
+        .p(2)
+        .flex_none()
+        .items_center()
+        .rounded(radius)
+        .bg(t.background)
+        .border(1)
+        .border_color(t.border)
+        .child(
+          h_flex()
+            .relative()
+            .gap(gap)
+            .items_center()
+            .children([
+              div()
+                .id(`${id}-thumb`)
+                .absolute()
+                .top(0)
+                .left(thumb.left)
+                .w(thumb.width)
+                .h(itemH)
+                .rounded(thumbRadius)
+                .bg(t.raised)
+                .shadow_2xs()
+                .opacity(activeIdx >= 0 ? 1 : 0)
+                .when(smooth, (el) =>
+                  el
+                    .spring("left", { response: 185, damping: 0.94 })
+                    .spring("width", { response: 185, damping: 0.94 }),
+                ),
+              ...items.map((it) =>
+                h_flex()
+                  .id(it.id)
+                  .relative()
+                  .w(it.w)
+                  .h(itemH)
+                  .flex_none()
+                  .items_center()
+                  .justify_center()
+                  .rounded(thumbRadius)
+                  .text_size(textSize)
+                  .font_medium()
+                  .text_color(it.active ? (it.color ?? t.foreground) : t.muted)
+                  .cursor_pointer()
+                  .when(!it.active, (el) => el.hover((s) => s.text_color(t.foreground)))
+                  .active((s) => s.opacity(0.75))
+                  .on_mouse_down("left", stop)
+                  .on_click(it.onClick)
+                  .child(it.label),
+              ),
+            ]),
+        );
+    }
+
     return h_flex()
       .id(id)
-      .h(28)
+      .h(h)
       .p(2)
-      .gap(2)
+      .gap(gap)
       .flex_none()
       .items_center()
-      .rounded(8)
+      .rounded(radius)
       .bg(t.background)
       .border(1)
       .border_color(t.border)
@@ -1416,14 +1498,14 @@ export default class Kanban extends View {
         items.map((it) =>
           h_flex()
             .id(it.id)
-            .h(22)
+            .h(itemH)
             .px(it.px ?? 8)
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(6)
+            .rounded(thumbRadius)
             .bg(it.active ? t.raised : t.background)
-            .text_size(11)
+            .text_size(textSize)
             .font_medium()
             .text_color(it.active ? (it.color ?? t.foreground) : t.muted)
             .cursor_pointer()
@@ -1562,6 +1644,9 @@ export default class Kanban extends View {
     const showWslBadge = !active?.machine && Boolean(wslDistro);
     const hasSpaceBadge = showMachineBadge || showWslBadge;
     const spaceMarkMode = readLayoutOptions().space_marks === "letter" ? "letter" : "color";
+    const smooth = isSmoothMotion();
+    const zoom = Number(settings()?.zoom) || 1;
+    const progress = computeCompletionProgress(this.store.tasks, normalizeHeaderWidth(this.headerRawWidth, zoom));
     const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
     const prio = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
     const query = String(shared(QUERY_KEY) ?? "");
@@ -1574,7 +1659,6 @@ export default class Kanban extends View {
     }
 
     const root = layout();
-    const zoom = Number(settings()?.zoom) || 1;
     const macInset =
       w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && Array.isArray(root?.traffic_lights)
         ? Math.max(14, (root.traffic_lights[0] + 66) / zoom)
@@ -1582,7 +1666,16 @@ export default class Kanban extends View {
     const stop = (_e, cx) => cx.stop_propagation();
 
     return h_flex()
+      .id("kb-header-root")
+      .relative()
       .size_full()
+      .on_size_change((size, cx) => {
+        const rawW = Number(size?.width) || 0;
+        if (rawW !== this.headerRawWidth) {
+          this.headerRawWidth = rawW;
+          cx.notify();
+        }
+      })
       .bg(t.chrome)
       .pl(macInset)
       .pr(14)
@@ -1616,7 +1709,15 @@ export default class Kanban extends View {
           .active((s) => s.bg(t.selected))
           .on_mouse_down("left", stop)
           .on_click(() => this.openSpacePicker())
-          .child(spaceMark(t, active, active?.status ? (t[STATUS_META[active.status]?.token] ?? t.accent) : t.accent, spaceMarkMode))
+          .child(
+            spaceMark(
+              t,
+              active,
+              active?.status ? (t[STATUS_META[active.status]?.token] ?? t.accent) : t.accent,
+              spaceMarkMode,
+              active?.status === "blocked" && smooth,
+            ),
+          )
           .child(
             div()
               .min_w(0)
@@ -1632,17 +1733,35 @@ export default class Kanban extends View {
       )
       .child(
         this.segmented(t, "kb-seg-scope", [
-          { id: "kb-scope-all", label: tr(lang, "scopeAll"), active: scope === "all", onClick: () => setShared(SCOPE_KEY, "all") },
-          { id: "kb-scope-space", label: tr(lang, "scopeSpace"), active: scope === "space", onClick: () => setShared(SCOPE_KEY, "space") },
+          {
+            id: "kb-scope-all",
+            label: tr(lang, "scopeAll"),
+            w: lang === "zh" ? 62 : 36,
+            active: scope === "all",
+            onClick: () => setShared(SCOPE_KEY, "all"),
+          },
+          {
+            id: "kb-scope-space",
+            label: tr(lang, "scopeSpace"),
+            w: lang === "zh" ? 62 : 52,
+            active: scope === "space",
+            onClick: () => setShared(SCOPE_KEY, "space"),
+          },
         ]),
       )
       .child(
         this.segmented(t, "kb-seg-prio", [
-          { id: "kb-prio-all", label: tr(lang, "prioAll"), px: 7, active: prio === "all", onClick: () => setShared(PRIO_KEY, "all") },
+          {
+            id: "kb-prio-all",
+            label: tr(lang, "prioAll"),
+            w: lang === "zh" ? 38 : 34,
+            active: prio === "all",
+            onClick: () => setShared(PRIO_KEY, "all"),
+          },
           ...PRIORITIES.map((p) => ({
             id: `kb-prio-${p.key}`,
             label: tr(lang, p.shortKey),
-            px: 7,
+            w: lang === "zh" ? 24 : p.key === "medium" ? 26 : 24,
             active: prio === p.key,
             color: t[p.token],
             onClick: () => setShared(PRIO_KEY, p.key),
@@ -1766,6 +1885,22 @@ export default class Kanban extends View {
               w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(15) : svg("mods/pane/close.svg").size(13),
               () => run("window.close"),
             ),
+          ),
+      )
+      .child(
+        div()
+          .id("kb-header-progress")
+          .absolute()
+          .left(0)
+          .top(50)
+          .h(2)
+          .w(progress.fillWidth)
+          .opacity(progress.done > 0 ? 1 : 0)
+          .bg(progress.allDone ? t.ansi2 : t.accent)
+          .when(smooth, (el) =>
+            el
+              .spring("width", { response: 280, damping: 1 })
+              .spring("opacity", { response: 200, damping: 1 }),
           ),
       );
   }
@@ -2145,26 +2280,7 @@ export default class Kanban extends View {
     const isCompact = resolveEffectiveDensity(shared(DENSITY_KEY), optDensity) === "compact";
     const activeInspector = this.activeInspectorTab();
     const mode = this.currentWorkspaceMode();
-
-    const modeItem = (id, label, active, onClick) =>
-      h_flex()
-        .id(id)
-        .h(18)
-        .px(7)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(5)
-        .bg(active ? t.raised : t.background)
-        .text_size(10.5)
-        .font_medium()
-        .text_color(active ? t.foreground : t.muted)
-        .cursor_pointer()
-        .when(!active, (el) => el.hover((s) => s.text_color(t.foreground)))
-        .active((s) => s.bg(t.selected))
-        .on_mouse_down("left", stop)
-        .on_click(onClick)
-        .child(label);
+    const smooth = isSmoothMotion();
 
     return h_flex()
       .size_full()
@@ -2217,7 +2333,7 @@ export default class Kanban extends View {
               const target = blockedAgents[this.blockedCursor];
               run("terminal.peek", { terminal: target.address });
             })
-            .child(dot(t.blocked, 6))
+            .child(breathingDot(t.blocked, 6, smooth))
             .child(tr(lang, "needsYouJump", { n: blockedAgents.length })),
         ),
       )
@@ -2358,32 +2474,43 @@ export default class Kanban extends View {
           )
           .child(div().w(1).h(14).mx(2).bg(t.border).flex_none())
           .child(
-            h_flex()
-              .id("kb-workspace-mode")
-              .h(24)
-              .p(2)
-              .gap(2)
-              .flex_none()
-              .items_center()
-              .rounded(7)
-              .bg(t.background)
-              .border(1)
-              .border_color(t.border)
-              .tooltip(tr(lang, "workspaceModeTip"))
-              .children([
-                modeItem("kb-mode-board", tr(lang, "modeBoard"), mode === "board", (_e, cx) => {
-                  this.setWorkspaceMode("board");
-                  cx.notify();
-                }),
-                modeItem("kb-mode-split", tr(lang, "modeSplit"), mode === "split", (_e, cx) => {
-                  this.setWorkspaceMode("split");
-                  cx.notify();
-                }),
-                modeItem("kb-mode-term", tr(lang, "modeTerm"), mode === "terminal", (_e, cx) => {
-                  this.setWorkspaceMode("terminal");
-                  cx.notify();
-                }),
-              ]),
+            this.segmented(
+              t,
+              "kb-workspace-mode",
+              [
+                {
+                  id: "kb-mode-board",
+                  label: tr(lang, "modeBoard"),
+                  w: lang === "zh" ? 38 : 44,
+                  active: mode === "board",
+                  onClick: (_e, cx) => {
+                    this.setWorkspaceMode("board");
+                    cx.notify();
+                  },
+                },
+                {
+                  id: "kb-mode-split",
+                  label: tr(lang, "modeSplit"),
+                  w: lang === "zh" ? 38 : 38,
+                  active: mode === "split",
+                  onClick: (_e, cx) => {
+                    this.setWorkspaceMode("split");
+                    cx.notify();
+                  },
+                },
+                {
+                  id: "kb-mode-term",
+                  label: tr(lang, "modeTerm"),
+                  w: lang === "zh" ? 38 : 40,
+                  active: mode === "terminal",
+                  onClick: (_e, cx) => {
+                    this.setWorkspaceMode("terminal");
+                    cx.notify();
+                  },
+                },
+              ],
+              { h: 24, itemH: 18, radius: 7, thumbRadius: 5, textSize: 10.5 },
+            ).tooltip(tr(lang, "workspaceModeTip")),
           ),
       );
   }
@@ -2395,6 +2522,7 @@ export default class Kanban extends View {
     const rawSt = p?.status ?? (STATUS_META[core?.status] ? core.status : null);
     const bg = p?.program_background ?? null;
     const pt = bg ? (computeProgramInkColors(t, bg) ?? t) : t;
+    const smooth = isSmoothMotion();
     const cleanText = (value) => {
       const text = String(value ?? "").trim();
       return text && !/^t\d+$/i.test(text) ? text : "";
@@ -2464,6 +2592,7 @@ export default class Kanban extends View {
           h_flex()
             .h(18)
             .px(6)
+            .gap(5)
             .flex_none()
             .items_center()
             .rounded(5)
@@ -2471,6 +2600,7 @@ export default class Kanban extends View {
             .text_size(10)
             .font_medium()
             .text_color(pt.blocked)
+            .child(breathingDot(pt.blocked, 5, smooth))
             .child(tr(lang, "stBlocked")),
         ),
       )
@@ -2902,11 +3032,11 @@ export default class Kanban extends View {
             h_flex().child(
               this.segmented(
                 t,
-                "ai-seg-mode",
+                "kb-ai-mode-seg",
                 AI_PLAN_MODES.map((m) => ({
                   id: `ai-mode-${m}`,
                   label: tr(lang, labelKeys[m]),
-                  px: 10,
+                  w: lang === "zh" ? (m === "repo" ? 84 : 64) : m === "plan" ? 64 : m === "organize" ? 84 : 92,
                   active: mode === m,
                   onClick: (_e, cx) => {
                     this.aiMode = m;
@@ -3101,6 +3231,8 @@ export default class Kanban extends View {
     const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.accent;
     const isFocused = Boolean(live && (live.focused || (live.address && live.address === activeAddr)));
     const isSelected = this.selectedTaskId === task.id;
+    const isHovered = this.hoveredCardId === task.id;
+    const smooth = isSmoothMotion();
     const isDoneCol = task.column === "done";
     const isDragging =
       this.dragTaskId === task.id &&
@@ -3134,9 +3266,21 @@ export default class Kanban extends View {
       .id(`kb-card-wrap-${task.id}`)
       .w_full()
       .flex_none()
-      .gap(4)
-      .when(isInsertBefore, (el) =>
-        el.child(div().w_full().h(3).rounded(2).bg(t.accent).spring("opacity", { response: 160, damping: 1 })),
+      .gap(0)
+      .child(
+        div()
+          .id(`kb-drop-slot-${task.id}`)
+          .w_full()
+          .flex_none()
+          .overflow_hidden()
+          .h(isInsertBefore ? 7 : 0)
+          .opacity(isInsertBefore ? 1 : 0)
+          .when(smooth, (el) =>
+            el
+              .spring("height", { response: 160, damping: 1 })
+              .spring("opacity", { response: 130, damping: 1 }),
+          )
+          .child(div().w_full().h(3).rounded(2).bg(t.accent)),
       )
       .child(
         v_flex()
@@ -3150,13 +3294,21 @@ export default class Kanban extends View {
           .border(1)
           .border_color(live?.status === "blocked" ? t.blocked : isSelected || isFocused ? t.accent : t.border)
           .cursor_grab()
-          .spring("opacity", { response: 160, damping: 1 })
+          .when(smooth, (el) => el.spring("opacity", { response: 160, damping: 1 }))
           .when(this.dragTaskId === task.id, (el) => el.cursor_grabbing())
           .when(isDragging, (el) => el.opacity(0.42))
-          .when(isSelected && (isFocused || live?.status === "blocked"), (el) => el.shadow_xs())
+          .when(isSelected || isFocused, (el) => el.shadow_xs())
+          .when(!isSelected && !isFocused && isHovered, (el) => el.shadow_2xs())
           .hover((s) =>
             s.border_color(live?.status === "blocked" ? t.blocked : isSelected || isFocused ? t.accent : t.muted).bg(t.raised),
           )
+          .on_hover((hovered, cx) => {
+            const next = hovered ? task.id : this.hoveredCardId === task.id ? null : this.hoveredCardId;
+            if (next !== this.hoveredCardId) {
+              this.hoveredCardId = next;
+              cx.notify();
+            }
+          })
           .on_mouse_down("left", (e, cx) => {
             if (e.click_count >= 2) {
               this.clearDragState();
@@ -3224,7 +3376,12 @@ export default class Kanban extends View {
                     .when(!isDoneCol && live?.status === "working", (s) =>
                       s.child(svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(750)),
                     )
-                    .when(isDoneCol || live?.status !== "working", (s) => s.child(dot(statusBadgeColor, 6)))
+                    .when(!isDoneCol && live?.status === "blocked", (s) =>
+                      s.child(breathingDot(t.blocked, 6, smooth)),
+                    )
+                    .when(isDoneCol || (live?.status !== "working" && live?.status !== "blocked"), (s) =>
+                      s.child(dot(statusBadgeColor, 6)),
+                    )
                     .child(div().text_size(10.5).font_medium().text_color(statusBadgeColor).child(statusLabel))
                     .when(Boolean(elapsedLabel), (s) =>
                       s.child(div().text_size(10).text_color(t.dim).flex_none().child(`· ${elapsedLabel}`)),
@@ -3283,39 +3440,48 @@ export default class Kanban extends View {
               .pt(compact ? 0 : 1)
               .gap(2)
               .items_center()
-              .when(colIdx > 0 && !isDoneCol, (el) =>
-                el.child(
-                  this.ghostIconBtn(
-                    t,
-                    `kb-left-${task.id}`,
-                    "mods/workspace-chrome/chevron-left.svg",
-                    tr(lang, "moveTo", { col: tr(lang, COLUMNS[colIdx - 1].labelKey) }),
-                    (_e, cx) => this.stepTask(cx, task, -1),
-                    ghostSize,
-                  ),
-                ),
-              )
-              .when(colIdx < COLUMNS.length - 1, (el) =>
-                el.child(
-                  this.ghostIconBtn(
-                    t,
-                    `kb-right-${task.id}`,
-                    "mods/workspace-chrome/chevron-right.svg",
-                    tr(lang, "moveTo", { col: tr(lang, COLUMNS[colIdx + 1].labelKey) }),
-                    (_e, cx) => this.stepTask(cx, task, 1),
-                    ghostSize,
-                  ),
-                ),
-              )
               .child(
-                this.ghostIconBtn(
-                  t,
-                  `kb-edit-${task.id}`,
-                  "mods/workspace-chrome/square-pen.svg",
-                  tr(lang, "editTask"),
-                  () => this.openEditor(task),
-                  ghostSize,
-                ),
+                h_flex()
+                  .id(`kb-card-tools-${task.id}`)
+                  .gap(2)
+                  .flex_none()
+                  .items_center()
+                  .opacity(isHovered || isSelected ? 1 : 0.44)
+                  .when(smooth, (el) => el.spring("opacity", { response: 150, damping: 1 }))
+                  .when(colIdx > 0 && !isDoneCol, (el) =>
+                    el.child(
+                      this.ghostIconBtn(
+                        t,
+                        `kb-left-${task.id}`,
+                        "mods/workspace-chrome/chevron-left.svg",
+                        tr(lang, "moveTo", { col: tr(lang, COLUMNS[colIdx - 1].labelKey) }),
+                        (_e, cx) => this.stepTask(cx, task, -1),
+                        ghostSize,
+                      ),
+                    ),
+                  )
+                  .when(colIdx < COLUMNS.length - 1, (el) =>
+                    el.child(
+                      this.ghostIconBtn(
+                        t,
+                        `kb-right-${task.id}`,
+                        "mods/workspace-chrome/chevron-right.svg",
+                        tr(lang, "moveTo", { col: tr(lang, COLUMNS[colIdx + 1].labelKey) }),
+                        (_e, cx) => this.stepTask(cx, task, 1),
+                        ghostSize,
+                      ),
+                    ),
+                  )
+                  .child(
+                    this.ghostIconBtn(
+                      t,
+                      `kb-edit-${task.id}`,
+                      "mods/workspace-chrome/square-pen.svg",
+                      tr(lang, "editTask"),
+                      () => this.openEditor(task),
+                      ghostSize,
+                    ),
+                  ),
               )
               .child(div().flex_1())
               .when(isDoneCol && Boolean(live), (el) =>
@@ -3545,6 +3711,7 @@ export default class Kanban extends View {
     }
 
     const compact = resolveEffectiveDensity(shared(DENSITY_KEY), readLayoutOptions().card_density) === "compact";
+    const smooth = isSmoothMotion();
     const spaceById = new Map(spaceList.map((s) => [s.id, s]));
 
     let hasActiveElapsed = false;
@@ -3652,9 +3819,14 @@ export default class Kanban extends View {
                   }
                 })
                 .child(
-                  h_flex()
-                    .h(26)
+                  v_flex()
                     .flex_none()
+                    .gap(0)
+                    .child(
+                      h_flex()
+                        .h(26)
+                        .mb(isDropTarget || (col.key === "todo" && this.quickAddOpen) ? 8 : 0)
+                        .flex_none()
                     .items_center()
                     .gap(7)
                     .px(3)
@@ -3711,72 +3883,105 @@ export default class Kanban extends View {
                       ),
                     ),
                 )
-                .when(isDropTarget, (el) =>
-                  el.child(
-                    div()
-                      .px(10)
-                      .py(6)
-                      .rounded(8)
-                      .border(1)
-                      .border_color(t.accent)
-                      .bg(t.surface)
-                      .text_size(11)
-                      .font_medium()
-                      .text_color(t.accent)
-                      .child(tr(lang, "dropInto", { col: colLabel })),
-                  ),
-                )
-                .when(col.key === "todo" && this.quickAddOpen, (el) =>
-                  el.child(
-                    h_flex()
-                      .id("kb-quick-add")
-                      .w_full()
-                      .px(8)
-                      .py(6)
-                      .gap(5)
-                      .items_center()
-                      .rounded(10)
-                      .bg(t.surface)
-                      .border(1)
-                      .border_color(this.quickAddFocused ? t.accent : t.border)
-                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                      .on_key_down((e, cx) => {
-                        if (e.key !== "escape") return;
-                        this.closeQuickAdd();
-                        this.boardHandle?.focus();
-                        cx.stop_propagation();
-                        cx.notify();
-                      })
-                      .child(
+                    .child(
+                      div()
+                        .id(`kb-drop-banner-${col.key}`)
+                        .w_full()
+                        .flex_none()
+                        .overflow_hidden()
+                        .h(isDropTarget ? 30 : 0)
+                        .opacity(isDropTarget ? 1 : 0)
+                        .when(smooth, (el) =>
+                          el
+                            .spring("height", { response: 180, damping: 1 })
+                            .spring("opacity", { response: 140, damping: 1 }),
+                        )
+                        .when(isDropTarget, (inner) =>
+                          inner.child(
+                            div()
+                              .h(30)
+                              .px(10)
+                              .py(6)
+                              .rounded(8)
+                              .border(1)
+                              .border_color(t.accent)
+                              .bg(t.surface)
+                              .text_size(11)
+                              .font_medium()
+                              .text_color(t.accent)
+                              .child(tr(lang, "dropInto", { col: colLabel })),
+                          ),
+                        ),
+                    )
+                    .when(col.key === "todo", (el) =>
+                      el.child(
                         div()
-                          .flex_1()
-                          .min_w(0)
-                          .child(Input.new(this.activeQuickAddInput()).h(24).text_size(12).text_color(t.foreground)),
-                      )
-                      .child(
-                        this.ghostIconBtn(
-                          t,
-                          "kb-quick-add-expand",
-                          "mods/workspace-chrome/square-pen.svg",
-                          tr(lang, "quickAddOpenEditorTip"),
-                          (_e, cx) => this.openQuickAddEditor(cx),
-                          { size: 22, iconSize: 11 },
-                        ),
-                      )
-                      .child(
-                        this.ghostIconBtn(
-                          t,
-                          "kb-quick-add-close",
-                          "mods/workspace-chrome/x.svg",
-                          tr(lang, "quickAddCloseTip"),
-                          (_e, cx) => {
-                            this.closeQuickAdd();
-                            cx.notify();
-                          },
-                          { size: 22, iconSize: 10 },
-                        ),
+                          .id("kb-quick-add-shell")
+                          .w_full()
+                          .flex_none()
+                          .overflow_hidden()
+                          .h(this.quickAddOpen ? 38 : 0)
+                          .opacity(this.quickAddOpen ? 1 : 0)
+                          .when(smooth, (el) =>
+                            el
+                              .spring("height", { response: 210, damping: 1 })
+                              .spring("opacity", { response: 150, damping: 1 }),
+                          )
+                          .when(this.quickAddOpen, (inner) =>
+                            inner.child(
+                              h_flex()
+                                .id("kb-quick-add")
+                                .w_full()
+                                .h(38)
+                                .px(8)
+                                .py(6)
+                                .gap(5)
+                                .items_center()
+                                .rounded(10)
+                                .bg(t.surface)
+                                .border(1)
+                                .border_color(this.quickAddFocused ? t.accent : t.border)
+                                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                                .on_key_down((e, cx) => {
+                                  if (e.key !== "escape") return;
+                                  this.closeQuickAdd();
+                                  this.boardHandle?.focus();
+                                  cx.stop_propagation();
+                                  cx.notify();
+                                })
+                                .child(
+                                  div()
+                                    .flex_1()
+                                    .min_w(0)
+                                    .child(Input.new(this.activeQuickAddInput()).h(24).text_size(12).text_color(t.foreground)),
+                                )
+                                .child(
+                                  this.ghostIconBtn(
+                                    t,
+                                    "kb-quick-add-expand",
+                                    "mods/workspace-chrome/square-pen.svg",
+                                    tr(lang, "quickAddOpenEditorTip"),
+                                    (_e, cx) => this.openQuickAddEditor(cx),
+                                    { size: 22, iconSize: 11 },
+                                  ),
+                                )
+                                .child(
+                                  this.ghostIconBtn(
+                                    t,
+                                    "kb-quick-add-close",
+                                    "mods/workspace-chrome/x.svg",
+                                    tr(lang, "quickAddCloseTip"),
+                                    (_e, cx) => {
+                                      this.closeQuickAdd();
+                                      cx.notify();
+                                    },
+                                    { size: 22, iconSize: 10 },
+                                  ),
+                                ),
+                            ),
+                          ),
                       ),
-                  ),
+                    )
                 )
                 .child(
                   v_flex()
@@ -3864,50 +4069,63 @@ export default class Kanban extends View {
             ),
         ),
       )
-      .when(Boolean(ext), (el) =>
-        el.child(
-          h_flex()
-            .id("kb-external-notice")
-            .spring("opacity", { response: 200, damping: 1 })
-            .h(30)
-            .flex_none()
-            .px(14)
-            .gap(8)
-            .items_center()
-            .bg(t.chrome)
-            .border_t(1)
-            .border_color(t.border)
-            .child(dot(t.accent, 6))
-            .child(
-              div()
-                .flex_1()
-                .min_w(0)
-                .text_size(11)
-                .text_color(t.muted)
-                .truncate()
-                .child(tr(lang, "extUpdatedSummary", { summary: extSummary })),
-            )
-            .child(
-              this.cardPillBtn(
-                t,
-                "kb-external-undo",
-                tr(lang, "undoBtn"),
-                tr(lang, "undoExternalTip"),
-                (_e, cx) => this.undoExternalUpdate(cx),
-                { kind: "accent", h: 20, px: 8 },
-              ),
-            )
-            .child(
-              this.ghostIconBtn(
-                t,
-                "kb-external-dismiss",
-                "mods/workspace-chrome/x.svg",
-                tr(lang, "dismissTip"),
-                (_e, cx) => this.dismissExternalNotice(cx),
-                { size: 22, iconSize: 11 },
-              ),
+      .child(
+        div()
+          .id("kb-external-notice-shell")
+          .w_full()
+          .flex_none()
+          .overflow_hidden()
+          .h(ext ? 32 : 0)
+          .opacity(ext ? 1 : 0)
+          .when(smooth, (el) =>
+            el
+              .spring("height", { response: 220, damping: 1 })
+              .spring("opacity", { response: 160, damping: 1 }),
+          )
+          .when(Boolean(ext), (inner) =>
+            inner.child(
+              h_flex()
+                .id("kb-external-notice")
+                .h(32)
+                .flex_none()
+                .px(14)
+                .gap(8)
+                .items_center()
+                .bg(t.chrome)
+                .border_t(1)
+                .border_color(t.border)
+                .child(dot(t.accent, 6))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .text_size(11)
+                    .text_color(t.muted)
+                    .truncate()
+                    .child(tr(lang, "extUpdatedSummary", { summary: extSummary })),
+                )
+                .child(
+                  this.cardPillBtn(
+                    t,
+                    "kb-external-undo",
+                    tr(lang, "undoBtn"),
+                    tr(lang, "undoExternalTip"),
+                    (_e, cx) => this.undoExternalUpdate(cx),
+                    { kind: "accent", h: 20, px: 8 },
+                  ),
+                )
+                .child(
+                  this.ghostIconBtn(
+                    t,
+                    "kb-external-dismiss",
+                    "mods/workspace-chrome/x.svg",
+                    tr(lang, "dismissTip"),
+                    (_e, cx) => this.dismissExternalNotice(cx),
+                    { size: 22, iconSize: 11 },
+                  ),
+                ),
             ),
-        ),
+          ),
       );
   }
 
