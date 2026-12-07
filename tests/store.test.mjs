@@ -4,6 +4,11 @@ import { registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import {
   normalizeStore,
+  MAX_UNDO_STEPS,
+  cloneStoreSnapshot,
+  hasStoreContentChanged,
+  pushUndoEntry,
+  popUndoEntry,
   wouldCycle,
   moveOrReorderTask,
   filterTasks,
@@ -110,6 +115,94 @@ test("normalizeStore migrates v1 tasks cleanly to v2", () => {
   assert.equal(s.nextSeq, 4);
   assert.equal(s.tasks.length, 1);
   assert.deepEqual(s.archived, []);
+});
+
+test("undo snapshots are bounded deep clones", () => {
+  assert.equal(MAX_UNDO_STEPS, 10);
+  const source = normalizeStore({
+    nextSeq: 4,
+    tasks: [
+      { id: "T-1", title: "One", dependsOn: ["T-2"] },
+      { id: "T-2", title: "Two" },
+    ],
+    archived: [{ id: "T-3", title: "Archived", column: "done" }],
+  });
+  const snapshot = cloneStoreSnapshot(source);
+  assert.deepEqual(snapshot, source);
+  snapshot.tasks[0].title = "Changed";
+  snapshot.tasks[0].dependsOn.push("T-3");
+  snapshot.archived[0].title = "Changed archive";
+  assert.equal(source.tasks[0].title, "One");
+  assert.deepEqual(source.tasks[0].dependsOn, ["T-2"]);
+  assert.equal(source.archived[0].title, "Archived");
+});
+
+test("store content comparison detects every undoable canonical change", () => {
+  const base = normalizeStore({
+    nextSeq: 4,
+    tasks: [{ id: "T-1", title: "One" }, { id: "T-2", title: "Two" }],
+    archived: [{ id: "T-3", title: "Done", column: "done" }],
+  });
+  assert.equal(hasStoreContentChanged(base, cloneStoreSnapshot(base)), false);
+
+  const moved = cloneStoreSnapshot(base);
+  moved.tasks[0].column = "done";
+  assert.equal(hasStoreContentChanged(base, moved), true);
+
+  const edited = cloneStoreSnapshot(base);
+  edited.tasks[0].title = "Edited";
+  assert.equal(hasStoreContentChanged(base, edited), true);
+
+  const reordered = cloneStoreSnapshot(base);
+  reordered.tasks.reverse();
+  assert.equal(hasStoreContentChanged(base, reordered), true);
+
+  const restored = cloneStoreSnapshot(base);
+  restoreArchivedTask(restored, "T-3");
+  assert.equal(hasStoreContentChanged(base, restored), true);
+
+  const cleared = cloneStoreSnapshot(base);
+  cleared.archived = [];
+  assert.equal(hasStoreContentChanged(base, cleared), true);
+
+  const sequenced = cloneStoreSnapshot(base);
+  sequenced.nextSeq += 1;
+  assert.equal(hasStoreContentChanged(base, sequenced), true);
+});
+
+test("undo stack evicts FIFO, skips no-op entries, and pops LIFO", () => {
+  const base = normalizeStore({ nextSeq: 3, tasks: [{ id: "T-1", title: "One" }] });
+  let stack = [];
+  for (let index = 0; index < 12; index += 1) {
+    const snapshot = cloneStoreSnapshot(base);
+    snapshot.nextSeq += index;
+    stack = pushUndoEntry(stack, { snapshot, kind: "change", id: String(index), at: index + 1 });
+  }
+  assert.equal(stack.length, MAX_UNDO_STEPS);
+  assert.equal(stack[0].id, "2");
+  assert.equal(stack[0].snapshot.nextSeq, 5);
+  assert.equal(stack.at(-1).id, "11");
+
+  const before = stack.slice();
+  const skipped = pushUndoEntry(stack, { snapshot: base, nextSnapshot: cloneStoreSnapshot(base) });
+  assert.deepEqual(skipped, before);
+  assert.notEqual(skipped, stack);
+
+  const isolated = cloneStoreSnapshot(base);
+  const withEntry = pushUndoEntry([], { snapshot: isolated });
+  isolated.tasks[0].title = "Mutated later";
+  assert.equal(withEntry[0].snapshot.tasks[0].title, "One");
+  assert.equal(withEntry[0].kind, "change");
+  assert.equal(withEntry[0].id, "");
+  assert.equal(withEntry[0].count, 0);
+  assert.equal(withEntry[0].diff, null);
+
+  const popped = popUndoEntry(stack);
+  assert.equal(popped.entry.id, "11");
+  assert.equal(popped.stack.at(-1).id, "10");
+  assert.equal(popped.stack.length, 9);
+  assert.deepEqual(popUndoEntry([]), { entry: null, stack: [] });
+  assert.deepEqual(popUndoEntry(null), { entry: null, stack: [] });
 });
 
 test("sanitizeDependencies deterministically breaks direct and transitive cycles", () => {
@@ -791,6 +884,218 @@ test("card-menu move and run completions stay silent after the view closes", asy
   }
 });
 
+test("board undo stack records unified mutations and survives dismissal and failed writes", async () => {
+  const runtimeKey = "__kanbanUnifiedUndoTest";
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
+    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "setAgentOrder", "appHome",
+    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
+    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
+  ];
+  const herdrSource = `
+    const runtime = () => globalThis.${runtimeKey};
+    ${herdrExports.map((name) => `export const ${name} = (...args) => runtime().${name}(...args);`).join("\n")}
+  `;
+  const moduleUrls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl("export class View {}; export const div = () => {}; export const svg = () => {}; export const image = () => {};")],
+    ["gpui-base", dataUrl("export const h_flex = () => {}; export const v_flex = () => {}; export class InputState {}; export const Input = {}; export class TextareaState {}; export const Textarea = {}; export class ScrollHandle {}; export const TextView = {};")],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const url = moduleUrls.get(specifier);
+      return url ? { url, shortCircuit: true } : nextResolve(specifier, context);
+    },
+  });
+
+  try {
+    const { default: Kanban } = await import("../mods/kanban/main.js?unified-undo-regression");
+    const sharedValues = {};
+    const mutationWrites = [];
+    const notifications = [];
+    let runtimeRuns = 0;
+    const runtime = {
+      raw: "",
+      failWrites: false,
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => {
+        sharedValues[key] = value;
+        if (key === "kanban.lastMutation") mutationWrites.push(value);
+      },
+      checking: () => false,
+      appHome: () => "/tmp",
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_path, text) => {
+        if (runtime.failWrites) throw new Error("write failed");
+        runtime.raw = text;
+      },
+      spaces: () => [],
+      panes: () => [],
+      run: () => { runtimeRuns += 1; },
+      notify: (notice) => notifications.push(notice),
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const timers = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      sleep: async () => {},
+      timer: {
+        after: (duration, callback) => {
+          const timer = {
+            duration,
+            callback,
+            cancelled: false,
+            cancel() { this.cancelled = true; },
+          };
+          timers.push(timer);
+          return timer;
+        },
+      },
+    };
+    const runNext = async () => {
+      assert.equal(jobs.length, 1);
+      await jobs.shift()(cx);
+    };
+    const initial = normalizeStore({
+      nextSeq: 2,
+      tasks: [{
+        id: "T-1",
+        title: "Ship fix",
+        description: "",
+        column: "todo",
+        priority: "medium",
+        role: "shell",
+        dependsOn: [],
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+      archived: [],
+    });
+    runtime.raw = `${JSON.stringify(initial, null, 2)}\n`;
+
+    const board = new Kanban();
+    Object.assign(board, {
+      role: "board",
+      store: normalizeStore(initial),
+      disposed: false,
+      loading: false,
+      lastKnownRaw: null,
+      undoStack: [],
+      undoBanner: null,
+      undoBannerTimer: null,
+      undoing: false,
+      lastRecordedRev: 0,
+      lastRev: 0,
+      hasLoadedStore: false,
+      watchingChange: false,
+    });
+    board.applyLoadedStore(normalizeStore(initial), runtime.raw, cx, { rev: 0 });
+    assert.equal(board.undoStack.length, 0);
+
+    board.moveTask(cx, "T-1", "done");
+    await runNext();
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move"]);
+    assert.equal(board.store.tasks[0].column, "done");
+    assert.equal(board.undoBanner.kind, "move");
+
+    const localBanner = board.undoBanner;
+    await board.handleExternalChange(cx);
+    assert.equal(board.undoStack.length, 1);
+    assert.equal(board.undoBanner, localBanner);
+    assert.equal(board.lastKnownRaw, runtime.raw);
+
+    const editor = new Kanban();
+    Object.assign(editor, {
+      role: "editor",
+      disposed: false,
+      saving: false,
+      editingId: "T-1",
+      editingTask: board.store.tasks[0],
+      titleText: "Edited task",
+      descText: "Editor notes",
+      colValue: "done",
+      prioValue: "high",
+      roleValue: "shell",
+      spaceIdValue: "",
+      dependsOn: [],
+      unlinkRequested: false,
+    });
+    editor.saveEditor(cx);
+    await runNext();
+    board.load(cx);
+    await runNext();
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move", "edit"]);
+    assert.equal(board.store.tasks[0].title, "Edited task");
+
+    const external = cloneStoreSnapshot(board.store);
+    external.tasks[0].column = "in_review";
+    external.tasks[0].description = "External notes";
+    runtime.raw = `${JSON.stringify(external, null, 2)}\n`;
+    await board.handleExternalChange(cx);
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move", "edit", "external"]);
+    assert.equal(board.store.tasks[0].column, "in_review");
+
+    board.dismissUndoBanner(cx);
+    assert.equal(board.undoBanner, null);
+    assert.equal(board.undoStack.length, 3);
+
+    board.undoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks[0].title, "Edited task");
+    assert.equal(board.store.tasks[0].column, "done");
+    assert.equal(board.store.tasks[0].description, "Editor notes");
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move", "edit"]);
+    assert.equal(board.undoBanner.kind, "edit");
+    assert.equal(timers.at(-1).duration, 6_000);
+
+    board.undoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks[0].title, "Ship fix");
+    assert.equal(board.store.tasks[0].column, "done");
+    assert.equal(board.store.tasks[0].description, "");
+    assert.deepEqual(board.undoStack.map((entry) => entry.kind), ["move"]);
+
+    board.undoLastChange(cx);
+    await runNext();
+    assert.equal(board.store.tasks[0].title, "Ship fix");
+    assert.equal(board.store.tasks[0].column, "todo");
+    assert.equal(board.undoStack.length, 0);
+    assert.equal(board.undoBanner, null);
+    assert.equal(board.undoStack.some((entry) => entry.kind === "undo"), false);
+    assert.equal(runtimeRuns, 0);
+
+    assert.equal(mutationWrites.length, 5);
+    for (const metadata of mutationWrites) {
+      assert.deepEqual(Object.keys(metadata).sort(), ["count", "id", "kind", "rev"]);
+      assert.equal("snapshot" in metadata, false);
+      assert.equal("tasks" in metadata, false);
+      assert.equal("archived" in metadata, false);
+    }
+    assert.equal(mutationWrites.at(-1).kind, "undo");
+
+    board.moveTask(cx, "T-1", "in_progress");
+    await runNext();
+    assert.equal(board.undoStack.length, 1);
+    const beforeFailedUndo = cloneStoreSnapshot(board.store);
+    runtime.failWrites = true;
+    board.undoLastChange(cx);
+    await runNext();
+    assert.equal(board.undoStack.length, 1);
+    assert.equal(board.undoStack[0].kind, "move");
+    assert.deepEqual(board.store, beforeFailedUndo);
+    assert.equal(board.undoing, false);
+    assert.equal(notifications.at(-1).title, "Kanban save failed");
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
 test("normalizeWorkspaceMode passes valid modes and defaults to split", () => {
   assert.deepEqual(WORKSPACE_MODES, ["board", "split", "terminal"]);
   assert.equal(normalizeWorkspaceMode("board"), "board");
@@ -965,6 +1270,7 @@ test("kanban manifest registers the complete native command palette", () => {
       "kanban.toggle_dock",
       "kanban.toggle_density",
       "kanban.archive",
+      "kanban.undo",
       "kanban.lang",
     ],
   );

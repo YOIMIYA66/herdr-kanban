@@ -41,6 +41,10 @@ import {
   PRIORITIES,
   emptyStore,
   normalizeStore,
+  cloneStoreSnapshot,
+  hasStoreContentChanged,
+  pushUndoEntry,
+  popUndoEntry,
   wouldCycle,
   unmetDepsOf,
   moveOrReorderTask,
@@ -83,6 +87,7 @@ import {
 
 const REV_KEY = "kanban.rev";
 const SELF_FP_KEY = "kanban.selfFp";
+const LAST_MUTATION_KEY = "kanban.lastMutation";
 const LANG_KEY = "kanban.lang";
 const SCOPE_KEY = "kanban.scope";
 const PRIO_KEY = "kanban.priority";
@@ -137,6 +142,26 @@ function getLang() {
   const fromShared = shared(LANG_KEY);
   if (fromShared === "en" || fromShared === "zh") return fromShared;
   return "en";
+}
+
+function undoActionLabel(lang, entry) {
+  if (entry?.kind !== "external") return tr(lang, entry?.kind || "change");
+  const diff = entry.diff;
+  const summary = diff
+    ? [
+        diff.added > 0 ? `+${diff.added}` : null,
+        diff.updated > 0 ? `~${diff.updated}` : null,
+        diff.removed > 0 ? `-${diff.removed}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ") || tr(lang, "extReordered")
+    : "";
+  return tr(lang, "extUpdatedSummary", { summary });
+}
+
+function undoBannerLabel(lang, entry, steps) {
+  const action = undoActionLabel(lang, entry);
+  return steps > 1 ? tr(lang, "undoSteps", { action, n: steps }) : action;
 }
 
 function readLayoutOptions() {
@@ -339,7 +364,7 @@ async function readStore() {
   }
 }
 
-async function mutateStore(mutator, lang) {
+async function mutateStore(mutator, lang, meta = null) {
   if (checking()) return null;
   for (let attempt = 0; attempt < 3; attempt++) {
     const { raw, data, corrupt } = await readStore();
@@ -352,8 +377,15 @@ async function mutateStore(mutator, lang) {
     const text = `${JSON.stringify(data, null, 2)}\n`;
     try {
       await writeTextFile(storePath(), text, raw);
+      const rev = Date.now() + Math.random();
       setShared(SELF_FP_KEY, fingerprintText(text));
-      setShared(REV_KEY, Date.now() + Math.random());
+      setShared(LAST_MUTATION_KEY, {
+        rev,
+        kind: String(meta?.kind || "change"),
+        id: String(meta?.id || ""),
+        count: Number(meta?.count) || 0,
+      });
+      setShared(REV_KEY, rev);
       return data;
     } catch {
       if (attempt === 2) {
@@ -589,9 +621,12 @@ export default class Kanban extends View {
     if (this.role === "board") {
       this.lastKnownRaw = null;
       this.folderWatch = null;
-      this.undoSnapshot = null;
-      this.externalNotice = null;
-      this.externalNoticeTimer = null;
+      this.undoStack = [];
+      this.undoBanner = null;
+      this.undoBannerTimer = null;
+      this.undoing = false;
+      this.lastRecordedRev = shared(REV_KEY) ?? 0;
+      this.hasLoadedStore = false;
       this.watchingChange = false;
       this.lastWindowTitle = null;
       this.lastBadgeText = undefined;
@@ -639,6 +674,10 @@ export default class Kanban extends View {
           else if (cmd === "focus") this.boardHandle?.focus();
           else if (cmd === "shortcuts") this.openShortcutsOverlay();
           else if (cmd === "archive") this.openArchive();
+          else if (cmd === "undo") {
+            if (this.undoStack.length > 0) this.undoLastChange(cx);
+            else notify({ title: tr(getLang(), "undoEmptyTitle"), body: tr(getLang(), "undoEmptyBody"), level: "info" });
+          }
           else if (cmd === "toggle_changes") this.toggleInspector("changes");
           else if (cmd === "toggle_files") this.toggleInspector("files");
           else if (cmd === "toggle_dock") this.toggleDock();
@@ -669,10 +708,10 @@ export default class Kanban extends View {
     this.ageTimer = null;
     try { this.folderWatch?.cancel?.(); } catch {}
     this.folderWatch = null;
-    try { this.externalNoticeTimer?.cancel?.(); } catch {}
-    this.externalNoticeTimer = null;
-    this.externalNotice = null;
-    this.undoSnapshot = null;
+    try { this.undoBannerTimer?.cancel?.(); } catch {}
+    this.undoBannerTimer = null;
+    this.undoBanner = null;
+    this.undoStack = [];
     for (const h of Object.values(this.colScrollHandles ?? {})) {
       try { h.release(); } catch {}
     }
@@ -725,8 +764,11 @@ export default class Kanban extends View {
     cx.spawn(async (cx) => {
       try {
         const { raw, data, corrupt } = await readStore();
-        this.store = data;
-        if (!corrupt) this.lastKnownRaw = raw;
+        const mutation = shared(LAST_MUTATION_KEY);
+        this.applyLoadedStore(data, corrupt ? this.lastKnownRaw : raw, cx, {
+          rev: revAtStart,
+          meta: mutation?.rev === revAtStart ? mutation : null,
+        });
       } finally {
         this.loading = false;
         cx.notify();
@@ -734,6 +776,70 @@ export default class Kanban extends View {
         if (latestRev !== revAtStart) this.load(cx);
       }
     });
+  }
+
+  applyLoadedStore(nextStore, raw, cx, { rev = null, meta = null, isExternal = false, diff = null } = {}) {
+    if (this.role !== "board") {
+      this.store = nextStore;
+      return;
+    }
+    if (!this.hasLoadedStore) {
+      this.store = nextStore;
+      this.lastKnownRaw = raw;
+      this.hasLoadedStore = true;
+      this.lastRecordedRev = rev ?? (shared(REV_KEY) ?? 0);
+      this.lastRev = this.lastRecordedRev;
+      return;
+    }
+
+    const duplicateRev = !isExternal && rev !== null && rev === this.lastRecordedRev;
+    if (!duplicateRev && hasStoreContentChanged(this.store, nextStore)) {
+      if (isExternal) {
+        this.undoStack = pushUndoEntry(this.undoStack, {
+          snapshot: this.store,
+          nextSnapshot: nextStore,
+          kind: "external",
+          diff,
+          at: Date.now(),
+        });
+        this.showUndoBanner(cx, 15_000);
+      } else if (meta?.kind !== "undo") {
+        this.undoStack = pushUndoEntry(this.undoStack, {
+          snapshot: this.store,
+          nextSnapshot: nextStore,
+          kind: meta?.kind || "change",
+          id: meta?.id || "",
+          count: meta?.count || 0,
+          at: Date.now(),
+        });
+        this.showUndoBanner(cx, 8_000);
+      }
+    }
+    this.store = nextStore;
+    if (raw !== undefined) this.lastKnownRaw = raw;
+    if (rev !== null) {
+      this.lastRecordedRev = rev;
+      this.lastRev = rev;
+    }
+  }
+
+  showUndoBanner(cx, duration) {
+    if (this.disposed || this.undoStack.length === 0) return;
+    const entry = this.undoStack[this.undoStack.length - 1];
+    this.undoBanner = { kind: entry.kind, id: entry.id, count: entry.count, diff: entry.diff };
+    try { this.undoBannerTimer?.cancel?.(); } catch {}
+    this.undoBannerTimer = cx.timer.after(duration, (cx) => {
+      this.undoBannerTimer = null;
+      this.undoBanner = null;
+      if (!this.disposed) cx.notify();
+    });
+  }
+
+  dismissUndoBanner(cx) {
+    try { this.undoBannerTimer?.cancel?.(); } catch {}
+    this.undoBannerTimer = null;
+    this.undoBanner = null;
+    cx.notify();
   }
 
   syncIfStale(cx) {
@@ -789,73 +895,59 @@ export default class Kanban extends View {
       }
 
       if (fingerprintText(raw) === shared(SELF_FP_KEY)) {
-        this.lastKnownRaw = raw;
-        this.store = data;
-        this.undoSnapshot = null;
-        this.externalNotice = null;
-        try { this.externalNoticeTimer?.cancel?.(); } catch {}
-        this.externalNoticeTimer = null;
+        const rev = shared(REV_KEY) ?? null;
+        const mutation = shared(LAST_MUTATION_KEY);
+        this.applyLoadedStore(data, raw, cx, {
+          rev,
+          meta: mutation?.rev === rev ? mutation : null,
+        });
         cx.notify();
         return;
       }
 
       const diff = summarizeStoreDiff(this.store, data);
-      this.lastKnownRaw = raw;
-      if (diff.added + diff.removed + diff.updated === 0 && !diff.reordered) {
-        this.store = data;
-        cx.notify();
-        return;
-      }
-
-      this.undoSnapshot = JSON.parse(JSON.stringify(this.store));
-      this.store = data;
       const nextRev = Date.now() + Math.random();
-      this.lastRev = nextRev;
       setShared(REV_KEY, nextRev);
-      this.externalNotice = diff;
-      try { this.externalNoticeTimer?.cancel?.(); } catch {}
-      this.externalNoticeTimer = cx.timer.after(15_000, (cx) => {
-        this.externalNoticeTimer = null;
-        this.externalNotice = null;
-        this.undoSnapshot = null;
-        if (!this.disposed) cx.notify();
-      });
+      this.applyLoadedStore(data, raw, cx, { rev: nextRev, isExternal: true, diff });
       cx.notify();
     } finally {
       this.watchingChange = false;
     }
   }
 
-  dismissExternalNotice(cx) {
-    try { this.externalNoticeTimer?.cancel?.(); } catch {}
-    this.externalNoticeTimer = null;
-    this.externalNotice = null;
-    this.undoSnapshot = null;
-    cx.notify();
-  }
-
-  undoExternalUpdate(cx) {
-    const snap = this.undoSnapshot;
-    if (!snap || this.undoingExternal) return;
-    this.undoingExternal = true;
+  undoLastChange(cx) {
+    if (this.undoing || this.undoStack.length === 0) return;
+    const popped = popUndoEntry(this.undoStack);
+    const entry = popped.entry;
+    const snap = cloneStoreSnapshot(entry.snapshot);
+    this.undoing = true;
     const lang = getLang();
     cx.spawn(async (cx) => {
-      const updated = await mutateStore((data) => {
-        data.version = 2;
-        data.nextSeq = snap.nextSeq;
-        data.tasks = snap.tasks;
-        data.archived = snap.archived;
-      }, lang);
-      this.undoingExternal = false;
-      this.undoSnapshot = null;
-      this.externalNotice = null;
-      try { this.externalNoticeTimer?.cancel?.(); } catch {}
-      this.externalNoticeTimer = null;
-      if (updated) {
-        this.store = updated;
-        notify({ title: tr(lang, "undoExternalDoneTitle"), body: tr(lang, "undoExternalDoneBody"), level: "info" });
+      try {
+        const updated = await mutateStore((data) => {
+          data.version = 2;
+          data.nextSeq = snap.nextSeq;
+          data.tasks = snap.tasks;
+          data.archived = snap.archived;
+        }, lang, { kind: "undo" });
+        if (updated) {
+          this.undoStack = popped.stack;
+          const rev = shared(REV_KEY) ?? this.lastRecordedRev;
+          this.applyLoadedStore(updated, undefined, cx, { rev, meta: { kind: "undo" } });
+          this.lastRecordedRev = rev;
+          this.lastRev = rev;
+          if (this.undoStack.length > 0) this.showUndoBanner(cx, 6_000);
+          else this.dismissUndoBanner(cx);
+          notify({
+            title: tr(lang, "undoDoneTitle"),
+            body: tr(lang, "undoDoneBody", { action: undoActionLabel(lang, entry) }),
+            level: "info",
+          });
+        }
+      } finally {
+        this.undoing = false;
+        if (!this.disposed) cx.notify();
       }
-      if (!this.disposed) cx.notify();
     });
   }
 
@@ -976,9 +1068,11 @@ export default class Kanban extends View {
     this.quickAddSaving = true;
     cx.spawn(async (cx) => {
       try {
+        const meta = { kind: "create", id: "" };
         const updated = await mutateStore((data) => {
           const now = Date.now();
           const id = `T-${data.nextSeq}`;
+          meta.id = id;
           data.nextSeq += 1;
           data.tasks.unshift({
             id,
@@ -996,10 +1090,10 @@ export default class Kanban extends View {
             createdAt: now,
             updatedAt: now,
           });
-        }, lang);
+        }, lang, meta);
         if (updated) {
           this.clearQuickAddDraft();
-          this.store = updated;
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
           cx.notify();
         }
       } finally {
@@ -1261,7 +1355,7 @@ export default class Kanban extends View {
         const res = moveOrReorderTask(data, taskId, targetCol, beforeTaskId);
         blocked = res.blocked;
         return res.changed;
-      }, lang);
+      }, lang, { kind: "move", id: taskId });
       if (blocked.length > 0) {
         notify({
           title: tr(lang, "warnBlockedTitle", { id: taskId }),
@@ -1270,7 +1364,10 @@ export default class Kanban extends View {
         });
       }
       if (updated) {
-        this.store = updated;
+        this.applyLoadedStore(updated, undefined, cx, {
+          rev: shared(REV_KEY) ?? null,
+          meta: { kind: "move", id: taskId },
+        });
         if (!this.disposed) cx.notify();
       }
     });
@@ -1299,14 +1396,16 @@ export default class Kanban extends View {
     cx.spawn(async (cx) => {
       let count = 0;
       let archivedTasks = [];
+      const meta = { kind: "archive", count: 0 };
       const updated = await mutateStore((data) => {
         archivedTasks = data.tasks.filter((t) => t.column === "done");
         count = archiveDoneTasks(data);
+        meta.count = count;
         return count > 0;
-      }, lang);
+      }, lang, meta);
       if (updated && count > 0) {
         for (const t of archivedTasks) closeLinkedTerminal(t);
-        this.store = updated;
+        this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
         notify({
           title: tr(lang, "archivedNoticeTitle"),
           body: tr(lang, "archivedNoticeBody", { count }),
@@ -1326,10 +1425,13 @@ export default class Kanban extends View {
       const updated = await mutateStore((data) => {
         restored = restoreArchivedTask(data, taskId);
         return Boolean(restored);
-      }, lang);
+      }, lang, { kind: "restore", id: taskId });
       this.archiveBusy = false;
       if (updated && restored) {
-        this.store = updated;
+        this.applyLoadedStore(updated, undefined, cx, {
+          rev: shared(REV_KEY) ?? null,
+          meta: { kind: "restore", id: taskId },
+        });
         notify({ title: tr(lang, "archiveRestored", { id: taskId }), level: "info" });
       }
       if (!this.disposed) cx.notify();
@@ -1345,10 +1447,13 @@ export default class Kanban extends View {
       const updated = await mutateStore((data) => {
         removed = removeArchivedTask(data, taskId);
         return removed;
-      }, lang);
+      }, lang, { kind: "archive_delete", id: taskId });
       this.archiveBusy = false;
       if (updated && removed) {
-        this.store = updated;
+        this.applyLoadedStore(updated, undefined, cx, {
+          rev: shared(REV_KEY) ?? null,
+          meta: { kind: "archive_delete", id: taskId },
+        });
         notify({ title: tr(lang, "archiveDeleted", { id: taskId }), level: "info" });
       }
       if (!this.disposed) cx.notify();
@@ -1372,13 +1477,15 @@ export default class Kanban extends View {
     this.confirmClearArchive = false;
     const lang = getLang();
     cx.spawn(async (cx) => {
+      const meta = { kind: "archive_clear", count: 0 };
       const updated = await mutateStore((data) => {
         if (data.archived.length === 0) return false;
+        meta.count = data.archived.length;
         data.archived = [];
-      }, lang);
+      }, lang, meta);
       this.archiveBusy = false;
       if (updated) {
-        this.store = updated;
+        this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
         notify({ title: tr(lang, "archiveCleared"), level: "info" });
       }
       if (!this.disposed) cx.notify();
@@ -1397,9 +1504,12 @@ export default class Kanban extends View {
         data.tasks.push(...starter);
         data.nextSeq = Math.max(data.nextSeq, 5);
         seeded = true;
-      }, lang);
+      }, lang, { kind: "starter", count: 4 });
       if (updated && seeded) {
-        this.store = updated;
+        this.applyLoadedStore(updated, undefined, cx, {
+          rev: shared(REV_KEY) ?? null,
+          meta: { kind: "starter", count: 4 },
+        });
         notify({ title: tr(lang, "starterNotice"), level: "info" });
         if (!this.disposed) cx.notify();
       }
@@ -1511,9 +1621,12 @@ export default class Kanban extends View {
         }
         if (chosenFolder) item.folder = chosenFolder;
         item.updatedAt = Date.now();
-      }, lang);
+      }, lang, { kind: "run", id: task.id });
       if (updated) {
-        this.store = updated;
+        this.applyLoadedStore(updated, undefined, cx, {
+          rev: shared(REV_KEY) ?? null,
+          meta: { kind: "run", id: task.id },
+        });
         if (!this.disposed) cx.notify();
       }
       if (overlayId) closeOverlay(overlayId);
@@ -1553,13 +1666,16 @@ export default class Kanban extends View {
         item.tabName = reviewTab;
         item.runCount = (item.runCount ?? 0) + 1;
         item.updatedAt = Date.now();
-      }, lang);
+      }, lang, { kind: "handoff", id: task.id });
       this.handoffBusy = false;
       if (!updated || !handedOff) {
         if (!this.disposed) cx.notify();
         return;
       }
-      this.store = updated;
+      this.applyLoadedStore(updated, undefined, cx, {
+        rev: shared(REV_KEY) ?? null,
+        meta: { kind: "handoff", id: task.id },
+      });
       this.expandDock();
       if (this.handoffOpenChanges && findNode(layout(), "inspector")) {
         run("layout.select", { stack: "inspector-body", child: "inspector-changes" });
@@ -1595,7 +1711,7 @@ export default class Kanban extends View {
       notify({ title: tr(lang, "worktreePromptCopied"), level: "info" });
     }
     this.worktreeBusy = true;
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       let linked = false;
       const updated = await mutateStore((data) => {
         const item = data.tasks.find((candidate) => candidate.id === task.id);
@@ -1603,10 +1719,13 @@ export default class Kanban extends View {
         linked = true;
         item.tabName = tabName;
         item.updatedAt = Date.now();
-      }, lang);
+      }, lang, { kind: "worktree", id: task.id });
       this.worktreeBusy = false;
       if (!updated || !linked) return;
-      this.store = updated;
+      this.applyLoadedStore(updated, undefined, cx, {
+        rev: shared(REV_KEY) ?? null,
+        meta: { kind: "worktree", id: task.id },
+      });
       if (overlayId) closeOverlay(overlayId);
       openOverlay({
         mod: "worktree",
@@ -1644,6 +1763,10 @@ export default class Kanban extends View {
     const overlayId = props()?.overlay;
 
     cx.spawn(async (cx) => {
+      const meta = {
+        kind: this.editingId ? (this.unlinkRequested ? "unlink" : "edit") : "create",
+        id: this.editingId ?? "",
+      };
       const updated = await mutateStore((data) => {
         const now = Date.now();
         if (this.editingId) {
@@ -1665,6 +1788,7 @@ export default class Kanban extends View {
           item.updatedAt = now;
         } else {
           const id = `T-${data.nextSeq}`;
+          meta.id = id;
           data.nextSeq += 1;
           const validDeps = this.dependsOn.filter((d) => data.tasks.some((x) => x.id === d));
           data.tasks.unshift({
@@ -1684,7 +1808,7 @@ export default class Kanban extends View {
             updatedAt: now,
           });
         }
-      }, lang);
+      }, lang, meta);
       this.saving = false;
       if (updated && overlayId) closeOverlay(overlayId);
       else cx.notify();
@@ -1711,7 +1835,7 @@ export default class Kanban extends View {
         data.tasks = data.tasks
           .filter((t) => t.id !== targetId)
           .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((d) => d !== targetId) }));
-      }, getLang());
+      }, getLang(), { kind: "delete", id: targetId });
       this.saving = false;
       if (updated) {
         closeLinkedTerminal(removedTask);
@@ -1735,7 +1859,7 @@ export default class Kanban extends View {
         item.priority = priority;
         item.updatedAt = Date.now();
         changed = true;
-      }, lang);
+      }, lang, { kind: "edit", id: task.id });
       if (updated && changed) {
         if (!this.disposed && overlayId) closeOverlay(overlayId);
       } else {
@@ -1755,7 +1879,7 @@ export default class Kanban extends View {
       const updated = await mutateStore((data) => {
         copy = duplicateTaskInStore(data, task.id);
         return Boolean(copy);
-      }, lang);
+      }, lang, { kind: "duplicate", id: task.id });
       if (updated && copy) {
         if (!this.disposed && overlayId) closeOverlay(overlayId);
       } else {
@@ -1778,7 +1902,7 @@ export default class Kanban extends View {
         item.tabName = "";
         item.updatedAt = Date.now();
         changed = true;
-      }, lang);
+      }, lang, { kind: "unlink", id: task.id });
       if (updated && changed) {
         if (!this.disposed && overlayId) closeOverlay(overlayId);
       } else {
@@ -1805,7 +1929,7 @@ export default class Kanban extends View {
         data.tasks = data.tasks
           .filter((t) => t.id !== task.id)
           .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((depId) => depId !== task.id) }));
-      }, getLang());
+      }, getLang(), { kind: "delete", id: task.id });
       if (updated && removed) {
         closeLinkedTerminal(removed);
         if (!this.disposed && overlayId) closeOverlay(overlayId);
@@ -4071,7 +4195,7 @@ export default class Kanban extends View {
           { keys: ["/"], labelKey: "shortcutSearch" },
           { keys: ["1 / 2 / 3"], labelKey: "shortcutWorkspaceModes" },
           { keys: ["c"], labelKey: "shortcutDensity" },
-          { keys: ["Ctrl/⌘ + Z"], labelKey: "shortcutUndoExternal" },
+          { keys: ["Ctrl/⌘ + Z"], labelKey: "shortcutUndo" },
           { keys: ["?"], labelKey: "shortcutOpenShortcuts" },
         ],
       },
@@ -4479,8 +4603,8 @@ export default class Kanban extends View {
     const key = String(e.key ?? "").toLowerCase();
     const ch = String(e.key_char ?? "");
 
-    if (mod && !shift && key === "z" && this.undoSnapshot) {
-      this.undoExternalUpdate(cx);
+    if (mod && !shift && key === "z" && this.undoStack.length > 0) {
+      this.undoLastChange(cx);
       cx.stop_propagation();
       return;
     }
@@ -4657,16 +4781,8 @@ export default class Kanban extends View {
     const doneCount = allTasks.filter((x) => x.column === "done").length;
     const archivedCount = this.store.archived?.length ?? 0;
 
-    const ext = this.externalNotice;
-    const extSummary = ext
-      ? [
-          ext.added > 0 ? `+${ext.added}` : null,
-          ext.updated > 0 ? `~${ext.updated}` : null,
-          ext.removed > 0 ? `-${ext.removed}` : null,
-        ]
-          .filter(Boolean)
-          .join(" · ") || tr(lang, "extReordered")
-      : "";
+    const ext = this.undoBanner;
+    const extLabel = ext ? undoBannerLabel(lang, ext, this.undoStack.length) : "";
 
     return v_flex()
       .id("kb-board-root")
@@ -5094,15 +5210,15 @@ export default class Kanban extends View {
                     .text_size(11)
                     .text_color(t.muted)
                     .truncate()
-                    .child(tr(lang, "extUpdatedSummary", { summary: extSummary })),
+                    .child(extLabel),
                 )
                 .child(
                   this.cardPillBtn(
                     t,
                     "kb-external-undo",
                     tr(lang, "undoBtn"),
-                    tr(lang, "undoExternalTip"),
-                    (_e, cx) => this.undoExternalUpdate(cx),
+                    tr(lang, "undoTip"),
+                    (_e, cx) => this.undoLastChange(cx),
                     { kind: "accent", h: 20, px: 8 },
                   ),
                 )
@@ -5112,7 +5228,7 @@ export default class Kanban extends View {
                     "kb-external-dismiss",
                     "mods/workspace-chrome/x.svg",
                     tr(lang, "dismissTip"),
-                    (_e, cx) => this.dismissExternalNotice(cx),
+                    (_e, cx) => this.dismissUndoBanner(cx),
                     { size: 22, iconSize: 11 },
                   ),
                 ),

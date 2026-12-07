@@ -63,6 +63,12 @@
       "words": "archive history done restore"
     },
     {
+      "title": "Kanban: Undo Last Change",
+      "command": "kanban.undo",
+      "group": "Kanban",
+      "words": "undo revert restore history ctrl z"
+    },
+    {
       "title": "Kanban: Switch Language (EN/中文)",
       "command": "kanban.lang",
       "group": "Kanban",

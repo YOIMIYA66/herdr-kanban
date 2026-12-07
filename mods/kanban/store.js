@@ -15,6 +15,7 @@ export const PRIORITIES = [
 
 export const VALID_COLUMNS = new Set(COLUMNS.map((c) => c.key));
 export const VALID_PRIORITIES = new Set(PRIORITIES.map((p) => p.key));
+export const MAX_UNDO_STEPS = 10;
 
 export function moveBoardSelection(columnsCards, currentTaskId, direction) {
   let current = null;
@@ -93,6 +94,40 @@ export function normalizeStore(parsed) {
   const nextSeq = Math.max(Number(parsed.nextSeq) || 1, maxNum + 1);
   sanitizeDependencies(tasks);
   return { version: 2, nextSeq, tasks, archived };
+}
+
+export function cloneStoreSnapshot(store) {
+  return normalizeStore(JSON.parse(JSON.stringify(store ?? emptyStore())));
+}
+
+export function hasStoreContentChanged(prevStore, nextStore) {
+  const canonical = (store) => {
+    const normalized = cloneStoreSnapshot(store);
+    return JSON.stringify({ nextSeq: normalized.nextSeq, tasks: normalized.tasks, archived: normalized.archived });
+  };
+  return canonical(prevStore) !== canonical(nextStore);
+}
+
+export function pushUndoEntry(stack, entry, limit = MAX_UNDO_STEPS) {
+  const current = Array.isArray(stack) ? stack : [];
+  if (!entry?.snapshot || typeof entry.snapshot !== "object") return current.slice();
+  if (entry.nextSnapshot && !hasStoreContentChanged(entry.snapshot, entry.nextSnapshot)) return current.slice();
+  const numericLimit = Number(limit);
+  const boundedLimit = Number.isFinite(numericLimit) ? Math.max(1, Math.floor(numericLimit)) : MAX_UNDO_STEPS;
+  const nextEntry = {
+    snapshot: cloneStoreSnapshot(entry.snapshot),
+    kind: String(entry.kind || "change"),
+    id: String(entry.id || ""),
+    count: Number.isFinite(Number(entry.count)) ? Number(entry.count) : 0,
+    diff: entry.diff && typeof entry.diff === "object" ? entry.diff : null,
+    at: Number.isFinite(entry.at) ? entry.at : Date.now(),
+  };
+  return [...current, nextEntry].slice(-boundedLimit);
+}
+
+export function popUndoEntry(stack) {
+  if (!Array.isArray(stack) || stack.length === 0) return { entry: null, stack: [] };
+  return { entry: stack[stack.length - 1], stack: stack.slice(0, -1) };
 }
 
 // Drops self, dangling, duplicate, and cycle-forming dependsOn edges in task order.

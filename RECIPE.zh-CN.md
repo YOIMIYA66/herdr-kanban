@@ -1,6 +1,6 @@
 # Kanban（任务看板）
 
-为 Herdr Desktop 打造的纯原生 GPUI 任务看板与堆叠式实时终端停靠栏，支持自动发现已安装 Agent、DAG 前置依赖防环、任务与终端生命周期联动清理，以及中英双语实时切换。
+为 Herdr Desktop `0.1.20`（`hc 0.1.23`）打造的纯原生 GPUI 任务看板与一体融合实时终端面板，支持自动发现已安装 Agent、DAG 前置依赖防环、完整键盘导航、快速查看 / 评审交接 / 归档、10 步撤销栈、任务与终端生命周期联动清理，以及中英双语实时切换。
 
 ![Kanban](preview.png)
 
@@ -10,60 +10,92 @@
 
 窗口自上而下分为三段（`titlebar: "none"`，macOS 预留 `traffic_lights: [12, 16]`，完全继承 `settings.json` 的深/浅色 `theme()` 与字体，纯实心层级，不使用 `window_blur` 磨砂玻璃）：
 
-1. **顶部栏**（`52px`，`chrome`，`window_drag: true`）：
-   - 左侧：三竖条 `accent` 徽标、空间快切按钮（`<空间名> ▾`，弹出空间切换菜单，含「打开项目目录…」、「新建空白空间」以及多机场景下按需显示的远程机器角标）、iOS 风格实体分段空间筛选（`全部空间 / 当前空间`）、实体分段优先级筛选（`全部 / 高 / 中 / 低`）。
-   - 右侧：内联实时搜索框（`156px`）、`EN / 中` 实时切换按钮、极简纯单色四角星芒「AI 规划与整理」图标按钮（`mods/kanban/sparkle.svg`）、主操作按钮 `+ 新建任务`（`solid` / `solid_foreground`）、返回 `主界面` 按钮、设置图标，以及 Windows/Linux 原生窗口控制按钮（`window()?.buttons`）。macOS 无系统标题栏且非全屏时，左侧自动留白 `(traffic_lights[0] + 66) / zoom` px。
-2. **四列看板区**（`weight: 58`，`min: 180px`，`canvas`）：
+1. **顶部栏**（`kanban-header`，`52px`，`chrome`，`window_drag: true`，底部 `1px` 边线）：
+   - 左侧：三竖条 `accent` 徽标与空间切换按钮（高 `28px`，`rounded(7)`），显示当前空间的标记、名称、可选的机器标签与箭头。标记随 **空间标记** 选项显示为状态色点或字母；当 Herdr 报告 WSL 发行版且当前空间为本地空间时，追加 `WSL · <发行版>` 标签。
+   - 中部：iOS 风格实体分段空间筛选（`全部空间 / 当前空间`）与实体分段优先级筛选（`全部 / 高 / 中 / 低`）。**动效** 为 `Smooth` 时，两组控件均由原生 GPUI 弹性驱动滑动陶瓷滑块。
+   - 右侧：内联实时搜索框（带清除按钮）、`EN / 中` 实时切换按钮、极简纯单色四角星芒「AI 规划与整理」图标按钮（`mods/kanban/sparkle.svg`）、主操作按钮 `+ 新建任务`、返回 `主界面` 按钮、设置图标，以及 Windows/Linux 原生窗口控制按钮（`window()?.buttons`）。macOS 无系统标题栏且非全屏时，左侧自动留白 `(traffic_lights[0] + 66) / zoom` px。
+   - 底边：横贯顶栏的 `2px` 完成度细线。宽度对应当前已完成任务的占比；未全部完成时为 `accent` 色，全部完成后变为 `ansi2`（翠绿色）。
+2. **四列看板区**（`kanban-board`，`weight: 58`，`min: 180px`，`canvas`，`focusable: true`）：
    - 四等分实心凹槽列（`rounded(14)`，`chrome` 底色 + `1px` `border`，列间距 `12px`）：**待办**（`dim`）、**进行中**（`working`）、**待评审**（`accent`）、**已完成**（`ansi2`），每列独立滚动并展示零位移计数徽章（`min_w(20)`）。
-   - 仅 **待办** 列头提供 `+` 按钮，点击原地展开单行内联极速录入框（回车建卡并保持聚焦、`square-pen` 可带草稿转完整编辑器、`Esc` 收起）；**已完成** 列头在有已完成任务时显示二次确认归档图标（`archive.svg`）。
+   - 仅 **待办** 列头提供 `+` 按钮，点击原地展开单行内联极速录入框（回车建卡并保持聚焦、`square-pen` 可带草稿转完整编辑器、`Esc` 收起）；**已完成** 列头在存在归档项时显示归档历史图标（`clock.svg`），在存在已完成任务时显示二次确认归档图标（`archive.svg`）。
+   - 看板完全为空时（无任务、无归档、无搜索词），`待办` 列显示一张 **欢迎卡片**：*开启 Agent 工作流*，提供 **使用 AI 扫描此仓库** 与 **载入 4 项示例任务**。
    - 任务卡片（同心圆角 `rounded(10)`，`surface` 底色，悬停抬升至 `raised`，`1px` 细边框，拖拽手势 `cursor_grab` / `cursor_grabbing`，支持 **标准 / 紧凑** 双密度）：
-     - 第一行：任务编号（`T-1`）、静音执行器标识（`Claude Code`、`Codex`、`终端 Shell` 等）、紧凑态下按需显示的远程机器角标，右侧为实时运行状态（`待你确认`、`执行中` 旋转图标、`回合结束`、`空闲就绪`、`启动中`、`终端未关` 或实际程序名）并附带来自原生 `TabInfo.working_since` / `changed_at` 的实时耗时（`· <1m`、`· 4m`、`· 2h`）。
+     - 第一行：任务编号（`T-1`）、静音执行器标识（`Claude Code`、`Codex`、`终端 Shell` 等）、紧凑态下按需显示的远程机器标签，右侧为实时运行状态（`待你确认`、`执行中` 旋转图标、`回合结束`、`空闲就绪`、`启动中`、`终端未关` 或实际程序名）并附带来自原生 `AgentInfo.since` / `TabInfo.working_since` / `changed_at` 的实时耗时（`· <1m`、`· 4m`、`· 2h`）。`Smooth` 动效下，阻塞态状态点带缓慢呼吸脉冲。
      - 第二行：`3×14px`（紧凑态 `3×12px`）圆角优先级色标（`blocked / working / idle`，已完成列为 `ansi2`）配半粗体标题。
-     - 第三行（按需显示）：存在未完成前置时显示红色 `等待前置：T-x`（紧凑态依然保留）；否则显示截断备注（紧凑态折叠）、多空间「全部空间」视图下的空间名，以及按需显示的远程机器角标（`space.machine`）。
-     - 第四行：左侧静音悬停图标（`<`、`>`、编辑），右侧场景化动作按钮（`启动 / 重跑 / 聚焦 / 阻塞`；仅在 `blocked` 阻塞态额外提供原生 `速览` 按钮调用 `run("terminal.peek")`；进行中回合结束时额外给出 `送审`；`已完成` 卡片显示 `重开`，若残留终端则显示警示态 `关终端`）。
-   - 看板底边状态条（不推动列内容产生位移）：存在未关联卡片的运行中 Agent 时显示 `32px` **未绑定 Agent** 条；当 `watchFolder(appHome())` 检测到外部或 AI 更新 `kanban-tasks.json` 时，显示 `30px` **外部更新提示条**（`看板已由外部更新（+N · ~M） · 撤销 · ×`）。
-3. **堆叠式实时终端停靠栏**（`workspace`，`weight: 42`，`min: 52px`，`padding: [8, 14]`）：
-   - `38px` 圆角停靠栏顶条（`chrome`，`rounded(10)`）：左侧实时状态点与终端计数徽章（`N 运行中` 或 `当前 X · 全部 Y`）；中间横向堆叠当前空间的所有终端标签（含状态点/旋转图标、程序图标、标题与内联 `×` 关闭）；右侧控制组（`+` 启动菜单、右侧分屏、`标准 / 紧凑` 卡片密度图标、以及三态工作区分段切换：`看板 / 分屏 / 终端`，对应 `54px` 收起 / `58:42` / `28:72`）。
-   - 下方为 `content: { tab: "active" }` 终端窗格（`10px` 圆角、`30px` 顶栏显示程序图标、名称、可选 Git 分支、`cwd`、实时状态、放大与关闭按钮）。收起时隐藏 `live-terminals` 并将 `workspace` 缩至 `54px`，把约 90% 纵向空间让给看板。
+     - 第三行（按需显示）：存在未完成前置时显示红色 `等待前置：T-x`（紧凑态依然保留）；**阻塞卡片预览** 为 `On` 且阻塞卡片已关联终端时，直接显示终端最新一行输出；否则显示截断备注（紧凑态折叠）、多空间「全部空间」视图下的空间名，以及按需显示的远程机器标签（`space.machine`）。
+     - 第四行：左侧静音悬停图标（`<`、`>`、编辑），右侧场景化动作按钮（`启动 / 重跑 / 聚焦 / 阻塞`；仅在 `blocked` 阻塞态额外提供原生 `速览` 按钮调用 `run("terminal.peek")`；进行中回合结束时额外给出 `送审`；`已完成` 卡片显示 `重开`，若残留终端则显示警示态 `关终端`）。悬停、选中与聚焦的卡片以 `shadow_2xs` / `shadow_xs` 轻微抬起。
+   - 看板底边状态条（不推动列内容产生位移）：存在未关联卡片的运行中 Agent 时显示 `32px` **未绑定 Agent** 条；任意改动后显示 `32px` **撤销** 条（如 `移动任务 · 可撤销 2 步 · 撤销 · ×`，或 `看板已由外部更新（+N · ~M） · 撤销 · ×`）。提示条会自动消失（本地 8 秒、外部更新 15 秒），撤销栈不受影响。
+3. **工作区**（`workspace`，`weight: 42`，`min: 52px`，`padding: [8, 14]`，`gap: 8`）：
+   - `38px` 停靠栏顶条（`workspace-title`，`chrome`，`radius: 10`，`1px` `border`）：左侧实时状态点与终端计数徽章（`N 运行中` 或 `当前 X · 全部 Y`），有 Agent 阻塞时额外显示 `待你确认 · N` 快捷标签，点击可速览下一个阻塞终端；中间横向堆叠当前空间的所有终端标签（含状态点/旋转图标、程序图标、标题与内联 `×` 关闭）；右侧控制组（`+` 启动菜单、右侧分屏、`文件` 抽栏、`变更` 抽栏、`标准 / 紧凑` 卡片密度图标、以及三态工作区分段切换：`看板 / 分屏 / 终端`）。
+   - 顶条下方是 **Seamless Fused Sheet**（`dock-sheet`，一个 `row`，`11px` 外圆角，外部透出 `canvas`）：
+     - `live-terminals`：`content: { tab: "active" }`。窗格之间以 `1px` 细线分隔；聚焦窗格带 `1px` `accent` 轮廓，非聚焦窗格覆盖 `0.14` 淡化层（**非活动窗格淡化** 为 `Off` 时取消）。每个窗格的 `32px` 头部由 Kanban Mod 渲染（`role: "pane"`），并启用 `program_background: true`：头部取程序色作为底色，并动态计算符合 WCAG 的文字墨色。
+     - `inspector`（`348px`，默认隐藏）：一个堆栈容器，内嵌 Herdr 原生无边框 **文件** 与 **变更** 面板（`{ "mod": "files", "props": { "bare": true } }` 与 `{ "mod": "changes", "props": { "bare": true } }`），与终端区仅隔一条 `1px` 分隔线。
+   - 收起时隐藏 `live-terminals` 并将 `workspace` 缩至 `54px`，把约 90% 纵向空间让给看板。
+
+### Settings › Look 选项
+
+布局声明 6 项原生选项，Mod 通过 `layoutOptions()` 读取：
+
+| 选项 | 可选值 | 默认 | 效果 |
+|---|---|---|---|
+| 窗格间距（Pane gaps） | `Seamless` / `4` / `8` / `12` | `Seamless` | `4`–`12` 会把面板、窗格与检查抽栏改为 `canvas` 底色上的 `11px` 圆角卡片，并应用所选间距，不再是一张融合面板。 |
+| 非活动窗格淡化（Inactive pane fade） | `Subtle` / `Off` | `Subtle` | `Off` 会把 `pane.veil` 设为 `0`。 |
+| 空间标记（Space marks） | `Color` / `Letter` | `Color` | 空间标记渲染为状态色点或字母。 |
+| 卡片密度（Card density） | `Comfortable` / `Compact` | `Comfortable` | 默认卡片密度；停靠栏的切换按钮仍可实时覆盖。 |
+| 动效（Motion） | `Smooth` / `Reduced` | `Smooth` | `Smooth` 启用 GPUI 弹性动效与脉冲；`Reduced` 让过渡瞬时完成。 |
+| 阻塞卡片预览（Blocked card preview） | `On` / `Off` | `On` | 在已关联终端的阻塞卡片上显示终端最新一行输出。 |
 
 ## 交互与逻辑行为
 
-- **本地纯 JSON 持久化与 `watchFolder` 实时热更新**：任务与归档记录通过带 3 次 CAS 重试的 `readTextFile` / `writeTextFile` 原子保存到 `${appHome()}/kanban-tasks.json`（`version: 2`）。原生 `watchFolder(appHome())` 实时监听外部或 AI 对看板文件的改动（通过 FNV-1a 内容指纹精准忽略自身 UI 写入），载入时经 `sanitizeDependencies` 自动剥离悬空与环依赖，遇到损坏 JSON 时保留上次有效状态且绝不覆写磁盘，并在内存中保留上一版快照支持底边 **一键撤销**（零额外落盘文件）。
-- **纯原生「AI 规划与整理」**：点击顶栏纯单色四角星芒图标打开 iOS 实体弹窗（`拆解需求 / 整理看板 / 扫描项目`），调用原生 `tab.new` 在底部停靠栏启动本机任意已装 Agent，附带严谨的 v2 Schema 与安全规则指令直接维护 `kanban-tasks.json`（零网络、零 `exec`、零额外 API Key），执行透明可控，保存即热更新。
+- **本地纯 JSON 持久化与 `watchFolder` 实时热更新**：任务与归档记录通过带 3 次 CAS 重试的 `readTextFile` / `writeTextFile` 原子保存到 `${appHome()}/kanban-tasks.json`（`version: 2`）。原生 `watchFolder(appHome())` 实时监听外部或 AI 对看板文件的改动（通过 FNV-1a 内容指纹精准忽略自身 UI 写入），载入时经 `sanitizeDependencies` 自动剥离悬空与环依赖，遇到损坏 JSON 时保留上次有效状态且绝不覆写磁盘。
+- **10 步统一撤销栈（`Ctrl/⌘ + Z`，`kanban.undo`）**：每次有效看板改动都会把深拷贝的 `{ snapshot, kind, id, count, diff, at }` 条目压入内存栈，上限为 `MAX_UNDO_STEPS = 10`（`pushUndoEntry` 经 `hasStoreContentChanged` 自动跳过无变化写入）。撤销栈只存在于看板视图：经由 `shared()` 传递的仅有 `{ rev, kind, id, count }` 元数据，任何数据快照都不会写入 `shared.json`。撤销时通过同一写入路径恢复上一份快照，写入失败则保留栈条目，且绝不会关闭运行中的终端。关闭撤销提示条或让其自动消失，都不会清空撤销栈。
+- **键盘导航**：看板聚焦时，`↑ ↓ ← →` / `h j k l` 在二维网格中移动选中项（`moveBoardSelection`），目标列通过 `ScrollHandle.scroll_to_item` 保证卡片可见。`Shift + ← / →` 让所选卡片跨阶段移动，`Enter` 启动或聚焦（`已完成` 卡片则打开编辑器），`Space` 打开快速查看，`p` 速览阻塞终端，`e` 编辑，`n` 切换快速添加，`a` 打开 AI 规划器，`/` 聚焦搜索，`1 / 2 / 3` 切换工作区模式，`c` 切换密度，`?` 打开快捷键面板，`Esc` 清除选择。内联快速添加输入框聚焦期间暂停看板快捷键。
+- **锚定式空间切换器**：点击空间按钮打开 `kind: "popup"`、`frame: "none"` 的浮层，位置由按钮绘制时的 `e.bounds` 计算（`computeSpacePickerLayout`），因此卡片正好悬挂在顶栏正下方、互不遮挡；缺少 bounds 时回退到考虑缩放与交通灯的默认位置。展开期间，触发按钮带 `accent` 边框并显示 `mods/kanban/chevron-up.svg`。再次点击触发按钮即关闭；列表超过 6 行可滚动；支持 `↑/↓/j/k/Enter/Esc` 导航。条目列出全部空间，外加「打开项目目录…」与「新建空白空间」。
+- **快速查看（`role: "quick-look"`）**：`560×520` 弹窗，显示任务标题、状态、执行器与优先级；提示词备注经 `TextView.markdown(...).raw_html(false)` 渲染；`等待前置` / `解锁后续` DAG 依赖标签可点击，并提供 `返回` 控件；关联终端时显示 6 行实时快照（`terminalRows()`、`extractTerminalTailLines`，等宽 `font_family`），并提供 `发送 Esc`、`发送 Enter`（`run("terminal.send_key", ...)`），阻塞终端额外提供 `速览`。
+- **评审交接（`role: "handoff"`）**：`460×370` 弹窗，自动预选一个与任务构建者不同的已安装 Agent，可填写补充关注点，并可选择同时打开 `变更` 抽栏。确认后卡片移入 `待评审`、切换执行器，并以 `buildReviewTabName` 命名打开评审标签页，提示词由 `buildReviewerPrompt` 生成。
+- **Worktree 启动**：位于卡片右键菜单。有提示词时先复制到剪贴板，在卡片上关联标签页名称，再调用 `openOverlay({ mod: "worktree", ... })`，分支名由 `buildWorktreeBranchName` 生成。全程不调用 `exec`。
+- **归档浏览器（`role: "archive"`）**：`540×470` 弹窗，支持实时搜索（`filterArchivedTasks`）、一键 **恢复** 到 `待办`（`restoreArchivedTask`）、单条删除（`removeArchivedTask`）与二次确认清空。
+- **任务编辑器（`role: "editor"`）**：标题、备注、优先级、执行器、空间、目录与依赖。把文件拖入编辑器（`.on_drop()`）会把规范化、去重后的工作区相对路径追加到提示词（`appendDroppedPathsToPrompt`）。
+- **纯原生「AI 规划与整理」（`role: "ai-planner"`）**：点击顶栏纯单色四角星芒图标打开弹窗（`拆解需求 / 整理看板 / 扫描项目`），调用原生 `tab.new` 在底部停靠栏启动本机任意已装 Agent，附带严谨的 v2 Schema 与安全规则指令直接维护 `kanban-tasks.json`（零网络、零 `exec`、零额外 API Key）。Agent 写入文件后看板立即热更新，且该改动可撤销。
 - **规范化状态机与 DAG 依赖**：
   - 新建任务统一进入 `todo`（待办）。
   - 编辑依赖时自动阻止直接和传递环依赖（`wouldCycle`）。
   - 前置依赖未全部进入 `done`（已完成）前，禁止启动或拖入 `in_progress`（进行中）。
-- **跨列与同列拖拽**：按住卡片拖向其他列松开即可跨列流转；拖到同列或异列另一张卡片上方时会画出 `2px` `accent` 插入指示线，松开即插到该卡片之前。双击卡片打开编辑弹窗。
+- **跨列与同列拖拽**：指针移动超过 `5px`（`hasExceededDragDeadzone`）后拖拽才真正启动；`.on_window_mouse_move` / `.on_window_mouse_up` 保证指针离开看板后也不会残留拖拽状态。按住卡片拖向其他列松开即可跨列流转；拖到同列或异列另一张卡片上方时会画出 `2px` `accent` 插入指示线，松开即插到该卡片之前。双击卡片打开编辑弹窗；右键打开卡片上下文菜单（`role: "card-menu"`）。
 - **零配置自动发现执行器**：通过 `knownAgents()`（首帧优先读 `shared("new-menu.agents")` 缓存）自动列出本机全部已安装 Agent 与内置 `Shell`。点击 **启动** 自动展开终端停靠栏、创建名为 `<id> <短标题>` 的标签页并带入该执行器的 `run` 参数；填写了备注/提示词时作为首条任务指令发送，留空则纯交互式打开；`todo` 卡片自动流转到 `in_progress`（名称含 `review` 的执行器流转到 `in_review`）。编辑弹窗提供 **解绑终端**，支持同一卡片换角色重跑。
-- **三源实时状态**：按 `spaceId` 隔离联合查询 `agents()`、`panes()`、`terminals()`，避免跨空间任务号冲突。OSC 7501 的 `done` 仅显示为 **回合结束**，绝不自动把任务标为 **已完成**。
+- **三源实时状态**：按 `spaceId` 隔离联合查询 `agents()`、`panes()`、`terminals()`，避免跨空间任务号冲突。OSC 7501 的 `done` 仅显示为 **回合结束**，绝不自动把任务标为 **已完成**。看板同时调用 `setBadge`（阻塞 Agent 数量）与 `setWindowTitle`（如 `Herdr Kanban · 2 待确认 · 1 执行中`），关闭时两者一并清除。
 - **任务 ↔ 终端生命周期清理**：
   - 删除含运行中终端的任务时，二次确认提示 **删除并关终端**，确认后安全关闭对应标签（若为该空间最后一个标签，会先建一个空白标签保住工作空间）。
   - 归档已完成任务时，自动关闭归档任务关联的残留终端。
-- **可绑定 Mod 命令（`nextCommand()`）**：`kanban.new`、`kanban.ai_plan`、`kanban.search`、`kanban.toggle_dock`、`kanban.lang`。
+- **可绑定 Mod 命令（`nextCommand()`）**：即 `mods/kanban/mod.json` 中声明的全部 12 条命令：`kanban.new`、`kanban.ai_plan`、`kanban.search`、`kanban.spaces`、`kanban.toggle_changes`、`kanban.toggle_files`、`kanban.shortcuts`、`kanban.toggle_dock`、`kanban.toggle_density`、`kanban.archive`、`kanban.undo`、`kanban.lang`。
 
 ## 组成与技术依赖
 
-- **布局文件**（`layouts/kanban.json`）：根节点 `column`，设置 `titlebar: "none"`、`traffic_lights: [12, 16]`、`preview: "mods/kanban/preview.svg"`，包含 `kanban-header`、`kanban-board`、`workspace`（`workspace-title` + `live-terminals`）三个子节点。
+- **布局文件**（`layouts/kanban.json`）：根节点 `column`，设置 `titlebar: "none"`、`traffic_lights: [12, 16]`、`preview: "mods/kanban/preview.svg"`，声明 6 项 `options`（`pane_gaps`、`pane_veil`、`space_marks`、`card_density`、`motion`、`blocked_preview`），包含 `kanban-header`、`kanban-board`、`workspace`（`workspace-title` + `dock-sheet`，后者内含 `live-terminals` 与 `inspector`）三个子节点。
 - **单 Mod 三模块拆分**（`mods/kanban/`）：
-  - `main.js`：统一 `View`，按 `props().role` 分发 `header`、`space-picker`、`terminals`、`pane`、`editor`、`ai-planner` 及默认看板视图。
-  - `store.js`：零运行时依赖纯业务逻辑（数据归一化、外部依赖自动破环 `sanitizeDependencies`、DAG 防环、阻塞校验、跨列/同列移序、筛选、归档、耗时格式化、内容指纹/差异统计、AI 规划提示词构造）。
-  - `i18n.js`：英文（`en`）与简体中文（`zh`）双语词典。
-  - `mod.json`：`{ "place": "none" }`，配套 `preview.svg` 与单色四角星芒 `sparkle.svg`。
-- **调用的 Herdr API**：`agents`、`spaces`、`panes`、`terminals`、`focused`、`props`、`run`、`theme`、`window`、`layout`、`settings`、`knownAgents`、`openOverlay`、`closeOverlay`、`pickFolder`、`setAgentOrder`、`appHome`、`readTextFile`、`writeTextFile`、`watchFolder`、`shared`、`setShared`、`checking`、`notify`、`nextCommand`。
-- **安全边界**：零网络请求（无 `fetch`、`WebSocket`）、零外部命令执行（无 `exec`、`hc`）、零第三方依赖，仅读写 `${appHome()}/kanban-tasks.json`。
+  - `main.js`：统一 `View`，按 `props().role` 分发 `header`、`space-picker`、`card-menu`、`terminals`、`pane`、`editor`、`ai-planner`、`quick-look`、`handoff`、`archive`、`shortcuts`，默认为 `board` 看板视图。
+  - `store.js`：零运行时依赖纯业务逻辑（数据归一化 `normalizeStore`、外部依赖自动破环 `sanitizeDependencies`、DAG 防环 `wouldCycle`、阻塞校验 `unmetDepsOf` / `canMoveTask`、跨列/同列移序 `moveOrReorderTask`、二维选择 `moveBoardSelection`、筛选、归档、撤销栈 `pushUndoEntry` / `popUndoEntry` / `cloneStoreSnapshot` / `hasStoreContentChanged`、拖拽死区、复制任务、耗时格式化、内容指纹/差异统计、AI 规划提示词、评审交接、Worktree 分支名、归档检索/恢复/删除、示例任务、拖入文件路径、终端尾部行提取、空间切换器定位、分段滑块几何、完成度、窗格头墨色、空间标记、窗口标题、看板活动汇总）。
+  - `i18n.js`：英文（`en`）与简体中文（`zh`）双语词典（`DICT`、`tr`、`normalizeLang`）。
+  - `mod.json`：`{ "place": "none", "focusable": true }` 与 12 条命令的 `palette`；配套资源包括 `preview.svg`（`Settings › Look` 缩略图）以及采用 `currentColor` 的纯单色图标 `sparkle.svg`、`chevron-up.svg`。
+- **依赖导入**：
+  - `gpui-kit`：`View`、`div`、`svg`、`image`。
+  - `gpui-base`：`h_flex`、`v_flex`、`InputState`、`Input`、`TextareaState`、`Textarea`、`ScrollHandle`、`TextView`。
+  - `herdr`：`agents`、`spaces`、`panes`、`terminals`、`focused`、`props`、`run`、`theme`、`window`、`layout`、`settings`、`knownAgents`、`openOverlay`、`closeOverlay`、`pickFolder`、`setAgentOrder`、`appHome`、`readTextFile`、`writeTextFile`、`shared`、`setShared`、`checking`、`notify`、`nextCommand`、`watchFolder`、`setBadge`、`setWindowTitle`、`layoutOptions`、`home`、`terminalRows`。
+- **安全边界**：零网络请求（无 `fetch`、`WebSocket`）、零外部命令执行（无 `exec`、`hc`）、零第三方依赖，`mods/kanban/*.js` 与自定义单色图标 SVG 中不出现静态 `#hex` 颜色字面量，且仅读写 `${appHome()}/kanban-tasks.json`。
 
 ## 注意事项
 
-- **不越界执行外部命令**：Git Worktree、Diff 查看与 PR 操作由 Herdr 原生面板/菜单承担，本 Mod 不调用 `exec()`。
-- **不覆盖快捷键**：安装脚本不修改用户 `keys.json`；需要快捷键可手动绑定 `layout.switch:kanban` 与 `kanban:*` 命令。
-- **命名冲突**：若本机已有同名 `kanban` 布局或 Mod，安装前需同步重命名 `layouts/kanban.json`、`mods/kanban/` 及布局内的 `mod` / `preview` 引用。
+- **不越界执行外部命令**：Git Worktree、Diff 查看与 PR 操作由 Herdr 原生对话框与面板承担，本 Mod 不调用 `exec()`。
+- **不覆盖快捷键**：安装脚本不修改用户 `keys.json`；需要快捷键可手动绑定 `layout.switch:kanban` 与任意 `kanban:*` 命令。
+- **命名冲突**：若本机已有同名 `kanban` 布局或 Mod，安装前需同步重命名 `layouts/kanban.json`、`mods/kanban/` 及布局内的 `mod` / `preview` 引用。安装脚本会先把旧版本备份到 `backups/kanban-<时间戳>/`。
 - **静态检查保护**：所有文件读写、`knownAgents()` 与 `nextCommand()` 循环均受 `if (checking()) return;` 守卫，确保 `herdr-app check` 无副作用通过。
+- **撤销仅存于内存**：重新加载布局或重启 Herdr 会清空撤销栈。除 `kanban-tasks.json` 外不会持久化任何内容。
 
 ## 验收标准
 
 - `herdr-app check mods/kanban` 返回退出码 `0`，无报错或警告。
-- `node --test tests/store.test.mjs` 全部通过（中英词典键对齐、v1→v2 迁移、DAG 防环、依赖阻塞、同列重排、搜索筛选、已完成归档）。
-- 新建任务落入 **待办**；跨列与同列拖拽在重启 Herdr 后仍从 `kanban-tasks.json` 正确恢复。
-- 启动任务后在底部堆叠停靠栏打开对应终端并实时同步状态；删除任务或归档已完成时自动安全关闭关联终端且不误关宿主空间。
-- 切换 `EN / 中`、切换深/浅主题、折叠/展开停靠栏、切换回 `main` 再切回均正常渲染且无 `*.error` 文件。
+- `node --test tests/store.test.mjs` 全部 54 项测试通过（中英词典键对齐、v1→v2 迁移、DAG 防环、依赖阻塞、二维选择、同列重排、搜索筛选、已完成归档、统一撤销栈、拖拽死区、评审交接辅助函数、示例任务、归档恢复、拖入文件路径、布局与清单契约）。
+- 新建任务落入 **待办**；跨列与同列拖拽在重启 Herdr 后仍从 `kanban-tasks.json` 正确恢复；`Ctrl/⌘ + Z` 可还原移动且不影响运行中的终端。
+- 启动任务后在一体融合面板中打开对应终端并实时同步状态；删除任务或归档已完成时自动安全关闭关联终端且不误关宿主空间。
+- `Space` 打开快速查看，`?` 打开快捷键面板，空间切换器正好在触发按钮正下方展开。
+- 切换 `EN / 中`、切换深/浅主题、切换全部 6 项 `Settings › Look` 选项、折叠/展开终端停靠栏、切换回 `main` 再切回均正常渲染且无 `*.error` 文件。
