@@ -35,7 +35,7 @@ Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero
   <tr>
     <td width="50%" valign="top">
       <strong>Persistent Task Flow + DAG Guardrails</strong><br />
-      Tasks outlive agent sessions across <code>Todo → In Progress → In Review → Done</code>, with cycle-safe dependencies, drag reorder, and a 10-step <code>Ctrl/⌘ + Z</code> undo stack.
+      Tasks outlive agent sessions across <code>Todo → In Progress → In Review → Done</code>, with cycle-safe dependencies, drag reorder, and a 10-step undo/redo stack.
     </td>
     <td width="50%" valign="top">
       <strong>CI-Enforced Zero Network &amp; Zero <code>exec</code></strong><br />
@@ -78,20 +78,20 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 - **Disciplined 4-column board + inline quick-add**: `Todo` → `In Progress` → `In Review` → `Done`. Click `+` in `Todo` (or press `n`) for rapid single-line capture (`Enter` creates and keeps focus; `square-pen` promotes draft text to the full editor), and archive completed items with 2-step **Archive Done**.
 - **Cross-column &amp; same-column drag-and-drop**: Drag cards across lanes or drop above another card in the same lane to reprioritize, with a `5px` drag deadzone so clicks never turn into accidental drags, window-wide mouse-up safety, and tactile `.cursor_grab` / `.active` press feedback.
 - **DAG dependency guardrails**: Prevents direct or transitive cycles when linking upstream tasks, automatically sanitizes external/AI dependency edits on reload, and blocks starting or moving a task into `In Progress` until dependencies reach `Done`.
-- **10-step unified Undo (`Ctrl/⌘ + Z` / `kanban.undo`)**: One in-memory stack covers moves, drags, reorders, create, edit, delete, duplicate, unlink, archive, restore, starter tasks, reviewer handoffs, worktree launches, runs, and external `watchFolder` updates. Dismissing the Undo strip does not clear the stack, and undo never closes a running terminal.
+- **10-step unified Undo / Redo (`Ctrl/⌘ + Z` · `Ctrl/⌘ + Shift + Z` / `Ctrl + Y`)**: One in-memory stack covers moves, drags, reorders, create, edit, delete, duplicate, unlink, archive, restore, starter tasks, clearing samples, reviewer handoffs, worktree launches, runs, and external `watchFolder` updates — naming the exact task ID or batch count in the strip. Dismissing the strip does not clear the stack, failed writes keep entries intact, and undo/redo never closes a running terminal.
 
 ### Keyboard-First Control
 - **Full 2D keyboard navigation**: Move between cards with `↑ ↓ ← →` or `h j k l` (columns auto-scroll to the selection), step a card across lanes with `Shift + ← / →`, and press `Enter` to run or focus, `Space` for Quick-Look, `p` to peek a blocked terminal, and `e` to edit.
-- **Board-level keys**: `n` quick-add, `a` AI Plan &amp; Organize, `/` search, `1 / 2 / 3` workspace mode, `c` card density, `?` for the built-in shortcuts dialog, and `Esc` to clear the selection or close. Right-click any card for its context menu.
-- **Anchored Space switcher**: The dropdown opens directly below the header Space button with a smooth downward spring, never covering the header, supports `↑/↓/j/k/Enter/Esc`, and scrolls past 6 visible rows.
+- **Board-level keys &amp; context menu**: `n` quick-add, `a` AI Plan &amp; Organize, `/` search (`Esc` clears query and returns focus to the board; expands smoothly while focused), `1 / 2 / 3` workspace mode, `c` card density, `?` for the built-in shortcuts dialog, and `Esc` to clear the selection or close. Right-click any card for an elevated spring-unfolding context menu supporting `↑/↓/j/k/Enter/Esc`.
+- **Anchored Space switcher**: The dropdown opens directly below the header Space button with a smooth downward spring, never covering the header, displays quiet open-task counts per Space, supports `↑/↓/j/k/Enter/Esc`, and scrolls past 6 visible rows.
 
 ### Multi-Agent Flow
 - **Quick-Look (`Space`)**: A Finder-style preview of any card with rendered prompt notes, clickable `Waiting on` / `Unblocks` dependency chips (with back-navigation), a 6-line live terminal snapshot, and safe `Send Esc` / `Send Enter` plus `Peek` for blocked terminals.
 - **1-click Reviewer handoff**: Pre-selects a different installed agent, optionally opens the `Changes` diff drawer, and launches a structured review tab for the task.
 - **Native Git Worktree launch**: Opens Herdr's own `worktree` dialog (zero `exec`), copies the task prompt to the clipboard, and links the new tab name to the card.
 - **Archive Browser &amp; Restore**: Search archived tasks, restore any of them to `Todo` in one click, delete single items, or clear all with a 2-click confirmation.
-- **First-run welcome card**: An empty board offers **Scan this repo with AI** or **Load 4 starter tasks** (localized in EN/ZH, with live DAG dependencies).
-- **Editor file drag-and-drop**: Drop files onto the Task Editor to append normalized, deduplicated workspace-relative file references to the prompt.
+- **One-time first-run welcome &amp; 1-click sample cleanup**: A truly fresh board (`nextSeq === 1`) shows a dismissible welcome card (`×`) once with **Scan this repo with AI** or **Load 4 starter tasks** (localized EN/ZH with live DAG dependencies). It never reappears after you use or dismiss the board. Untouched starter tasks surface a slim bottom **Clear samples** bar that removes them in one undoable click while preserving any task you edited or created.
+- **Editor file drop &amp; native `pickFiles()`**: Drop files onto the Task Editor or click **Attach** beside *Prompt / Notes* to append normalized, deduplicated workspace-relative file references to the prompt.
 
 ### Pure-Native AI Plan &amp; Organize + Live File Sync
 - **AI Plan &amp; Organize (`✦` button / `kanban.ai_plan`)**: Launch any locally installed agent in the dock in three modes — **Plan** (turn notes into prioritized `Todo` tasks with DAG dependencies), **Organize** (deduplicate, tighten titles, rebalance priorities &amp; order), or **From Repo** (scan the active workspace for actionable work) — with zero network calls, zero `exec`, and zero API keys.
@@ -228,7 +228,7 @@ Switch to `kanban` from **Settings → Look** or the Command Palette (`Ctrl+Shif
 
 ## Command Palette
 
-The mod registers 12 commands, all listed in Herdr's Command Palette under **Kanban** and declared in [`mods/kanban/mod.json`](mods/kanban/mod.json):
+The mod registers 13 commands, all listed in Herdr's Command Palette under **Kanban** and declared in [`mods/kanban/mod.json`](mods/kanban/mod.json):
 
 | Mod command | Palette title | Action |
 |---|---|---|
@@ -243,6 +243,7 @@ The mod registers 12 commands, all listed in Herdr's Command Palette under **Kan
 | `kanban.toggle_density` | Kanban: Toggle Card Density | Switch between Comfortable and Compact cards |
 | `kanban.archive` | Kanban: Browse Archived Tasks | Open the Archive Browser |
 | `kanban.undo` | Kanban: Undo Last Change | Undo the last board change (up to 10 steps) |
+| `kanban.redo` | Kanban: Redo Last Change | Redo the last undone board change (up to 10 steps) |
 | `kanban.lang` | Kanban: Switch Language (EN/中文) | Toggle between English and 简体中文 |
 
 ### Optional Keybindings
@@ -286,6 +287,7 @@ Press `?` on the board to open the built-in dialog. The full reference lives in 
 | `1 / 2 / 3` | Board / Split / Term workspace mode |
 | `c` | Comfortable / Compact density |
 | `Ctrl/⌘ + Z` | Undo last change (up to 10) |
+| `Ctrl/⌘ + Shift + Z` | Redo last change (also `Ctrl + Y`) |
 | `?` | Open this shortcuts dialog |
 | `Esc` | Clear selection / close |
 
@@ -323,13 +325,13 @@ herdr-kanban/
 │   ├── main.js                  # GPUI views (header, board, editor, ai-planner, quick-look, handoff, archive, dock, pane)
 │   ├── store.js                 # Pure domain logic (schema, DAG cycle sanitization, undo stack, diff, elapsed age, AI prompts)
 │   ├── i18n.js                  # English & Simplified Chinese dictionary
-│   ├── mod.json                 # Mod manifest with 12 Command Palette commands
+│   ├── mod.json                 # Mod manifest with 13 Command Palette commands
 │   ├── sparkle.svg              # Monochrome 4-point star icon for AI Plan & Organize
 │   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
-├── scripts/                     # Safe install & uninstall scripts (Windows / POSIX)
-├── tests/store.test.mjs         # 54 zero-dependency Node.js unit tests
-└── .github/workflows/test.yml   # Unit tests + security invariant gate
+├── scripts/                     # Safe install/uninstall scripts + unified verify.mjs gate
+├── tests/store.test.mjs         # 58 zero-dependency Node.js unit tests
+└── .github/                     # CI workflow, Issue forms, and PR template
 ```
 
 ---
@@ -353,8 +355,8 @@ sh ./scripts/uninstall.sh
 ### Local Verification
 
 ```sh
-node --test tests/store.test.mjs
-herdr-app check ./mods/kanban
+node scripts/verify.mjs              # Mirrors CI (tests, JSON, security, #hex, SVG, installer parity, doc links)
+node scripts/verify.mjs --with-herdr # Also runs: herdr-app check ./mods/kanban
 ```
 
 ---
