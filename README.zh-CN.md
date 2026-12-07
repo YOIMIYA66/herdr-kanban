@@ -10,19 +10,19 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/YOIMIYA66/herdr-kanban/test.yml?branch=main&style=flat-square&label=CI&color=2ea043)](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
-[![Herdr Mod](https://img.shields.io/badge/Herdr-Native%20GPUI-1f232b?style=flat-square)](https://herdr.dev)
-[![Zero Network & Exec](https://img.shields.io/badge/安全边界-零网络%20%C2%B7%20零%20Exec-1f232b?style=flat-square)](#安全底线)
+[![Herdr Mod](https://img.shields.io/badge/Herdr-0.1.20%20%C2%B7%20Native%20GPUI-1f232b?style=flat-square)](https://herdr.dev)
+[![Zero Network & Exec](https://img.shields.io/badge/安全边界-零网络%20%C2%B7%20零%20Exec-1f232b?style=flat-square)](#安全边界)
 
 [English](README.md) · **简体中文**
 
-[为什么做这个](#为什么做-herdr-kanban) · [核心特性](#核心特性) · [界面预览](#界面预览) · [安全底线](#安全底线) · [安装方式](#安装方式) · [快捷键](#可选快捷键配置) · [配方说明](RECIPE.zh-CN.md)
+[为什么做这个](#为什么做-herdr-kanban) · [核心特性](#核心特性) · [界面预览](#界面预览) · [安全边界](#安全边界) · [安装方式](#安装方式) · [命令面板](#命令面板) · [键盘快捷键](#键盘快捷键) · [Look 选项](#settings--look-选项) · [配方说明](RECIPE.zh-CN.md) · [更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
 
 <br />
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/kanban-dark-zh.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/kanban-light-en.png" />
-  <img src="docs/kanban-dark-zh.png" alt="Herdr Kanban 四列任务看板与底部终端停靠栏" width="100%" />
+  <img src="docs/kanban-dark-zh.png" alt="Herdr Kanban 四列任务看板与底部一体融合终端面板" width="100%" />
 </picture>
 
 <sub>自动跟随你的 GitHub 深色 / 浅色模式切换预览图。</sub>
@@ -35,7 +35,7 @@
   <tr>
     <td width="50%" valign="top">
       <strong>持久化任务流 + DAG 依赖防环</strong><br />
-      任务独立于 Agent 进程持久保存在 <code>待办 → 进行中 → 待评审 → 已完成</code>，内置依赖阻塞校验与跨列 / 同列拖拽排序。
+      任务独立于 Agent 进程持久保存在 <code>待办 → 进行中 → 待评审 → 已完成</code>，内置依赖阻塞校验、拖拽排序与 10 步 <code>Ctrl/⌘ + Z</code> 撤销栈。
     </td>
     <td width="50%" valign="top">
       <strong>CI 自动守门：零网络 · 零 <code>exec</code></strong><br />
@@ -44,12 +44,12 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>堆叠停靠栏 + 终端生命周期闭环</strong><br />
-      实时终端计数、内联 <code>×</code> 关闭、分屏与 38px 折叠；删除/归档自动安全清理关联终端，并诚实区分「回合结束」与「已完成」。
+      <strong>一体融合终端面板 + 终端生命周期闭环</strong><br />
+      实时终端与内嵌 <code>文件</code> / <code>变更</code> 抽栏融为一张面板，支持内联 <code>×</code> 关闭、分屏与折叠；删除/归档自动安全清理关联终端，并诚实区分「回合结束」与「已完成」。
     </td>
     <td width="50%" valign="top">
-      <strong>零配置多 Agent 与双语实体美学</strong><br />
-      通过 <code>knownAgents()</code> 自动发现全部已装 Agent + 终端 Shell，单份代码 <code>EN / 简体中文</code> 实时切换，无磨砂实体层级深/浅双主题。
+      <strong>键盘优先的多 Agent 工作流</strong><br />
+      全程无需鼠标即可驾驭看板，<code>Space</code> 快速查看任意任务，一键交接给评审 Agent，本机任意 Agent 开箱即用，支持 <code>EN</code> / <code>简体中文</code> 双语切换。
     </td>
   </tr>
 </table>
@@ -62,10 +62,10 @@
 
 | 对比维度 | 实时状态型看板<br /><sub>Agent Status Boards</sub> | 重型 PR/CI 编排器<br /><sub>GitHub Orchestrators</sub> | **Herdr Kanban**<br /><sub>纯原生任务看板</sub> |
 |---|---|---|---|
-| **核心定位** | 监控运行中的 Agent，进程结束卡片即消失 | 围绕 GitHub PR / CI 流水线编排 | **真正的持久化任务流**（`待办 → 进行中 → 待评审 → 已完成`）+ **DAG 依赖防环/阻塞** + **跨列/同列拖拽** |
+| **核心定位** | 监控运行中的 Agent，进程结束卡片即消失 | 围绕 GitHub PR / CI 流水线编排 | **真正的持久化任务流**（`待办 → 进行中 → 待评审 → 已完成`）+ **DAG 依赖防环/阻塞** + **跨列/同列拖拽** + **10 步撤销** |
 | **安全与依赖边界** | 较轻量，部分耦合多 Mod 套件 | 常需调用 `exec("gh")`、网络 API 或特定规范 | **CI 自动守门**：零网络、零 `exec`/`hc`、零第三方依赖、纯本地 JSON |
 | **终端生命周期** | 多为单向聚焦切换 | 与特定 Worktree / PR 流程绑定 | **可堆叠/可关闭/可折叠停靠栏** + **删除/归档自动清理关联终端**（不误关单标签空间）+ **回合结束 ≠ 已完成** |
-| **开箱通用与体验** | 多以英文为主 | 配置门槛相对较高 | **零配置 `knownAgents()` 自动发现全 Agent** + **单份代码 `EN / 简体中文`** + **实心层级深/浅双主题（无磨砂）** + **内置单元测试** |
+| **开箱通用与体验** | 多以英文为主 | 配置门槛相对较高 | **零配置 `knownAgents()` 自动发现全 Agent** + **单份代码 `EN / 简体中文`** + **深浅主题下一致的原生 GPUI 弹性动效** + **内置单元测试** |
 
 > [!TIP]
 > 如果你想要一个**任务持久不丢、终端不留残渣、零联网零外部命令、装上就能驱动本机任意 Agent** 的原生看板，**Herdr Kanban** 正是为此而做。
@@ -75,52 +75,84 @@
 ## 核心特性
 
 ### 规范化工作流与依赖约束
-- **清晰四列状态机 + 内联极速录入**：`待办` → `进行中` → `待评审` → `已完成`。点 `待办` 列头 `+` 原地展开单行录入框（回车连续建卡、`square-pen` 可带草稿转完整编辑器）；`已完成` 支持二次确认 **归档已完成**。
-- **跨列 + 同列拖拽**：支持卡片跨列与同列重排，具备即时 `.active` 按压反馈、`.cursor_grab` 拖拽手势与静音图标按钮。
+- **清晰四列状态机 + 内联极速录入**：`待办` → `进行中` → `待评审` → `已完成`。点 `待办` 列头 `+`（或按 `n`）原地展开单行录入框（回车连续建卡、`square-pen` 可带草稿转完整编辑器）；`已完成` 支持二次确认 **归档已完成**。
+- **跨列 + 同列拖拽**：支持卡片跨列与同列重排；`5px` 拖拽死区避免误触，窗口级鼠标抬起兜底保证拖拽绝不卡死，并具备即时按压反馈与拖拽手势光标。
 - **DAG 前置依赖防环**：自动拦截直接或传递环依赖，外部/AI 改写文件重载时自动破环清洗；前置未到 `已完成` 前禁止启动或拖入 `进行中`。
+- **10 步统一撤销（`Ctrl/⌘ + Z` / `kanban.undo`）**：同一个内存撤销栈覆盖移动、拖拽、排序、新建、编辑、删除、复制、解绑、归档、恢复、示例任务、评审交接、Worktree 启动、运行任务以及外部 `watchFolder` 更新。关掉撤销提示条不会清空栈，撤销也绝不会关闭运行中的终端。
+
+### 键盘优先操控
+- **完整二维键盘导航**：用 `↑ ↓ ← →` 或 `h j k l` 在卡片间移动（所在列自动滚动到选中项），`Shift + ← / →` 让卡片跨阶段移动，`Enter` 启动或聚焦，`Space` 快速查看，`p` 速览阻塞终端，`e` 编辑。
+- **看板级快捷键**：`n` 快速添加、`a` AI 规划与整理、`/` 搜索、`1 / 2 / 3` 切换工作区模式、`c` 切换卡片密度、`?` 打开内置快捷键面板、`Esc` 清除选择或关闭。右键卡片打开上下文菜单。
+- **锚定式空间切换器**：下拉菜单从顶栏空间按钮正下方以向下的弹性动效展开，绝不遮挡顶栏，支持 `↑/↓/j/k/Enter/Esc`，超过 6 行自动滚动。
+
+### 多 Agent 工作流
+- **快速查看（`Space`）**：Finder 式卡片预览，渲染提示词备注，`等待前置` / `解锁后续` 依赖标签可点击跳转并支持返回，附带 6 行实时终端快照，并为阻塞终端提供安全的 `发送 Esc` / `发送 Enter` 与 `速览`。
+- **一键评审交接**：自动预选另一个已安装的 Agent，可选同时打开 `变更` Diff 抽栏，并为该任务启动一个结构化的评审标签页。
+- **原生 Git Worktree 启动**：直接调用 Herdr 自带的 `worktree` 对话框（零 `exec`），任务提示词自动复制到剪贴板，新标签页名称与卡片关联。
+- **归档浏览与恢复**：实时搜索已归档任务，一键恢复到 `待办`，支持单条删除与二次确认清空。
+- **首次使用欢迎卡片**：空看板提供 **使用 AI 扫描此仓库** 与 **载入 4 项示例任务**（中英双语，示例任务自带真实的 DAG 依赖）。
+- **编辑器文件拖入**：把文件拖进任务编辑器，自动把规范化、去重后的工作区相对路径追加到提示词。
 
 ### 纯原生「AI 规划与整理」与实时文件同步
-- **AI 规划与整理（顶栏 `✦` 按钮 / `kanban:ai_plan`）**：内置三种模式——**拆解需求**（把想法/笔记生成带优先级和 DAG 依赖的待办卡片）、**整理看板**（去重、打磨标题、平衡优先级与排序）、**扫描项目**（让 Agent 读取当前项目代码与 git 状态梳理待办），直接调度本机已装 Agent 在底部停靠栏透明执行，零网络、零 `exec`、零额外 API Key。
-- **原生 `watchFolder` 热更新与一键撤销**：任何终端里的 Agent 或外部编辑器保存 `kanban-tasks.json` 后看板自动热刷新，损坏 JSON 绝不覆盖原文件，并在底边零位移弹出内存级 **撤销** 条。
+- **AI 规划与整理（顶栏 `✦` 按钮 / `kanban.ai_plan`）**：内置三种模式——**拆解需求**（把想法/笔记生成带优先级和 DAG 依赖的待办卡片）、**整理看板**（去重、打磨标题、平衡优先级与排序）、**扫描项目**（让 Agent 读取当前项目代码与 git 状态梳理待办），直接调度本机已装 Agent 在底部停靠栏透明执行，零网络、零 `exec`、零额外 API Key。
+- **原生 `watchFolder` 热更新**：任何终端里的 Agent 或外部编辑器保存 `kanban-tasks.json` 后看板自动热刷新且不产生布局位移，损坏 JSON 绝不覆盖原文件，外部改动同样纳入统一撤销栈。
 
 ### 零配置多 Agent 发现与三源实时状态
 - **自动发现本机 Agent**：调用 Herdr 原生 `knownAgents()` API，自动识别所有已安装 Agent（`Claude Code`、`Codex`、`Copilot`、`Qoder`、`Kiro` 及你在 `programs.json` 中配置的自定义角色），并内置普通 `终端 Shell`。
 - **提示词或纯交互启动**：填写「提示词 / 备注」后点 **启动** 会将其作为首条指令发送；留空则仅交互式打开，不会自动消耗额度。
 - **多阶段换角色重跑**：在编辑弹窗点 **解绑终端**，即可让同一张任务按阶段切换不同角色继续执行（如 Plan → Dev → Review）。
 - **三源实时状态 + 实时耗时 + 阻塞 `速览`**：联合 `agents()`、`panes()`、`terminals()` 呈现实时状态并附带原生 `TabInfo.working_since` / `changed_at` 耗时（窗口隐藏时自动休眠计时器）；阻塞态（`待你确认`）额外给出原生 **速览**（`run("terminal.peek")`）按钮，无需离开看板即可回复 Agent。
+- **系统级状态同步**：Dock 角标与窗口标题跟随看板动态变化（如 `待确认`、`执行中`、`回合结束` 数量），停靠栏的 `待你确认 · N` 快捷标签可直接跳到等待你的 Agent。`WSL · <发行版>` 角标与远程 `space.machine` 标签仅在相关时出现。
 
-### 堆叠式终端停靠栏与生命周期联动
-- **三态工作区布局 + 卡片双密度**：停靠栏右侧集中提供 **看板 / 分屏 / 终端** 三态切换（`54px` 收起 / `58:42` / `28:72`）与 **标准 / 紧凑** 卡片密度开关（15+ 卡片高密度浏览，同时始终保留红色依赖阻塞警告），保持顶栏清爽不拥挤。
+### 一体融合终端面板与生命周期联动
+- **Seamless Fused Sheet**：终端停靠栏是一张外圆角 `11px` 的融合面板，实时终端堆栈与内嵌的无边框 **文件** / **变更** 检查抽栏并排而立，仅以 `1px` 分隔线相隔。可在 `Settings › Look` 中选择 **Seamless** 或 `4 / 8 / 12` 窗格间距。
+- **三态工作区布局 + 卡片双密度**：停靠栏右侧集中提供 **看板 / 分屏 / 终端** 三态切换（`54px` 收起 / `58:42` / `28:72`）与 **标准 / 紧凑** 卡片密度开关（15+ 卡片高密度浏览），保持顶栏清爽不拥挤。
 - **堆叠标签与任务 ↔ 终端生命周期清理**：
   - 常驻终端计数、横向堆叠标签与内联 `×` 关闭、右侧分屏、窗格放大/关闭。
   - 删除含运行中终端的任务时二次确认 **删除并关终端**，自动保活单标签空间；归档已完成自动清理残留终端，`已完成` 残留终端提供一键 **关终端**。
 
-### 原生跨平台细节
-- **实体层级设计**：同心圆角（列 `14px` / 卡片 `10px`）、iOS 风格实体分段控制器、按压瞬时反馈、无磨砂玻璃，全部通过 `theme()` 语义色自动适配 Herdr 深/浅双主题。
+### 原生动效与跨平台细节
+- **原生 GPUI 弹性动效（`Smooth` / `Reduced`）**：四组分段控件（`范围`、`优先级`、`看板 / 分屏 / 终端`、`AI 规划器`）的滑动陶瓷滑块，内联快速添加、放置占位与撤销条的弹性外壳，`待确认` 状态点的呼吸脉冲，以及悬停时才浮现的卡片底部图标。
+- **缩放精确的完成度细线**：顶栏下方一条 `2px` 细线随看板完成度从强调色渐变到 100% 时的翠绿色。
+- **实体层级设计**：同心圆角（列 `14px` / 卡片 `10px`）、iOS 风格实体分段控制器、按压瞬时反馈、无磨砂玻璃，全部通过 `theme()` 语义色自动适配 Herdr 深/浅双主题；启用 `program_background` 的窗格头会动态计算符合 WCAG 的文字墨色。
 - **单套代码双语切换**：顶栏一键 `EN / 中` 实时切换，偏好持久保存在 `shared("kanban.lang")`。
-- **空间快切、实时搜索与远程机器角标**：左上角下拉切换空间或打开目录，支持实时组合筛选；仅在存在远程机器空间时按需展示极低噪 `space.machine` 角标，单机用户零视觉干扰。
+- **实时搜索与远程机器角标**：按关键词、空间范围与优先级实时组合筛选；仅在存在远程机器空间时按需展示极低噪 `space.machine` 标签。
 - **macOS 适配**：`titlebar: "none"` 模式下自动按缩放比例预留左上角交通灯安全区。
 
 ---
 
 ## 界面预览
 
-| 深色模式（`graphite` · English） | 浅色模式（`paper` · English） |
+| 深色模式（`graphite` · English · 分屏视图） | 浅色模式（`paper` · English · 分屏视图） |
 |---|---|
 | ![深色英文](docs/kanban-dark-en.png) | ![浅色英文](docs/kanban-light-en.png) |
 
 <details>
-<summary><strong>深色中文 · 折叠终端停靠栏（全高看板模式）</strong></summary>
+<summary><strong>更多视图：全高中文看板 · 归档浏览 · Settings › Look · 快捷键面板</strong></summary>
 
 <br />
 
-![深色中文折叠停靠栏](docs/kanban-dark-zh.png)
+**全高看板视图（深色 `graphite` · 简体中文）**
+
+![深色中文全高看板](docs/kanban-dark-zh.png)
+
+**归档浏览与恢复（深色 `graphite` · English）**
+
+![归档浏览器](docs/kanban-archive-dark.png)
+
+**6 项原生 `Settings › Look` 选项（深色 `graphite` · English · Herdr `0.1.20`）**
+
+![Settings Look 选项](docs/kanban-settings-look.png)
+
+**键盘快捷键面板（浅色 `paper` · 简体中文）**
+
+![键盘快捷键](docs/kanban-shortcuts-zh.png)
 
 </details>
 
 ---
 
-## 安全底线
+## 安全边界
 
 每次推送与 PR 均由 [`.github/workflows/test.yml`](.github/workflows/test.yml) 自动校验：
 
@@ -136,7 +168,7 @@
 
 ## 安装方式
 
-> 需先安装 **Herdr Desktop**（已在 `herdr-app 0.1.18` + `herdr-core 0.1.23` 实测通过）。
+> 需先安装 **Herdr Desktop**（已在 `herdr-app 0.1.20` + `herdr-core`（`hc 0.1.23`）实测通过）。
 
 ### 一键复制给 AI 自动安装
 
@@ -145,7 +177,7 @@
 ```text
 请帮我把 YOIMIYA66/herdr-kanban 安装到本机的 Herdr Desktop 并完成校验：
 
-1. 检查本机已安装 Herdr Desktop（确认 `herdr-app --version` 及 `~/.config/herdr-app/` 或 `$HERDR_APP_HOME` 路径）。
+1. 检查本机已安装 Herdr Desktop（确认 `herdr-app --version`，预期为 herdr-app 0.1.20 与 hc 0.1.23，并确认 `~/.config/herdr-app/` 或 `$HERDR_APP_HOME` 路径）。
 2. 克隆 `https://github.com/YOIMIYA66/herdr-kanban.git` 到本地目录。
 3. 按系统运行官方安装脚本：
    - Windows：`pwsh -NoProfile -File .\scripts\install.ps1`
@@ -171,6 +203,8 @@ cd herdr-kanban
 sh ./scripts/install.sh
 ```
 
+两个安装脚本都会先把已有的 `kanban` 布局/Mod 备份到 `~/.config/herdr-app/backups/` 再复制，绝不改动 `keys.json`，并在 `herdr-app` 位于 `PATH` 时自动运行 `herdr-app check`。
+
 <details>
 <summary><strong>手动安装</strong></summary>
 
@@ -191,7 +225,26 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 
 ---
 
-## 可选快捷键配置
+## 命令面板
+
+本 Mod 共注册 12 条命令，全部显示在 Herdr 命令面板的 **Kanban** 分组下，定义见 [`mods/kanban/mod.json`](mods/kanban/mod.json)：
+
+| Mod 命令 | 面板标题 | 说明 |
+|---|---|---|
+| `kanban.new` | Kanban: New Task | 打开「新建任务」弹窗 |
+| `kanban.ai_plan` | Kanban: AI Plan &amp; Organize | 打开「AI 规划与整理」弹窗 |
+| `kanban.search` | Kanban: Search Tasks | 聚焦顶栏任务搜索框 |
+| `kanban.spaces` | Kanban: Switch Space | 打开锚定式空间切换器 |
+| `kanban.toggle_changes` | Kanban: Toggle Changes Diff | 显示或隐藏停靠栏中的 `变更` Diff 抽栏 |
+| `kanban.toggle_files` | Kanban: Toggle Files Panel | 显示或隐藏停靠栏中的 `文件` 抽栏 |
+| `kanban.shortcuts` | Kanban: Keyboard Shortcuts | 打开 `?` 快捷键面板 |
+| `kanban.toggle_dock` | Kanban: Board / Split / Terminal | 在「看板专注」与上次展开模式间切换 |
+| `kanban.toggle_density` | Kanban: Toggle Card Density | 在「标准」与「紧凑」卡片密度间切换 |
+| `kanban.archive` | Kanban: Browse Archived Tasks | 打开归档浏览器 |
+| `kanban.undo` | Kanban: Undo Last Change | 撤销上一次看板改动（最多 10 步） |
+| `kanban.lang` | Kanban: Switch Language (EN/中文) | 切换 简体中文 / English |
+
+### 可选快捷键配置
 
 安装脚本不会改动你现有的 `keys.json`。如需快捷键，可按需添加到 `~/.config/herdr-app/keys.json`：
 
@@ -209,13 +262,46 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 }
 ```
 
-| Mod 命令 | 说明 |
+上表中其余 `kanban:*` 命令均可按同样方式绑定。
+
+---
+
+## 键盘快捷键
+
+在看板上按 `?` 即可打开内置快捷键面板。完整说明见 [`RECIPE.zh-CN.md`](RECIPE.zh-CN.md)。
+
+| 按键 | 操作 |
 |---|---|
-| `kanban.new` | 打开「新建任务」弹窗 |
-| `kanban.ai_plan` | 打开「AI 规划与整理」弹窗 |
-| `kanban.search` | 聚焦顶栏任务搜索框 |
-| `kanban.toggle_dock` | 在「看板专注」与上次展开模式间切换 |
-| `kanban.lang` | 切换 简体中文 / English |
+| `↑ ↓ ← →` / `h j k l` | 选择卡片（二维移动） |
+| `Shift + ← / →` | 跨阶段移动卡片 |
+| `Enter` | 启动 / 聚焦所选卡片 |
+| `Space` | 快速查看所选卡片 |
+| `p` | 速览待确认终端 |
+| `e` | 编辑卡片 |
+| 右键 | 卡片菜单 |
+| `n` | 在「待办」快速添加 |
+| `a` | AI 规划与整理 |
+| `/` | 搜索 |
+| `1 / 2 / 3` | 看板 / 分屏 / 终端 |
+| `c` | 标准 / 紧凑密度 |
+| `Ctrl/⌘ + Z` | 撤销上次改动（最多 10 步） |
+| `?` | 打开快捷键面板 |
+| `Esc` | 清除选择 / 关闭 |
+
+---
+
+## Settings › Look 选项
+
+布局自带 6 项原生选项，可直接在 **Settings › Look** 中实时调整，无需手改 JSON：
+
+| 选项 | 可选值（默认项在前） | 作用 |
+|---|---|---|
+| **窗格间距**（Pane gaps） | `Seamless` · `4` · `8` · `12` | 在一体融合终端面板与浮动圆角卡片之间切换。 |
+| **非活动窗格淡化**（Inactive pane fade） | `Subtle` · `Off` | 柔和压暗未聚焦的分屏窗格，让当前 Agent 更突出。 |
+| **空间标记**（Space marks） | `Color` · `Letter` | 用状态色点或字母 / Emoji 标记空间。 |
+| **卡片密度**（Card density） | `Comfortable` · `Compact` | 看板卡片的默认纵向密度。 |
+| **动效**（Motion） | `Smooth` · `Reduced` | 使用平滑的原生 GPUI 弹性动效与轻微提示脉冲，或瞬时切换。 |
+| **阻塞卡片预览**（Blocked card preview） | `On` · `Off` | 在已关联终端的阻塞卡片上直接显示最新一行终端输出。 |
 
 ---
 
@@ -223,25 +309,31 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 
 ```text
 herdr-kanban/
-├── RECIPE.md                    # Herdr 官方画廊配方说明（English）
+├── README.md                    # 英文 README
+├── README.zh-CN.md              # 简体中文 README
+├── RECIPE.md                    # Herdr 画廊配方说明（English）
 ├── RECIPE.zh-CN.md              # Herdr 画廊配方说明（简体中文）
+├── CHANGELOG.md                 # 版本更新日志（Keep a Changelog）
+├── CONTRIBUTING.md              # 开发环境、工程红线与 PR 检查清单
 ├── preview.png                  # Herdr 官方画廊封面截图
-├── layouts/kanban.json          # 纯原生三段式布局（顶栏 + 四列看板 + 底部终端停靠栏）
+├── docs/                        # 已脱敏的界面截图（深/浅色，EN / 中文）
+├── layouts/kanban.json          # 纯原生布局（顶栏 + 看板 + 融合终端面板）及 6 项 Look 选项
 ├── mods/kanban/
-│   ├── main.js                  # GPUI 视图（顶栏、看板、编辑弹窗、AI 规划器、空间快切、停靠栏、窗格头）
-│   ├── store.js                 # 纯业务逻辑（数据规范化、外部依赖自动破环、差异统计、耗时与 AI 提示词）
+│   ├── main.js                  # GPUI 视图（顶栏、看板、编辑弹窗、AI 规划器、快速查看、评审交接、归档、停靠栏、窗格头）
+│   ├── store.js                 # 纯业务逻辑（数据规范化、DAG 破环、撤销栈、差异统计、耗时与 AI 提示词）
 │   ├── i18n.js                  # 中英双语词典
-│   ├── mod.json                 # Mod 配置清单
+│   ├── mod.json                 # Mod 配置清单（12 条命令面板命令）
 │   ├── sparkle.svg              # 纯单色四角星芒图标（AI 规划与整理入口）
+│   ├── chevron-up.svg           # 纯单色上箭头图标（空间切换器展开态）
 │   └── preview.svg              # Settings -> Look 预览缩略图
 ├── scripts/                     # 安全安装与卸载脚本（Windows / POSIX）
-├── tests/store.test.mjs         # 零依赖 Node.js 单元测试
+├── tests/store.test.mjs         # 54 项零依赖 Node.js 单元测试
 └── .github/workflows/test.yml   # 单元测试 + 安全红线自动守门 CI
 ```
 
 ---
 
-## 卸载与本地开发
+## 卸载与本地校验
 
 ### 卸载
 

@@ -10,19 +10,19 @@ Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero
 
 [![CI](https://img.shields.io/github/actions/workflow/status/YOIMIYA66/herdr-kanban/test.yml?branch=main&style=flat-square&label=CI&color=2ea043)](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
-[![Herdr Mod](https://img.shields.io/badge/Herdr-Native%20GPUI-1f232b?style=flat-square)](https://herdr.dev)
+[![Herdr Mod](https://img.shields.io/badge/Herdr-0.1.20%20%C2%B7%20Native%20GPUI-1f232b?style=flat-square)](https://herdr.dev)
 [![Zero Network & Exec](https://img.shields.io/badge/Security-Zero%20Network%20%C2%B7%20Zero%20Exec-1f232b?style=flat-square)](#security-invariants)
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Why Herdr Kanban](#why-herdr-kanban) · [Features](#features) · [Screenshots](#screenshots) · [Security](#security-invariants) · [Install](#installation) · [Shortcuts](#optional-keybindings) · [Recipe](RECIPE.md)
+[Why Herdr Kanban](#why-herdr-kanban) · [Features](#features) · [Screenshots](#screenshots) · [Security](#security-invariants) · [Install](#installation) · [Commands](#command-palette) · [Shortcuts](#keyboard-shortcuts) · [Look Options](#settings--look-options) · [Recipe](RECIPE.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 <br />
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/kanban-dark-en.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/kanban-light-en.png" />
-  <img src="docs/kanban-dark-en.png" alt="Herdr Kanban workspace with four task columns and stacked live terminal dock" width="100%" />
+  <img src="docs/kanban-dark-en.png" alt="Herdr Kanban workspace with four task columns and a seamless fused terminal sheet below" width="100%" />
 </picture>
 
 <sub>Automatically switches between Dark (<code>graphite</code>) and Light (<code>paper</code>) previews to match your GitHub theme.</sub>
@@ -35,7 +35,7 @@ Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero
   <tr>
     <td width="50%" valign="top">
       <strong>Persistent Task Flow + DAG Guardrails</strong><br />
-      Tasks outlive agent sessions across <code>Todo → In Progress → In Review → Done</code>, with cycle-safe dependencies and cross-column / same-column drag reorder.
+      Tasks outlive agent sessions across <code>Todo → In Progress → In Review → Done</code>, with cycle-safe dependencies, drag reorder, and a 10-step <code>Ctrl/⌘ + Z</code> undo stack.
     </td>
     <td width="50%" valign="top">
       <strong>CI-Enforced Zero Network &amp; Zero <code>exec</code></strong><br />
@@ -44,12 +44,12 @@ Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>Stacked Dock + Clean Terminal Lifecycle</strong><br />
-      Live counts, inline <code>×</code> close, split, and 38px collapse — plus safe terminal cleanup on delete/archive and honest separation between <em>Turn done</em> and <em>Done</em>.
+      <strong>Seamless Fused Sheet Dock + Clean Terminal Lifecycle</strong><br />
+      A fused stack of live terminals with embedded <code>Files</code> / <code>Changes</code> drawers, inline <code>×</code> close, split, and collapse — plus safe terminal cleanup and an honest <em>Turn done ≠ Done</em>.
     </td>
     <td width="50%" valign="top">
-      <strong>Zero-Config Multi-Agent &amp; Bilingual Craft</strong><br />
-      Auto-discovers every installed agent via <code>knownAgents()</code> + plain Shell, switches live between <code>EN / 简体中文</code>, and follows every dark &amp; light theme with solid layered surfaces.
+      <strong>Keyboard-First Multi-Agent Flow</strong><br />
+      Drive the whole board without the mouse, inspect any task with <code>Space</code> Quick-Look, hand work to a reviewer in one click, and use every installed agent out of the box in <code>EN</code> or <code>简体中文</code>.
     </td>
   </tr>
 </table>
@@ -62,10 +62,10 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 
 | Dimension | Agent Status Boards<br /><sub>Live process monitors</sub> | PR / CI Orchestrators<br /><sub>GitHub pipeline suites</sub> | **Herdr Kanban**<br /><sub>Pure native task board</sub> |
 |---|---|---|---|
-| **Core Model** | Tracks running agents; cards disappear when sessions exit | Centers on PRs, CI checks, and fixed repo workflows | **Persistent 4-column backlog** (`Todo → In Progress → In Review → Done`) + **DAG dependency blocking** + **cross/same-column drag** |
+| **Core Model** | Tracks running agents; cards disappear when sessions exit | Centers on PRs, CI checks, and fixed repo workflows | **Persistent 4-column backlog** (`Todo → In Progress → In Review → Done`) + **DAG dependency blocking** + **cross/same-column drag** + **10-step undo** |
 | **Trust &amp; Footprint** | Lightweight, sometimes tied to larger multi-mod suites | Typically invokes `exec("gh")`, network APIs, or external tools | **CI-guarded boundary**: zero network, zero `exec`/`hc`, zero 3rd-party deps, pure local JSON |
 | **Terminal Lifecycle** | Usually one-way focus switching | Tied to worktree / PR automation | **Stacked, closable, collapsible dock** + **safe auto-cleanup on delete/archive** (keeps single-tab Spaces intact) + **Turn done ≠ Done** |
-| **Setup &amp; Craft** | Often single-language | Higher configuration overhead | **Zero-config `knownAgents()` discovery** + **single-codebase `EN / 简体中文`** + **solid layered dark/light UI (no blur)** + **unit tests** |
+| **Setup &amp; Craft** | Often single-language | Higher configuration overhead | **Zero-config `knownAgents()` discovery** + **single-codebase `EN / 简体中文`** + **native GPUI springs across every dark &amp; light theme** + **unit tests** |
 
 > [!TIP]
 > If you want a **persistent, zero-network, zero-exec task board** where tasks outlive agent runs, terminals never pile up as zombies, and every installed agent works out of the box — **Herdr Kanban** is built for you.
@@ -75,47 +75,79 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 ## Features
 
 ### Workflow &amp; Dependencies
-- **Disciplined 4-column board + inline quick-add**: `Todo` → `In Progress` → `In Review` → `Done`. Click `+` in `Todo` for rapid single-line capture (`Enter` creates and keeps focus; `square-pen` promotes draft text to the full editor), and archive completed items with 2-step **Archive Done**.
-- **Cross-column &amp; same-column drag-and-drop**: Drag cards across lanes or drop above another card in the same lane to reprioritize, with tactile `.cursor_grab` / `.active` press feedback and quiet ghost buttons.
+- **Disciplined 4-column board + inline quick-add**: `Todo` → `In Progress` → `In Review` → `Done`. Click `+` in `Todo` (or press `n`) for rapid single-line capture (`Enter` creates and keeps focus; `square-pen` promotes draft text to the full editor), and archive completed items with 2-step **Archive Done**.
+- **Cross-column &amp; same-column drag-and-drop**: Drag cards across lanes or drop above another card in the same lane to reprioritize, with a `5px` drag deadzone so clicks never turn into accidental drags, window-wide mouse-up safety, and tactile `.cursor_grab` / `.active` press feedback.
 - **DAG dependency guardrails**: Prevents direct or transitive cycles when linking upstream tasks, automatically sanitizes external/AI dependency edits on reload, and blocks starting or moving a task into `In Progress` until dependencies reach `Done`.
+- **10-step unified Undo (`Ctrl/⌘ + Z` / `kanban.undo`)**: One in-memory stack covers moves, drags, reorders, create, edit, delete, duplicate, unlink, archive, restore, starter tasks, reviewer handoffs, worktree launches, runs, and external `watchFolder` updates. Dismissing the Undo strip does not clear the stack, and undo never closes a running terminal.
+
+### Keyboard-First Control
+- **Full 2D keyboard navigation**: Move between cards with `↑ ↓ ← →` or `h j k l` (columns auto-scroll to the selection), step a card across lanes with `Shift + ← / →`, and press `Enter` to run or focus, `Space` for Quick-Look, `p` to peek a blocked terminal, and `e` to edit.
+- **Board-level keys**: `n` quick-add, `a` AI Plan &amp; Organize, `/` search, `1 / 2 / 3` workspace mode, `c` card density, `?` for the built-in shortcuts dialog, and `Esc` to clear the selection or close. Right-click any card for its context menu.
+- **Anchored Space switcher**: The dropdown opens directly below the header Space button with a smooth downward spring, never covering the header, supports `↑/↓/j/k/Enter/Esc`, and scrolls past 6 visible rows.
+
+### Multi-Agent Flow
+- **Quick-Look (`Space`)**: A Finder-style preview of any card with rendered prompt notes, clickable `Waiting on` / `Unblocks` dependency chips (with back-navigation), a 6-line live terminal snapshot, and safe `Send Esc` / `Send Enter` plus `Peek` for blocked terminals.
+- **1-click Reviewer handoff**: Pre-selects a different installed agent, optionally opens the `Changes` diff drawer, and launches a structured review tab for the task.
+- **Native Git Worktree launch**: Opens Herdr's own `worktree` dialog (zero `exec`), copies the task prompt to the clipboard, and links the new tab name to the card.
+- **Archive Browser &amp; Restore**: Search archived tasks, restore any of them to `Todo` in one click, delete single items, or clear all with a 2-click confirmation.
+- **First-run welcome card**: An empty board offers **Scan this repo with AI** or **Load 4 starter tasks** (localized in EN/ZH, with live DAG dependencies).
+- **Editor file drag-and-drop**: Drop files onto the Task Editor to append normalized, deduplicated workspace-relative file references to the prompt.
 
 ### Pure-Native AI Plan &amp; Organize + Live File Sync
-- **AI Plan &amp; Organize (`✦` button / `kanban:ai_plan`)**: Launch any locally installed agent in the dock in three modes — **Plan** (turn notes into prioritized `Todo` tasks with DAG dependencies), **Organize** (deduplicate, tighten titles, rebalance priorities &amp; order), or **From Repo** (scan the active workspace for actionable work) — with zero network calls, zero `exec`, and zero API keys.
-- **Native `watchFolder` hot-reload &amp; 1-click Undo**: Editing `kanban-tasks.json` from any agent or external editor refreshes the board live without layout shift, protects against corrupt JSON without overwriting disk, and surfaces a slim bottom **Undo** strip backed by a memory-only snapshot.
+- **AI Plan &amp; Organize (`✦` button / `kanban.ai_plan`)**: Launch any locally installed agent in the dock in three modes — **Plan** (turn notes into prioritized `Todo` tasks with DAG dependencies), **Organize** (deduplicate, tighten titles, rebalance priorities &amp; order), or **From Repo** (scan the active workspace for actionable work) — with zero network calls, zero `exec`, and zero API keys.
+- **Native `watchFolder` hot-reload**: Editing `kanban-tasks.json` from any agent or external editor refreshes the board live without layout shift, protects against corrupt JSON without overwriting disk, and is covered by the same unified Undo stack.
 
 ### Zero-Config Multi-Agent &amp; Live Status
 - **Automatic agent discovery**: Uses Herdr's native `knownAgents()` API to list every installed agent (`Claude Code`, `Codex`, `Copilot`, `Qoder`, `Kiro`, plus any custom roles in `programs.json`) alongside plain `Shell`.
 - **Prompt or interactive launch**: Fill **Prompt / Notes** to pass an initial task message on **Run**, or leave it empty to open the agent interactively without spending tokens automatically.
 - **Multi-stage re-runs**: Use **Unlink terminal** in the task editor to switch executors on the same card across stages (for example, Plan → Dev → Review).
 - **Real-time 3-source status + elapsed age + native `Peek`**: Combines `agents()`, `panes()`, and `terminals()` to display `Needs you`, `Working`, `Turn done`, `Idle`, `Starting`, or the live program name alongside live elapsed age (`<1m`, `4m`, `2h`) from `TabInfo.working_since` / `changed_at` (paused automatically when the window is hidden). Blocked cards surface a native **Peek** pill (`run("terminal.peek")`) to answer agents without leaving the board.
+- **OS-level awareness**: The dock badge and window title follow board activity (`Needs you · N`), and a `Needs you · N` pill in the dock rail jumps straight to the agents waiting on you. A `WSL · <distro>` badge and remote `space.machine` chips appear only when relevant.
 
-### Stacked Terminal Dock &amp; Clean Lifecycle
+### Seamless Terminal Dock &amp; Clean Lifecycle
+- **Seamless Fused Sheet**: The terminal dock is one fused sheet (`11px` outer radii) where the live-terminal stack and the embedded bare **Files** / **Changes** inspector drawers sit side by side, separated only by a `1px` divider. Pick **Seamless** or `4 / 8 / 12` pane gaps in `Settings › Look`.
 - **3-mode workspace layout + card density**: Switch cleanly on the dock rail between **Board** (`54px` dock / ~90% board), **Split** (`58:42`), and **Term** (`28:72`), plus a **Comfortable / Compact** card density toggle for 15+ card backlogs — keeping the top header uncluttered.
 - **Stacked, closable dock &amp; coupled cleanup**:
   - Live terminal counts (`N active` / `X here · Y total`), horizontally stacked tabs with inline `×` close, right split, and per-pane zoom/close.
   - Deleting a task with a running terminal prompts **Delete + close term** and closes its linked tab safely (automatically keeping the Space alive if it was the last tab).
   - Archiving `Done` tasks closes lingering terminals; `Done` cards with an open terminal show a `Terminal open` warning and 1-click **Close term**.
 
-### Native Cross-Platform Polish
-- **Solid layered design**: Concentric radii (`14px` column wells, `10px` elevated cards), iOS-style solid segmented controls, pointer-down press feedback, zero frosted glass, and automatic adaptation to every Herdr dark &amp; light theme via `theme()`.
+### Native Motion &amp; Cross-Platform Polish
+- **Native GPUI spring motion (`Smooth` / `Reduced`)**: Sliding ceramic thumbs on all four segmented controls (`Scope`, `Priority`, `Board / Split / Term`, `AI Planner`), spring-animated shells for inline Quick-Add, drop slots, and the Undo strip, breathing pulse dots on `blocked` indicators, and quiet hover-revealed card footer icons.
+- **Zoom-accurate completion hairline**: A `2px` line under the header tracks board completion from the accent color to emerald at 100%.
+- **Solid layered design**: Concentric radii (`14px` column wells, `10px` elevated cards), iOS-style solid segmented controls, pointer-down press feedback, zero frosted glass, and automatic adaptation to every Herdr dark &amp; light theme via `theme()`. Pane headers with `program_background` compute WCAG-safe ink colors dynamically.
 - **Instant bilingual switching**: Live `EN / 中` header toggle persisted via `shared("kanban.lang")`.
-- **Space switcher, instant search &amp; remote machine badges**: Switch Spaces or open folders directly from the header dropdown; filter live by keyword, space scope, and priority; automatically surface quiet `space.machine` chips only when remote Spaces are present.
+- **Instant search &amp; remote machine badges**: Filter live by keyword, space scope, and priority; remote `space.machine` chips appear only when remote Spaces are present.
 - **macOS ready**: Honors `traffic_lights` safe inset automatically when `titlebar: "none"` is active.
 
 ---
 
 ## Screenshots
 
-| Dark Mode (`graphite` · English) | Light Mode (`paper` · English) |
+| Dark Mode (`graphite` · English · Split View) | Light Mode (`paper` · English · Split View) |
 |---|---|
 | ![Dark Mode](docs/kanban-dark-en.png) | ![Light Mode](docs/kanban-light-en.png) |
 
 <details>
-<summary><strong>Collapsed Terminal Dock · 简体中文 (Full-Height Board View)</strong></summary>
+<summary><strong>More views: Full-Height Chinese Board · Archive · Settings › Look · Shortcuts</strong></summary>
 
 <br />
 
-![Dark Chinese Collapsed Dock](docs/kanban-dark-zh.png)
+**Full-Height Board View (Dark `graphite` · 简体中文)**
+
+![Dark Chinese full-height board](docs/kanban-dark-zh.png)
+
+**Archive Browser &amp; Restore (Dark `graphite` · English)**
+
+![Archive browser](docs/kanban-archive-dark.png)
+
+**6 native `Settings › Look` options (Dark `graphite` · English · Herdr `0.1.20`)**
+
+![Settings Look options](docs/kanban-settings-look.png)
+
+**Keyboard Shortcuts dialog (Light `paper` · 简体中文)**
+
+![Keyboard shortcuts](docs/kanban-shortcuts-zh.png)
 
 </details>
 
@@ -137,7 +169,7 @@ Every PR and push is checked automatically by [`.github/workflows/test.yml`](.gi
 
 ## Installation
 
-> Requires **Herdr Desktop** (verified on `herdr-app 0.1.18` + `herdr-core 0.1.23`).
+> Requires **Herdr Desktop** (verified on `herdr-app 0.1.20` + `herdr-core` with `hc 0.1.23`).
 
 ### One-Click AI Install Prompt
 
@@ -146,7 +178,7 @@ Copy and paste into **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI
 ```text
 Please install and verify YOIMIYA66/herdr-kanban into my Herdr Desktop setup:
 
-1. Check that Herdr Desktop is installed (`herdr-app --version` or verify `~/.config/herdr-app/` / `$HERDR_APP_HOME`).
+1. Check that Herdr Desktop is installed (`herdr-app --version`, expected herdr-app 0.1.20 with hc 0.1.23, or verify `~/.config/herdr-app/` / `$HERDR_APP_HOME`).
 2. Clone `https://github.com/YOIMIYA66/herdr-kanban.git` to a local workspace (or temp directory if I only want the installed mod).
 3. Run the platform installer:
    - Windows: `pwsh -NoProfile -File .\scripts\install.ps1`
@@ -172,6 +204,8 @@ cd herdr-kanban
 sh ./scripts/install.sh
 ```
 
+Both installers back up any existing `kanban` layout/mod to `~/.config/herdr-app/backups/` before copying, never touch `keys.json`, and run `herdr-app check` when the CLI is on your `PATH`.
+
 <details>
 <summary><strong>Manual installation</strong></summary>
 
@@ -192,7 +226,26 @@ Switch to `kanban` from **Settings → Look** or the Command Palette (`Ctrl+Shif
 
 ---
 
-## Optional Keybindings
+## Command Palette
+
+The mod registers 12 commands, all listed in Herdr's Command Palette under **Kanban** and declared in [`mods/kanban/mod.json`](mods/kanban/mod.json):
+
+| Mod command | Palette title | Action |
+|---|---|---|
+| `kanban.new` | Kanban: New Task | Open the New Task dialog |
+| `kanban.ai_plan` | Kanban: AI Plan &amp; Organize | Open the AI Plan &amp; Organize dialog |
+| `kanban.search` | Kanban: Search Tasks | Focus the header search input |
+| `kanban.spaces` | Kanban: Switch Space | Open the anchored Space switcher |
+| `kanban.toggle_changes` | Kanban: Toggle Changes Diff | Show or hide the `Changes` diff drawer in the dock |
+| `kanban.toggle_files` | Kanban: Toggle Files Panel | Show or hide the `Files` drawer in the dock |
+| `kanban.shortcuts` | Kanban: Keyboard Shortcuts | Open the `?` shortcuts dialog |
+| `kanban.toggle_dock` | Kanban: Board / Split / Terminal | Toggle between Board focus and the last expanded dock mode |
+| `kanban.toggle_density` | Kanban: Toggle Card Density | Switch between Comfortable and Compact cards |
+| `kanban.archive` | Kanban: Browse Archived Tasks | Open the Archive Browser |
+| `kanban.undo` | Kanban: Undo Last Change | Undo the last board change (up to 10 steps) |
+| `kanban.lang` | Kanban: Switch Language (EN/中文) | Toggle between English and 简体中文 |
+
+### Optional Keybindings
 
 Install scripts never overwrite your `keys.json`. Add any of these bindings to `~/.config/herdr-app/keys.json` if desired:
 
@@ -210,13 +263,46 @@ Install scripts never overwrite your `keys.json`. Add any of these bindings to `
 }
 ```
 
-| Mod command | Action |
+Any other `kanban:*` command from the table above can be bound the same way.
+
+---
+
+## Keyboard Shortcuts
+
+Press `?` on the board to open the built-in dialog. The full reference lives in [`RECIPE.md`](RECIPE.md).
+
+| Keys | Action |
 |---|---|
-| `kanban.new` | Open the New Task dialog |
-| `kanban.ai_plan` | Open the AI Plan &amp; Organize dialog |
-| `kanban.search` | Focus the header search input |
-| `kanban.toggle_dock` | Toggle between Board focus and the last expanded dock mode |
-| `kanban.lang` | Toggle between English and 简体中文 |
+| `↑ ↓ ← →` / `h j k l` | Select card (2D) |
+| `Shift + ← / →` | Move card across lanes |
+| `Enter` | Run / Focus selected card |
+| `Space` | Quick-Look selected card |
+| `p` | Peek blocked terminal |
+| `e` | Edit card |
+| Right-click | Card context menu |
+| `n` | Quick add in Todo |
+| `a` | AI Plan &amp; Organize |
+| `/` | Search |
+| `1 / 2 / 3` | Board / Split / Term workspace mode |
+| `c` | Comfortable / Compact density |
+| `Ctrl/⌘ + Z` | Undo last change (up to 10) |
+| `?` | Open this shortcuts dialog |
+| `Esc` | Clear selection / close |
+
+---
+
+## Settings › Look Options
+
+The layout ships 6 native options, edited live in **Settings › Look** with no JSON required:
+
+| Option | Choices (default first) | What it does |
+|---|---|---|
+| **Pane gaps** | `Seamless` · `4` · `8` · `12` | Switch between a seamless fused terminal sheet and floating rounded cards. |
+| **Inactive pane fade** | `Subtle` · `Off` | Softly dim unfocused split panes so the active agent stands out. |
+| **Space marks** | `Color` · `Letter` | Show spaces with a status dot or a letter / emoji mark. |
+| **Card density** | `Comfortable` · `Compact` | Default vertical density of Kanban cards. |
+| **Motion** | `Smooth` · `Reduced` | Use smooth native GPUI springs and subtle attention pulses, or instant transitions. |
+| **Blocked card preview** | `On` · `Off` | Show the latest terminal line directly on blocked cards when attached. |
 
 ---
 
@@ -224,25 +310,31 @@ Install scripts never overwrite your `keys.json`. Add any of these bindings to `
 
 ```text
 herdr-kanban/
-├── RECIPE.md                    # Official Herdr gallery recipe (English)
+├── README.md                    # English README
+├── README.zh-CN.md              # Simplified Chinese README
+├── RECIPE.md                    # Herdr gallery recipe (English)
 ├── RECIPE.zh-CN.md              # Herdr gallery recipe (简体中文)
-├── preview.png                  # Official Herdr gallery cover image
-├── layouts/kanban.json          # Native 3-part layout (header + board + terminal dock)
+├── CHANGELOG.md                 # Release history (Keep a Changelog)
+├── CONTRIBUTING.md              # Setup, invariants, and PR checklist
+├── preview.png                  # Herdr gallery cover image
+├── docs/                        # Sanitized screenshots (dark / light, EN / 中文)
+├── layouts/kanban.json          # Native layout (header + board + fused terminal dock) and 6 Look options
 ├── mods/kanban/
-│   ├── main.js                  # GPUI views (header, board, editor, ai-planner, space-picker, dock, pane)
-│   ├── store.js                 # Pure domain logic (schema, DAG cycle sanitization, diff, elapsed age, AI prompts)
+│   ├── main.js                  # GPUI views (header, board, editor, ai-planner, quick-look, handoff, archive, dock, pane)
+│   ├── store.js                 # Pure domain logic (schema, DAG cycle sanitization, undo stack, diff, elapsed age, AI prompts)
 │   ├── i18n.js                  # English & Simplified Chinese dictionary
-│   ├── mod.json                 # Mod manifest
+│   ├── mod.json                 # Mod manifest with 12 Command Palette commands
 │   ├── sparkle.svg              # Monochrome 4-point star icon for AI Plan & Organize
+│   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install & uninstall scripts (Windows / POSIX)
-├── tests/store.test.mjs         # Zero-dependency Node.js unit tests
+├── tests/store.test.mjs         # 54 zero-dependency Node.js unit tests
 └── .github/workflows/test.yml   # Unit tests + security invariant gate
 ```
 
 ---
 
-## Uninstall &amp; Development
+## Uninstall &amp; Local Verification
 
 ### Uninstall
 
