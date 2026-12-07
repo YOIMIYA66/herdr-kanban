@@ -1,4 +1,60 @@
 {
   "place": "none",
-  "focusable": true
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Kanban: New Task",
+      "command": "kanban.new",
+      "group": "Kanban",
+      "words": "task create add todo"
+    },
+    {
+      "title": "Kanban: AI Plan & Organize",
+      "command": "kanban.ai_plan",
+      "group": "Kanban",
+      "words": "ai plan organize repo sparkle"
+    },
+    {
+      "title": "Kanban: Search Tasks",
+      "command": "kanban.search",
+      "group": "Kanban",
+      "words": "find filter query"
+    },
+    {
+      "title": "Kanban: Toggle Changes Diff",
+      "command": "kanban.toggle_changes",
+      "group": "Kanban",
+      "words": "git diff review changes drawer"
+    },
+    {
+      "title": "Kanban: Toggle Files Panel",
+      "command": "kanban.toggle_files",
+      "group": "Kanban",
+      "words": "files explorer tree drawer"
+    },
+    {
+      "title": "Kanban: Keyboard Shortcuts",
+      "command": "kanban.shortcuts",
+      "group": "Kanban",
+      "words": "keys help hotkeys"
+    },
+    {
+      "title": "Kanban: Board / Split / Terminal",
+      "command": "kanban.toggle_dock",
+      "group": "Kanban",
+      "words": "dock workspace expand collapse"
+    },
+    {
+      "title": "Kanban: Toggle Card Density",
+      "command": "kanban.toggle_density",
+      "group": "Kanban",
+      "words": "compact comfortable density"
+    },
+    {
+      "title": "Kanban: Switch Language (EN/中文)",
+      "command": "kanban.lang",
+      "group": "Kanban",
+      "words": "chinese english i18n"
+    }
+  ]
 }

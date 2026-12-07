@@ -1,16 +1,143 @@
 {
   "id": "root",
+  "title": "Herdr Kanban",
   "type": "column",
   "titlebar": "none",
   "traffic_lights": [12, 16],
   "preview": "mods/kanban/preview.svg",
   "background": "canvas",
-  "terminal_padding": [12, 10],
+  "terminal_padding": [10, 14],
   "gap": 0,
   "divider": {
     "width": 1,
     "color": "border",
     "hover": "accent"
+  },
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Switch between a seamless fused terminal sheet and floating rounded cards.",
+      "default": "off",
+      "choices": [
+        { "value": "off", "label": "Seamless" },
+        { "value": "4", "label": "4" },
+        { "value": "8", "label": "8" },
+        { "value": "12", "label": "12" }
+      ],
+      "set": {
+        "4": {
+          "dock-sheet": {
+            "background": "canvas",
+            "corners": null,
+            "gap": 4,
+            "divider": null
+          },
+          "live-terminals": {
+            "background": "canvas",
+            "content": {
+              "pane": {
+                "gap": 4,
+                "border": { "width": 1, "color": "border" },
+                "corners": { "radii": [11, 11, 11, 11], "outside": "canvas" }
+              }
+            }
+          },
+          "inspector": {
+            "background": "background",
+            "corners": { "radii": [11, 11, 11, 11], "outside": "canvas" },
+            "padding": 0
+          }
+        },
+        "8": {
+          "dock-sheet": {
+            "background": "canvas",
+            "corners": null,
+            "gap": 8,
+            "divider": null
+          },
+          "live-terminals": {
+            "background": "canvas",
+            "content": {
+              "pane": {
+                "gap": 8,
+                "border": { "width": 1, "color": "border" },
+                "corners": { "radii": [11, 11, 11, 11], "outside": "canvas" }
+              }
+            }
+          },
+          "inspector": {
+            "background": "background",
+            "corners": { "radii": [11, 11, 11, 11], "outside": "canvas" },
+            "padding": 0
+          }
+        },
+        "12": {
+          "dock-sheet": {
+            "background": "canvas",
+            "corners": null,
+            "gap": 12,
+            "divider": null
+          },
+          "live-terminals": {
+            "background": "canvas",
+            "content": {
+              "pane": {
+                "gap": 12,
+                "border": { "width": 1, "color": "border" },
+                "corners": { "radii": [11, 11, 11, 11], "outside": "canvas" }
+              }
+            }
+          },
+          "inspector": {
+            "background": "background",
+            "corners": { "radii": [11, 11, 11, 11], "outside": "canvas" },
+            "padding": 0
+          }
+        }
+      }
+    },
+    "pane_veil": {
+      "kind": "choice",
+      "label": "Inactive pane fade",
+      "description": "Softly dim unfocused split panes so the active agent stands out.",
+      "default": "subtle",
+      "choices": [
+        { "value": "subtle", "label": "Subtle" },
+        { "value": "off", "label": "Off" }
+      ],
+      "set": {
+        "off": {
+          "live-terminals": {
+            "content": {
+              "pane": {
+                "veil": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "space_marks": {
+      "kind": "choice",
+      "label": "Space marks",
+      "description": "Show spaces with a status dot or a letter / emoji mark.",
+      "default": "color",
+      "choices": [
+        { "value": "color", "label": "Color" },
+        { "value": "letter", "label": "Letter" }
+      ]
+    },
+    "card_density": {
+      "kind": "choice",
+      "label": "Card density",
+      "description": "Default vertical density of Kanban cards.",
+      "default": "comfortable",
+      "choices": [
+        { "value": "comfortable", "label": "Comfortable" },
+        { "value": "compact", "label": "Compact" }
+      ]
+    }
   },
   "children": [
     {
@@ -52,25 +179,63 @@
           "content": { "mod": "kanban", "props": { "role": "terminals" } }
         },
         {
-          "id": "live-terminals",
-          "type": "block",
-          "content": {
-            "tab": "active",
-            "pane": {
-              "gap": 8,
-              "radius": 10,
-              "background": "background",
-              "lone": true,
-              "border": { "width": 1, "color": "border" },
-              "focus": { "width": 1, "color": "accent" },
-              "header": {
-                "content": { "mod": "kanban", "props": { "role": "pane" } },
-                "height": 30,
-                "position": "top",
-                "reveal": "always"
+          "id": "dock-sheet",
+          "type": "row",
+          "background": "background",
+          "corners": { "radii": [11, 11, 11, 11], "outside": "canvas" },
+          "divider": { "width": 1, "color": "border", "hover": "accent" },
+          "children": [
+            {
+              "id": "live-terminals",
+              "type": "block",
+              "background": "border",
+              "content": {
+                "tab": "active",
+                "pane": {
+                  "gap": 1,
+                  "background": "background",
+                  "border": { "width": 1, "color": "background" },
+                  "focus": { "width": 1, "color": "accent" },
+                  "focus_lone": false,
+                  "veil": 0.14,
+                  "lone": true,
+                  "header": {
+                    "content": { "mod": "kanban", "props": { "role": "pane" } },
+                    "program_background": true,
+                    "height": 32
+                  }
+                }
               }
+            },
+            {
+              "id": "inspector",
+              "type": "column",
+              "hidden": true,
+              "size": { "px": 348 },
+              "min": 260,
+              "max": 720,
+              "padding": [1, 0],
+              "children": [
+                {
+                  "id": "inspector-body",
+                  "type": "stack",
+                  "active": "inspector-changes",
+                  "children": [
+                    {
+                      "id": "inspector-files",
+                      "type": "block",
+                      "content": { "mod": "files", "props": { "bare": true } }
+                    },
+                    {
+                      "id": "inspector-changes",
+                      "type": "block",
+                      "content": { "mod": "changes", "props": { "bare": true } }
+                    }
+                  ]
+                }
+              ]
             }
-          }
+          ]
         }
       ]
     }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
 import {
   normalizeStore,
   wouldCycle,
@@ -23,6 +24,9 @@ import {
   summarizeBoardActivity,
   formatWindowTitle,
   moveBoardSelection,
+  resolveEffectiveDensity,
+  formatSpaceMark,
+  computeProgramInkColors,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -283,6 +287,17 @@ test("resolveLiveElapsedSince picks the right timestamp per live status", () => 
   assert.equal(resolveLiveElapsedSince({ status: "blocked", changedAt: 5 }, true), null);
 });
 
+test("resolveLiveElapsedSince prefers exact AgentInfo.since and rejects invalid values", () => {
+  assert.equal(resolveLiveElapsedSince({ status: "working", since: 42, workingSince: 10, changedAt: 5 }), 42);
+  assert.equal(resolveLiveElapsedSince({ status: "blocked", since: 42, changedAt: 5 }), 42);
+  assert.equal(resolveLiveElapsedSince({ status: "done", since: 42, changedAt: 5 }), 42);
+  for (const since of [null, undefined, 0, -1, NaN, Infinity, "42"]) {
+    assert.equal(resolveLiveElapsedSince({ status: "working", since, workingSince: 10, changedAt: 5 }), 10);
+  }
+  assert.equal(resolveLiveElapsedSince({ status: "working", since: 42, workingSince: 10 }, true), null);
+  assert.equal(resolveLiveElapsedSince({ since: 42 }), null);
+});
+
 test("normalizeAiPlanMode accepts every planner mode and defaults safely", () => {
   assert.deepEqual(AI_PLAN_MODES, ["plan", "organize", "repo"]);
   for (const mode of AI_PLAN_MODES) assert.equal(normalizeAiPlanMode(mode), mode);
@@ -444,7 +459,7 @@ test("card-menu move and run completions stay silent after the view closes", asy
     "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
     "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "setAgentOrder", "appHome",
     "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
-    "setBadge", "setWindowTitle",
+    "setBadge", "setWindowTitle", "layoutOptions", "home",
   ];
   const herdrSource = `
     const runtime = () => globalThis.${runtimeKey};
@@ -578,4 +593,114 @@ test("normalizeDensity passes compact and defaults to comfortable", () => {
   assert.equal(normalizeDensity("cozy"), "comfortable");
   assert.equal(normalizeDensity(undefined), "comfortable");
   assert.equal(normalizeDensity(null), "comfortable");
+});
+
+test("resolveEffectiveDensity combines option defaults, local toggles, and legacy strings", () => {
+  assert.equal(resolveEffectiveDensity(undefined), "comfortable");
+  assert.equal(resolveEffectiveDensity(undefined, "compact"), "compact");
+  assert.equal(resolveEffectiveDensity({ density: "compact", fromOption: "comfortable" }, "comfortable"), "compact");
+  assert.equal(resolveEffectiveDensity({ density: "comfortable", fromOption: "comfortable" }, "comfortable"), "comfortable");
+  assert.equal(resolveEffectiveDensity({ density: "comfortable", fromOption: "comfortable" }, "compact"), "compact");
+  assert.equal(resolveEffectiveDensity({ density: "compact", fromOption: "compact" }, "comfortable"), "comfortable");
+  assert.equal(resolveEffectiveDensity("compact"), "compact");
+  assert.equal(resolveEffectiveDensity("comfortable"), "comfortable");
+  assert.equal(resolveEffectiveDensity("comfortable", "compact"), "compact");
+  assert.equal(resolveEffectiveDensity("compact", "compact"), "compact");
+});
+
+test("formatSpaceMark preserves graphemes and normalizes visible initials", () => {
+  for (const useSegmenter of [true, false]) {
+    assert.equal(formatSpaceMark("acme-api", useSegmenter), "A");
+    assert.equal(formatSpaceMark("  éclair", useSegmenter), "É");
+    assert.equal(formatSpaceMark("看板", useSegmenter), "看");
+    assert.equal(formatSpaceMark("🚀 api", useSegmenter), "🚀");
+    assert.equal(formatSpaceMark("👩‍💻 platform", useSegmenter), "👩‍💻");
+    assert.equal(formatSpaceMark("🇺🇸 ops", useSegmenter), "🇺🇸");
+    assert.equal(formatSpaceMark("   ", useSegmenter), "?");
+    assert.equal(formatSpaceMark("", useSegmenter), "?");
+    assert.equal(formatSpaceMark(null, useSegmenter), "?");
+  }
+});
+
+test("computeProgramInkColors chooses readable dynamic ink and rejects malformed colors", () => {
+  const base = { canvas: "canvas", custom: 7 };
+  const bright = computeProgramInkColors(base, "#ffffff");
+  assert.equal(bright.foreground, "#000000");
+  assert.equal(bright.canvas, "canvas");
+  assert.equal(bright.custom, 7);
+  const dark = computeProgramInkColors(base, "#102030");
+  assert.equal(dark.foreground, "#ffffff");
+  for (const key of ["foreground", "muted", "dim", "hover", "raised", "accent", "working", "blocked", "done"]) {
+    assert.match(bright[key], /^#[0-9a-f]{6}$/);
+    assert.match(dark[key], /^#[0-9a-f]{6}$/);
+  }
+  assert.notEqual(bright.raised, bright.blocked);
+  assert.notEqual(dark.raised, dark.blocked);
+  assert.notEqual(bright.foreground, bright.muted);
+  assert.notEqual(dark.foreground, dark.dim);
+  for (const invalid of [null, undefined, "", "fff", "#fff", "#12345", "#1234567", "#gggggg", 123456]) {
+    assert.equal(computeProgramInkColors(base, invalid), null);
+  }
+});
+
+test("kanban layout defines seamless sheet, live Look options, and bare inspectors", () => {
+  const layout = JSON.parse(readFileSync(new URL("../layouts/kanban.json", import.meta.url), "utf8"));
+  assert.equal(layout.terminal_padding.join(","), "10,14");
+  assert.deepEqual(Object.keys(layout.options), ["pane_gaps", "pane_veil", "space_marks", "card_density"]);
+  assert.equal(layout.options.pane_gaps.default, "off");
+  assert.equal(layout.options.pane_veil.default, "subtle");
+  assert.equal(layout.options.space_marks.default, "color");
+  assert.equal(layout.options.card_density.default, "comfortable");
+  for (const value of ["4", "8", "12"]) {
+    const set = layout.options.pane_gaps.set[value];
+    assert.equal(set["dock-sheet"].gap, Number(value));
+    assert.equal(set["live-terminals"].content.pane.gap, Number(value));
+    assert.deepEqual(set.inspector.corners.radii, [11, 11, 11, 11]);
+  }
+  assert.equal(layout.options.pane_veil.set.off["live-terminals"].content.pane.veil, 0);
+
+  const find = (node, id) => {
+    if (node?.id === id) return node;
+    for (const child of node?.children ?? []) {
+      const found = find(child, id);
+      if (found) return found;
+    }
+    return null;
+  };
+  const dock = find(layout, "dock-sheet");
+  assert.deepEqual(dock.corners, { radii: [11, 11, 11, 11], outside: "canvas" });
+  for (const forbidden of ["border", "radius", "shadow"]) assert.equal(forbidden in dock, false);
+  const pane = find(layout, "live-terminals").content.pane;
+  assert.equal(pane.veil, 0.14);
+  assert.equal(pane.focus_lone, false);
+  assert.equal(pane.header.program_background, true);
+  assert.equal(pane.header.height, 32);
+  assert.equal(find(layout, "inspector").hidden, true);
+  assert.deepEqual(find(layout, "inspector-files").content, { mod: "files", props: { bare: true } });
+  assert.deepEqual(find(layout, "inspector-changes").content, { mod: "changes", props: { bare: true } });
+});
+
+test("kanban manifest registers the complete native command palette", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../mods/kanban/mod.json", import.meta.url), "utf8"));
+  assert.equal(manifest.place, "none");
+  assert.equal(manifest.focusable, true);
+  assert.deepEqual(
+    manifest.palette.map((entry) => entry.command),
+    [
+      "kanban.new",
+      "kanban.ai_plan",
+      "kanban.search",
+      "kanban.toggle_changes",
+      "kanban.toggle_files",
+      "kanban.shortcuts",
+      "kanban.toggle_dock",
+      "kanban.toggle_density",
+      "kanban.lang",
+    ],
+  );
+  for (const entry of manifest.palette) {
+    assert.equal(entry.group, "Kanban");
+    assert.ok(entry.title.startsWith("Kanban: "));
+    assert.ok(entry.words.length > 0);
+  }
 });
