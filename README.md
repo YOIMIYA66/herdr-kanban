@@ -8,10 +8,10 @@
 
 Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero frosted glass, zero network requests, zero `exec`, and zero external dependencies.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/YOIMIYA66/herdr-kanban/test.yml?branch=main&style=flat-square&label=CI&color=2ea043)](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
-[![Herdr Mod](https://img.shields.io/badge/Herdr-0.1.20%20%C2%B7%20Native%20GPUI-1f232b?style=flat-square)](https://herdr.dev)
-[![Zero Network & Exec](https://img.shields.io/badge/Security-Zero%20Network%20%C2%B7%20Zero%20Exec-1f232b?style=flat-square)](#security-invariants)
+[![CI](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml)
+[![License: MIT](docs/badges/license-mit.svg)](LICENSE)
+[![Herdr Mod](docs/badges/herdr-0-1-20-native-gpui.svg)](https://herdr.dev)
+[![Zero Network & Exec](docs/badges/security-zero-network-zero-exec.svg)](#security-invariants)
 
 **English** · [简体中文](README.zh-CN.md)
 

@@ -8,10 +8,10 @@
 
 面向多 Agent 编程工作流——实体层级深/浅双主题、无磨砂玻璃、零网络请求、零外部命令执行、零第三方依赖。
 
-[![CI](https://img.shields.io/github/actions/workflow/status/YOIMIYA66/herdr-kanban/test.yml?branch=main&style=flat-square&label=CI&color=2ea043)](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
-[![Herdr Mod](https://img.shields.io/badge/Herdr-0.1.20%20%C2%B7%20Native%20GPUI-1f232b?style=flat-square)](https://herdr.dev)
-[![Zero Network & Exec](https://img.shields.io/badge/安全边界-零网络%20%C2%B7%20零%20Exec-1f232b?style=flat-square)](#安全边界)
+[![CI](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml)
+[![License: MIT](docs/badges/license-mit.svg)](LICENSE)
+[![Herdr Mod](docs/badges/herdr-0-1-20-native-gpui.svg)](https://herdr.dev)
+[![Zero Network & Exec](docs/badges/exec.svg)](#安全边界)
 
 [English](README.md) · **简体中文**
 
