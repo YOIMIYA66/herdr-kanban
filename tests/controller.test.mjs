@@ -1896,7 +1896,7 @@ test("dock openNewMenu opens native scrollable kanban new-menu, toggles cleanly,
     assert.equal(first.frame, "none");
     assert.equal(first.props.role, "new-menu");
     assert.equal(first.props.placement, "above");
-    assert.equal(first.props.cardHeight, 412);
+    assert.equal(first.props.cardHeight, 414);
     assert.ok(first.at.y + first.props.padTop >= 62);
     assert.equal(sharedValues[NEW_MENU_OPEN_KEY], "ov-nm-1");
 
@@ -1952,13 +1952,15 @@ test("dock openNewMenu opens native scrollable kanban new-menu, toggles cleanly,
     menu.activateNewMenuEntry({ kind: "agent", agent: tenAgents[0], enabled: false }, "ov-nm-2");
     assert.equal(runs.length, 0);
 
-    // close() clears NEW_MENU_OPEN_KEY and releases scroll handle
-    let released = false;
+    // close() clears NEW_MENU_OPEN_KEY and cancels idle scroll timer
+    let cancelled = false;
     sharedValues[NEW_MENU_OPEN_KEY] = "ov-nm-1";
-    menu.newMenuScroll = { release: () => { released = true; } };
+    menu.newMenuScrollIdleTimer = { cancel: () => { cancelled = true; } };
+    menu.newMenuThumbDrag = { startY: 10 };
     menu.close();
-    assert.equal(released, true);
-    assert.equal(menu.newMenuScroll, null);
+    assert.equal(cancelled, true);
+    assert.equal(menu.newMenuScrollIdleTimer, null);
+    assert.equal(menu.newMenuThumbDrag, null);
     assert.equal(sharedValues[NEW_MENU_OPEN_KEY], null);
     assert.ok(Number(sharedValues[NEW_MENU_CLOSED_AT_KEY]) > 0);
   } finally {

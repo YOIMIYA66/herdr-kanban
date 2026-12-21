@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Scrollbar } from "gpui-base";
 import { spaces, panes, terminals, agents, props, run, window, settings, keys, closeOverlay, shared, setShared, home, updates } from "herdr";
 import { tr } from "./i18n.js";
-import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, computeNewMenuLayout, buildNewMenuChoices, formatHerdrShortcut, isNewMenuScrollable, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, normalizeTags, formatTerminalTabLabel } from "./store.js";
+import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, computeNewMenuLayout, buildNewMenuChoices, formatHerdrShortcut, NEW_MENU_VIEWPORT_CHROME_OFFSET, NEW_MENU_ROW_HEIGHT, NEW_MENU_ROW_GAP, computeSmoothScrollMetrics, applySmoothWheelDelta, computeRowRevealScrollY, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, normalizeTags, formatTerminalTabLabel } from "./store.js";
 import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, NEW_MENU_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn } from "./ui.js";
 
 export function renderHeader(view, t, cx) {
@@ -657,15 +657,61 @@ export function renderNewMenu(view, t) {
   const cursor =
     storedCursor >= 0 && storedCursor < entries.length && entries[storedCursor]?.enabled ? storedCursor : -1;
 
-  const stepCursor = (delta) => {
+  const zoom = Number(settings()?.zoom) || 1;
+  const totalAgentRows = Math.max(1, choices.length + (failed ? 1 : 0));
+  const fullContentHeight = totalAgentRows * NEW_MENU_ROW_HEIGHT + Math.max(0, totalAgentRows - 1) * NEW_MENU_ROW_GAP + 4;
+  const fallbackViewportH = Math.max(NEW_MENU_ROW_HEIGHT, cardHeight - NEW_MENU_VIEWPORT_CHROME_OFFSET);
+  const viewportHeight = view.newMenuViewportH > 0 ? view.newMenuViewportH : fallbackViewportH;
+  const scrollMetrics = computeSmoothScrollMetrics({
+    contentHeight: fullContentHeight,
+    viewportHeight,
+    scrollY: view.newMenuScrollY ?? 0,
+    trackPadding: 6,
+    minThumbHeight: 30,
+  });
+  const isScrollable = scrollMetrics.scrollable;
+  const scrollY = scrollMetrics.scrollY;
+  const scrollInputKind = view.newMenuScrollKind ?? "wheel";
+  const scrollSpringResponse =
+    scrollInputKind === "touch" ? 60 : scrollInputKind === "key" ? 145 : 175;
+  const useScrollSpring = smooth && isScrollable && scrollInputKind !== "drag";
+  const thumbHot = Boolean(view.newMenuScrollActive || view.newMenuRailHovered || view.newMenuThumbDrag);
+
+  const pulseScrollActivity = (cx) => {
+    view.newMenuScrollActive = true;
+    try { view.newMenuScrollIdleTimer?.cancel?.(); } catch {}
+    view.newMenuScrollIdleTimer = cx?.timer?.after?.(560, (cx) => {
+      if (!view.disposed) {
+        view.newMenuScrollActive = false;
+        view.newMenuScrollIdleTimer = null;
+        cx.notify();
+      }
+    }) ?? null;
+  };
+
+  const stepCursor = (delta, cx) => {
     if (entries.length === 0 || firstEnabled < 0) return;
     let next = cursor >= 0 ? cursor : delta > 0 ? -1 : entries.length;
     for (let step = 0; step < entries.length; step += 1) {
       next = (next + delta + entries.length) % entries.length;
       if (entries[next]?.enabled) {
         view.newMenuCursor = next;
-        if (entries[next].kind === "agent") {
-          view.newMenuScroll?.scroll_to_item(entries[next].agentIndex);
+        if (entries[next].kind === "agent" && isScrollable) {
+          const nextY = computeRowRevealScrollY({
+            scrollY,
+            maxScroll: scrollMetrics.maxScroll,
+            rowIndex: entries[next].agentIndex,
+            rowHeight: NEW_MENU_ROW_HEIGHT,
+            rowGap: NEW_MENU_ROW_GAP,
+            topPad: 2,
+            viewportHeight,
+            edgeMargin: 6,
+          });
+          if (nextY !== scrollY) {
+            view.newMenuScrollY = nextY;
+            view.newMenuScrollKind = "key";
+            pulseScrollActivity(cx);
+          }
         }
         return;
       }
@@ -705,13 +751,35 @@ export function renderNewMenu(view, t) {
   };
 
   const footerStartIndex = 1 + choices.length;
-  const isScrollable = isNewMenuScrollable(choices.length, failed, cardHeight);
   let installedCounter = 0;
 
   return v_flex()
     .id("kb-new-menu-popup")
     .track_focus(view.handle)
     .on_mouse_down("left", () => closeOverlay(p.overlay))
+    .on_window_mouse_move((e, cx) => {
+      const drag = view.newMenuThumbDrag;
+      if (!drag) return;
+      if (e.pressed_button !== "left") {
+        view.newMenuThumbDrag = null;
+        cx.notify();
+        return;
+      }
+      if (drag.thumbTravel <= 0 || drag.maxScroll <= 0) return;
+      const deltaLogical = (Number(e.position?.y ?? drag.startY) - drag.startY) / zoom;
+      const nextY = Math.max(0, Math.min(drag.maxScroll, drag.startScrollY + (deltaLogical / drag.thumbTravel) * drag.maxScroll));
+      if (Math.abs(nextY - (view.newMenuScrollY ?? 0)) >= 0.5) {
+        view.newMenuScrollY = Math.round(nextY);
+        view.newMenuScrollKind = "drag";
+        cx.notify();
+      }
+    })
+    .on_window_mouse_up("left", (_e, cx) => {
+      if (!view.newMenuThumbDrag) return;
+      view.newMenuThumbDrag = null;
+      pulseScrollActivity(cx);
+      cx.notify();
+    })
     .on_key_down((e, cx) => {
       const key = String(e.key ?? "").toLowerCase();
       if (key === "escape") {
@@ -728,11 +796,11 @@ export function renderNewMenu(view, t) {
         return;
       }
       if (key === "down" || key === "arrowdown" || key === "j") {
-        stepCursor(1);
+        stepCursor(1, cx);
         cx.notify();
         cx.stop_propagation();
       } else if (key === "up" || key === "arrowup" || key === "k") {
-        stepCursor(-1);
+        stepCursor(-1, cx);
         cx.notify();
         cx.stop_propagation();
       } else if (key === "enter") {
@@ -798,17 +866,55 @@ export function renderNewMenu(view, t) {
             )
             .child(
               div()
+                .id("kb-nm-agents-viewport")
                 .relative()
                 .flex_1()
                 .min_h(0)
+                .overflow_hidden()
+                .on_size_change((size, cx) => {
+                  const logicalH = Math.round((Number(size?.height) || 0) / zoom);
+                  if (logicalH > 0 && Math.abs(logicalH - (view.newMenuViewportH ?? 0)) >= 1) {
+                    view.newMenuViewportH = logicalH;
+                    cx.notify();
+                  }
+                })
+                .when(isScrollable, (el) =>
+                  el.on_scroll_wheel((e, cx) => {
+                    const res = applySmoothWheelDelta({
+                      scrollY,
+                      maxScroll: scrollMetrics.maxScroll,
+                      deltaY: e?.delta?.y ?? 0,
+                      deltaLinesY: e?.delta_lines?.y ?? null,
+                      now: Date.now(),
+                      lastWheelAt: view.newMenuLastWheelAt ?? 0,
+                      lastWheelDir: view.newMenuLastWheelDir ?? 0,
+                      streak: view.newMenuWheelStreak ?? 0,
+                    });
+                    view.newMenuLastWheelAt = res.lastWheelAt;
+                    view.newMenuLastWheelDir = res.lastWheelDir;
+                    view.newMenuWheelStreak = res.streak;
+                    view.newMenuScrollKind = res.inputKind;
+                    if (res.changed) {
+                      view.newMenuScrollY = res.scrollY;
+                      pulseScrollActivity(cx);
+                      cx.notify();
+                    }
+                    cx.stop_propagation();
+                  }),
+                )
                 .child(
                   v_flex()
-                    .id("kb-nm-agents-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .when(isScrollable, (el) => el.pr(16))
-                    .when(Boolean(view.newMenuScroll), (el) => el.track_scroll(view.newMenuScroll))
-                    .gap(3)
+                    .id("kb-nm-agents-track")
+                    .absolute()
+                    .left(0)
+                    .right(0)
+                    .top(-scrollY)
+                    .py(2)
+                    .when(isScrollable, (el) => el.pr(18))
+                    .when(useScrollSpring, (el) =>
+                      el.spring("top", { response: scrollSpringResponse, damping: 1, epsilon: 0.25 }),
+                    )
+                    .gap(NEW_MENU_ROW_GAP)
                     .children(
                       choices.map((agent, idx) => {
                         const entryIndex = 1 + idx;
@@ -827,14 +933,14 @@ export function renderNewMenu(view, t) {
                           icon(agent, 14, iconColor),
                           label,
                           hint,
-                          { entry: entries[entryIndex], index: entryIndex, enabled, height: 32, tooltipText: label.length > 22 ? label : "" },
+                          { entry: entries[entryIndex], index: entryIndex, enabled, height: NEW_MENU_ROW_HEIGHT, tooltipText: label.length > 22 ? label : "" },
                         );
                       }),
                     )
                     .when(failed || choices.length === 0, (el) =>
                       el.child(
                         h_flex()
-                          .h(32)
+                          .h(NEW_MENU_ROW_HEIGHT)
                           .px(9)
                           .gap(6)
                           .items_center()
@@ -860,15 +966,80 @@ export function renderNewMenu(view, t) {
                     ),
                 )
                 .when(isScrollable, (el) =>
-                  el.child(
-                    Scrollbar.vertical("kb-nm-agents-scroll")
-                      .mode("hover")
-                      .absolute()
-                      .top(4)
-                      .bottom(4)
-                      .left(0)
-                      .right(2),
-                  ),
+                  el
+                    .child(
+                      div()
+                        .id("kb-nm-top-hairline")
+                        .absolute()
+                        .top(0)
+                        .left(6)
+                        .right(18)
+                        .h(1)
+                        .bg(t.border)
+                        .opacity(scrollMetrics.canScrollUp ? 0.65 : 0)
+                        .when(smooth, (bar) => bar.transition("opacity", { duration: 120, easing: "ease-out" })),
+                    )
+                    .child(
+                      div()
+                        .id("kb-nm-scroll-rail")
+                        .absolute()
+                        .top(6)
+                        .bottom(6)
+                        .right(1)
+                        .w(12)
+                        .cursor_pointer()
+                        .on_hover((hovered, cx) => {
+                          if (Boolean(view.newMenuRailHovered) !== hovered) {
+                            view.newMenuRailHovered = hovered;
+                            cx.notify();
+                          }
+                        })
+                        .on_mouse_down("left", (e, cx) => {
+                          cx.stop_propagation();
+                          const localY = (Number(e?.local_position?.y ?? 0)) / zoom;
+                          const inThumb =
+                            localY >= scrollMetrics.thumbTop - 4 &&
+                            localY <= scrollMetrics.thumbTop + scrollMetrics.thumbHeight + 4;
+                          let nextScrollY = scrollY;
+                          if (!inThumb && scrollMetrics.thumbTravel > 0) {
+                            const targetThumbTop = Math.max(
+                              0,
+                              Math.min(scrollMetrics.thumbTravel, localY - scrollMetrics.thumbHeight / 2),
+                            );
+                            nextScrollY = Math.round((targetThumbTop / scrollMetrics.thumbTravel) * scrollMetrics.maxScroll);
+                            view.newMenuScrollY = nextScrollY;
+                            view.newMenuScrollKind = "key";
+                          }
+                          view.newMenuThumbDrag = {
+                            startY: Number(e?.position?.y ?? 0),
+                            startScrollY: nextScrollY,
+                            thumbTravel: scrollMetrics.thumbTravel,
+                            maxScroll: scrollMetrics.maxScroll,
+                          };
+                          cx.notify();
+                        })
+                        .child(
+                          div()
+                            .id("kb-nm-scroll-thumb")
+                            .absolute()
+                            .left(thumbHot ? 3 : 4)
+                            .top(scrollMetrics.thumbTop)
+                            .w(thumbHot ? 5 : 4)
+                            .h(scrollMetrics.thumbHeight)
+                            .rounded(4)
+                            .bg(thumbHot ? t.muted : t.dim)
+                            .opacity(thumbHot ? 0.78 : 0.34)
+                            .when(useScrollSpring, (thumb) =>
+                              thumb.spring("top", { response: scrollSpringResponse, damping: 1, epsilon: 0.25 }),
+                            )
+                            .when(smooth, (thumb) =>
+                              thumb
+                                .transition("opacity", { duration: 180, easing: "ease-out" })
+                                .transition("left", { duration: 120, easing: "ease-out" })
+                                .transition("width", { duration: 120, easing: "ease-out" }),
+                            ),
+                        ),
+                    ),
                 ),
             )
             .child(div().h(1).my(5).mx(6).bg(t.border).flex_none())

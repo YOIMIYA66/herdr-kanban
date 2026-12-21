@@ -1317,7 +1317,8 @@ export function formatHerdrShortcut(rawKeys, isMac = false) {
 }
 
 export const NEW_MENU_MAX_UNSCROLLED_AGENTS = 6;
-export const NEW_MENU_FIXED_CHROME_HEIGHT = 189;
+export const NEW_MENU_FIXED_CHROME_HEIGHT = 191;
+export const NEW_MENU_VIEWPORT_CHROME_OFFSET = 187;
 export const NEW_MENU_ROW_HEIGHT = 32;
 export const NEW_MENU_ROW_GAP = 3;
 
@@ -1325,6 +1326,109 @@ export function isNewMenuScrollable(choiceCount, failed, cardHeight) {
   const totalRows = Math.max(1, Math.floor(Number(choiceCount) || 0) + (failed ? 1 : 0));
   const fullListHeight = totalRows * NEW_MENU_ROW_HEIGHT + Math.max(0, totalRows - 1) * NEW_MENU_ROW_GAP;
   return Number(cardHeight) < NEW_MENU_FIXED_CHROME_HEIGHT + fullListHeight;
+}
+
+export function computeSmoothScrollMetrics({
+  contentHeight = 0,
+  viewportHeight = 0,
+  scrollY = 0,
+  trackPadding = 6,
+  minThumbHeight = 28,
+} = {}) {
+  const safeViewport = Math.max(0, Number(viewportHeight) || 0);
+  const safeContent = Math.max(0, Number(contentHeight) || 0);
+  const maxScroll = Math.max(0, Math.round(safeContent - safeViewport));
+  const clampedY = Math.max(0, Math.min(maxScroll, Number(scrollY) || 0));
+  const scrollable = maxScroll > 1;
+  const trackHeight = Math.max(0, Math.round(safeViewport - trackPadding * 2));
+  const thumbHeight =
+    scrollable && trackHeight > 0 && safeContent > 0
+      ? Math.min(trackHeight, Math.max(minThumbHeight, Math.round((safeViewport / safeContent) * trackHeight)))
+      : 0;
+  const thumbTravel = Math.max(0, trackHeight - thumbHeight);
+  const thumbTop = scrollable && maxScroll > 0 ? Math.round((clampedY / maxScroll) * thumbTravel) : 0;
+  return {
+    maxScroll,
+    scrollY: clampedY,
+    scrollable,
+    trackHeight,
+    thumbHeight,
+    thumbTop,
+    thumbTravel,
+    canScrollUp: clampedY > 1,
+    canScrollDown: clampedY < maxScroll - 1,
+  };
+}
+
+export function applySmoothWheelDelta({
+  scrollY = 0,
+  maxScroll = 0,
+  deltaY = 0,
+  deltaLinesY = null,
+  now = 0,
+  lastWheelAt = 0,
+  lastWheelDir = 0,
+  streak = 0,
+} = {}) {
+  const safeMax = Math.max(0, Number(maxScroll) || 0);
+  const current = Math.max(0, Math.min(safeMax, Number(scrollY) || 0));
+  if (safeMax <= 0) {
+    return { scrollY: 0, changed: false, inputKind: "wheel", lastWheelAt: now, lastWheelDir: 0, streak: 0 };
+  }
+  const hasLines = typeof deltaLinesY === "number" && Number.isFinite(deltaLinesY) && deltaLinesY !== 0;
+  if (hasLines) {
+    const dir = deltaLinesY < 0 ? 1 : -1;
+    const rapid = lastWheelDir === dir && now > lastWheelAt && now - lastWheelAt < 140;
+    const nextStreak = rapid ? Math.min(4, (Number(streak) || 0) + 1) : 0;
+    const boost = 1 + nextStreak * 0.18;
+    const base = Math.min(72, Math.abs(deltaLinesY) * 18);
+    const next = Math.max(0, Math.min(safeMax, Math.round(current + dir * base * boost)));
+    return {
+      scrollY: next,
+      changed: next !== current,
+      inputKind: "wheel",
+      lastWheelAt: now,
+      lastWheelDir: dir,
+      streak: nextStreak,
+    };
+  }
+  const safeDelta = typeof deltaY === "number" && Number.isFinite(deltaY) ? deltaY : 0;
+  if (safeDelta === 0) {
+    return { scrollY: current, changed: false, inputKind: "touch", lastWheelAt, lastWheelDir, streak };
+  }
+  const dir = safeDelta < 0 ? 1 : -1;
+  const next = Math.max(0, Math.min(safeMax, Math.round((current - safeDelta) * 10) / 10));
+  return {
+    scrollY: next,
+    changed: Math.abs(next - current) >= 0.1,
+    inputKind: "touch",
+    lastWheelAt: now,
+    lastWheelDir: dir,
+    streak: 0,
+  };
+}
+
+export function computeRowRevealScrollY({
+  scrollY = 0,
+  maxScroll = 0,
+  rowIndex = 0,
+  rowHeight = NEW_MENU_ROW_HEIGHT,
+  rowGap = NEW_MENU_ROW_GAP,
+  topPad = 2,
+  viewportHeight = 0,
+  edgeMargin = 6,
+} = {}) {
+  const safeMax = Math.max(0, Number(maxScroll) || 0);
+  const current = Math.max(0, Math.min(safeMax, Number(scrollY) || 0));
+  const safeViewport = Math.max(0, Number(viewportHeight) || 0);
+  if (safeMax <= 0 || safeViewport <= 0) return 0;
+  const idx = Math.max(0, Math.floor(Number(rowIndex) || 0));
+  const rowTop = topPad + idx * (rowHeight + rowGap);
+  const rowBottom = rowTop + rowHeight;
+  let next = current;
+  if (rowTop - edgeMargin < current) next = rowTop - edgeMargin;
+  else if (rowBottom + edgeMargin > current + safeViewport) next = rowBottom + edgeMargin - safeViewport;
+  return Math.max(0, Math.min(safeMax, Math.round(next)));
 }
 
 export function computeNewMenuLayout({

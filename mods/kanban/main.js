@@ -266,7 +266,16 @@ export default class Kanban extends View {
       this.executors = Array.isArray(p.executors) && p.executors.length > 0 ? p.executors : cachedExecutors(activeMachine);
       this.executorsFailed = false;
       this.newMenuCursor = -1;
-      this.newMenuScroll = checking() ? null : ScrollHandle.new();
+      this.newMenuScrollY = 0;
+      this.newMenuViewportH = 0;
+      this.newMenuScrollKind = "wheel";
+      this.newMenuScrollActive = false;
+      this.newMenuRailHovered = false;
+      this.newMenuThumbDrag = null;
+      this.newMenuLastWheelAt = 0;
+      this.newMenuLastWheelDir = 0;
+      this.newMenuWheelStreak = 0;
+      this.newMenuScrollIdleTimer = null;
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
         cx.timer.after(0, (cx) => {
@@ -613,8 +622,9 @@ export default class Kanban extends View {
       try { h.release(); } catch {}
     }
     this.colScrollHandles = null;
-    try { this.newMenuScroll?.release?.(); } catch {}
-    this.newMenuScroll = null;
+    try { this.newMenuScrollIdleTimer?.cancel?.(); } catch {}
+    this.newMenuScrollIdleTimer = null;
+    this.newMenuThumbDrag = null;
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
