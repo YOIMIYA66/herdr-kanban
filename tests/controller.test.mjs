@@ -1830,3 +1830,139 @@ test("AI Planner switches mode-specific placeholders while syncing draft text ac
     delete globalThis[runtimeKey];
   }
 });
+
+test("dock openNewMenu opens native scrollable kanban new-menu, toggles cleanly, and activates entries", async () => {
+  const runtimeKey = "__kanbanDockNewMenuTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { KNOWN_CACHE_KEY, NEW_MENU_OPEN_KEY, NEW_MENU_CLOSED_AT_KEY, WORKSPACE_MODE_KEY } = await importModule("ui");
+    const sharedValues = {};
+    const opened = [];
+    const closed = [];
+    const runs = [];
+    const tenAgents = Array.from({ length: 10 }, (_, idx) => ({
+      key: `agent-${idx + 1}`,
+      name: `Agent ${idx + 1}`,
+      icon: "icons/codex.svg",
+      tint: true,
+      installed: true,
+      run: [`agent-${idx + 1}`],
+    }));
+    sharedValues[KNOWN_CACHE_KEY] = { "": tenAgents };
+    sharedValues[WORKSPACE_MODE_KEY] = "split";
+
+    let dockHidden = false;
+    let activeSpace = { id: "s-1", name: "app", active: true, folder: "/work/app", tabs: [{ id: "tab-1" }] };
+    let paneList = [{ pane: "p-1", tab: "tab-1", focused: false, cwd: "/work/app" }];
+    let boardWeight = 58;
+    let workspaceWeight = 42;
+    let overlaySeq = 0;
+
+    globalThis[runtimeKey] = {
+      props: () => ({ role: "terminals", lang: "zh", overlay: "ov-nm-1" }),
+      spaces: () => (activeSpace ? [activeSpace] : []),
+      panes: () => paneList,
+      layout: () => ({
+        id: "root",
+        children: [
+          { id: "kanban-board", size: { weight: boardWeight } },
+          { id: "workspace", size: { weight: workspaceWeight }, children: [{ id: "dock-sheet", hidden: dockHidden }] },
+        ],
+      }),
+      settings: () => ({ zoom: 1 }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      openOverlay: (spec) => {
+        overlaySeq += 1;
+        const id = `ov-nm-${overlaySeq}`;
+        opened.push({ id, spec });
+        return id;
+      },
+      closeOverlay: (id) => closed.push(id),
+      run: (command, args) => runs.push({ command, args }),
+      knownAgents: async () => tenAgents,
+      layoutOptions: () => ({ motion: "reduced" }),
+    };
+
+    const dock = new Kanban();
+    dock.role = "terminals";
+    dock.openNewMenu({ x: 990, y: 513, width: 24, height: 24 });
+
+    assert.equal(opened.length, 1);
+    const first = opened[0].spec;
+    assert.equal(first.mod, "kanban");
+    assert.equal(first.kind, "popup");
+    assert.equal(first.frame, "none");
+    assert.equal(first.props.role, "new-menu");
+    assert.equal(first.props.placement, "above");
+    assert.equal(first.props.cardHeight, 387);
+    assert.ok(first.at.y + first.props.padTop >= 62);
+    assert.equal(sharedValues[NEW_MENU_OPEN_KEY], "ov-nm-1");
+
+    // Re-clicking while open toggles the menu closed
+    dock.openNewMenu({ x: 990, y: 513, width: 24, height: 24 });
+    assert.deepEqual(closed, ["ov-nm-1"]);
+    assert.equal(sharedValues[NEW_MENU_OPEN_KEY], null);
+    assert.equal(opened.length, 1);
+
+    // Clicking within 180ms close debounce does not immediately reopen
+    dock.openNewMenu({ x: 990, y: 513, width: 24, height: 24 });
+    assert.equal(opened.length, 1);
+
+    // Term mode flips popup downward after debounce expires
+    sharedValues[NEW_MENU_CLOSED_AT_KEY] = Date.now() - 500;
+    sharedValues[WORKSPACE_MODE_KEY] = "terminal";
+    boardWeight = 28;
+    workspaceWeight = 72;
+    dock.openNewMenu({ x: 990, y: 275, width: 24, height: 24 });
+    assert.equal(opened.length, 2);
+    assert.equal(opened[1].spec.props.placement, "below");
+    assert.equal(opened[1].spec.at.y + opened[1].spec.props.padTop, 305);
+
+    // Activating entries in collapsed board mode expands dock and launches terminal / agent / worktree
+    const menu = new Kanban();
+    menu.role = "new-menu";
+    dockHidden = true;
+    menu.activateNewMenuEntry({ kind: "terminal", enabled: true }, "ov-nm-2");
+    assert.equal(menu.skipBoardRefocusOnClose, true);
+    assert.ok(runs.some((r) => r.command === "layout.show" && r.args.id === "dock-sheet"));
+    assert.ok(runs.some((r) => r.command === "tab.new" && r.args.space === "s-1" && !r.args.argv));
+
+    runs.length = 0;
+    dockHidden = false;
+    menu.activateNewMenuEntry({ kind: "agent", agent: tenAgents[3], enabled: true }, "ov-nm-2");
+    assert.deepEqual(runs, [{ command: "tab.new", args: { space: "s-1", argv: ["agent-4"] } }]);
+
+    runs.length = 0;
+    menu.activateNewMenuEntry({ kind: "new_space", enabled: true }, "ov-nm-2");
+    assert.deepEqual(runs, [{ command: "space.new", args: undefined }]);
+
+    const openedBeforeWt = opened.length;
+    menu.activateNewMenuEntry({ kind: "new_worktree", enabled: true }, "ov-nm-2");
+    menu.activateNewMenuEntry({ kind: "open_worktree", enabled: true }, "ov-nm-2");
+    assert.equal(opened.length, openedBeforeWt + 2);
+    assert.equal(opened[openedBeforeWt].spec.mod, "worktree");
+    assert.equal(opened[openedBeforeWt].spec.props.action, "new");
+    assert.equal(opened[openedBeforeWt].spec.props.folder, "/work/app");
+    assert.equal(opened[openedBeforeWt + 1].spec.props.action, "open");
+
+    // Disabled entries are ignored
+    runs.length = 0;
+    menu.activateNewMenuEntry({ kind: "agent", agent: tenAgents[0], enabled: false }, "ov-nm-2");
+    assert.equal(runs.length, 0);
+
+    // close() clears NEW_MENU_OPEN_KEY and releases scroll handle
+    let released = false;
+    sharedValues[NEW_MENU_OPEN_KEY] = "ov-nm-1";
+    menu.newMenuScroll = { release: () => { released = true; } };
+    menu.close();
+    assert.equal(released, true);
+    assert.equal(menu.newMenuScroll, null);
+    assert.equal(sharedValues[NEW_MENU_OPEN_KEY], null);
+    assert.ok(Number(sharedValues[NEW_MENU_CLOSED_AT_KEY]) > 0);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});

@@ -1,9 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { spaces, panes, terminals, agents, props, run, window, settings, closeOverlay, shared, setShared, home, updates } from "herdr";
+import { spaces, panes, terminals, agents, props, run, window, settings, keys, closeOverlay, shared, setShared, home, updates } from "herdr";
 import { tr } from "./i18n.js";
-import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, normalizeTags, formatTerminalTabLabel } from "./store.js";
-import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn } from "./ui.js";
+import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, computeNewMenuLayout, buildNewMenuChoices, formatHerdrShortcut, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, normalizeTags, formatTerminalTabLabel } from "./store.js";
+import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, NEW_MENU_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn } from "./ui.js";
 
 export function renderHeader(view, t, cx) {
   view.syncIfStale(cx);
@@ -598,6 +598,292 @@ export function renderSpacePicker(view, t) {
     );
 }
 
+export function renderNewMenu(view, t) {
+  const lang = getLang();
+  const p = props() ?? {};
+  const activeSpace = spaces().find((s) => s.active) ?? null;
+  const smooth = isSmoothMotion();
+  const revealed = Boolean(view.popupRevealed) || !smooth;
+  const failed = Boolean(view.executorsFailed);
+  const { installed, choices } = buildNewMenuChoices(view.executors, failed);
+  const fallbackSpec = computeNewMenuLayout({ choiceCount: choices.length, failed });
+  const cardWidth = Number(p.cardWidth) || fallbackSpec.cardWidth;
+  const cardHeight = Number(p.cardHeight) || fallbackSpec.cardHeight;
+  const padLeft = Number(p.padLeft ?? fallbackSpec.padLeft);
+  const padRight = Number(p.padRight ?? fallbackSpec.padRight);
+  const padTop = Number(p.padTop ?? fallbackSpec.padTop);
+  const padBottom = Number(p.padBottom ?? fallbackSpec.padBottom);
+  const placement = p.placement === "below" ? "below" : "above";
+
+  const isMac = window()?.platform === "macos";
+  const keyBindings = typeof keys === "function" ? (keys() ?? []) : [];
+  const shortcutOf = (action) => {
+    const binding = keyBindings.find((b) => b.section === "global" && b.action === action);
+    return formatHerdrShortcut(binding?.keys, isMac);
+  };
+
+  const entries = [
+    { kind: "terminal", enabled: true },
+    ...choices.map((agent, agentIndex) => ({
+      kind: "agent",
+      agent,
+      agentIndex,
+      enabled: Boolean(agent.installed && Array.isArray(agent.run) && agent.run.length > 0),
+    })),
+    { kind: "new_space", enabled: true },
+    { kind: "new_worktree", enabled: Boolean(activeSpace) },
+    { kind: "open_worktree", enabled: Boolean(activeSpace) },
+  ];
+
+  const firstEnabled = entries.findIndex((entry) => entry.enabled);
+  const rawCursor = Math.max(0, Math.min(entries.length - 1, view.newMenuCursor ?? 0));
+  const cursor = entries[rawCursor]?.enabled ? rawCursor : firstEnabled;
+
+  const stepCursor = (delta) => {
+    if (entries.length === 0 || firstEnabled < 0) return;
+    let next = cursor >= 0 ? cursor : 0;
+    for (let step = 0; step < entries.length; step += 1) {
+      next = (next + delta + entries.length) % entries.length;
+      if (entries[next]?.enabled) {
+        view.newMenuCursor = next;
+        if (entries[next].kind === "agent") {
+          view.newMenuScroll?.scroll_to_item(entries[next].agentIndex);
+        }
+        return;
+      }
+    }
+  };
+
+  const row = (id, leading, label, hint, { entry, index, enabled = true, tooltipText = "" }) => {
+    const focused = enabled && cursor === index;
+    return h_flex()
+      .id(id)
+      .h(30)
+      .px(9)
+      .gap(8)
+      .rounded(7)
+      .items_center()
+      .flex_none()
+      .bg(focused ? t.hover : t.popover)
+      .text_size(12.25)
+      .text_color(!enabled ? t.dim : focused ? t.foreground : t.muted)
+      .when(!enabled, (el) => el.opacity(0.55))
+      .when(enabled, (el) =>
+        el
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .active((s) => s.bg(t.selected))
+          .on_hover((hovered, cx) => {
+            if (hovered && view.newMenuCursor !== index) {
+              view.newMenuCursor = index;
+              cx.notify();
+            }
+          }),
+      )
+      .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(() => {
+        if (enabled) view.activateNewMenuEntry(entry, p.overlay);
+      })
+      .child(leading)
+      .child(div().flex_1().min_w(0).truncate().child(label))
+      .when(Boolean(hint), (el) =>
+        el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(hint)),
+      );
+  };
+
+  const footerStartIndex = 1 + choices.length;
+  let installedCounter = 0;
+
+  return v_flex()
+    .id("kb-new-menu-popup")
+    .track_focus(view.handle)
+    .on_mouse_down("left", () => closeOverlay(p.overlay))
+    .on_key_down((e, cx) => {
+      const key = String(e.key ?? "").toLowerCase();
+      if (key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+        return;
+      }
+      if (!e.modifiers?.control && !e.modifiers?.platform && !e.modifiers?.alt && /^[1-9]$/.test(key)) {
+        const target = installed[Number(key) - 1];
+        if (target && Array.isArray(target.run) && target.run.length > 0) {
+          view.activateNewMenuEntry({ kind: "agent", agent: target, enabled: true }, p.overlay);
+          cx.stop_propagation();
+        }
+        return;
+      }
+      if (key === "down" || key === "arrowdown" || key === "j") {
+        stepCursor(1);
+        cx.notify();
+        cx.stop_propagation();
+      } else if (key === "up" || key === "arrowup" || key === "k") {
+        stepCursor(-1);
+        cx.notify();
+        cx.stop_propagation();
+      } else if (key === "enter") {
+        const activeEntry = entries[cursor];
+        if (activeEntry?.enabled) {
+          view.activateNewMenuEntry(activeEntry, p.overlay);
+          cx.stop_propagation();
+        }
+      }
+    })
+    .size_full()
+    .pl(padLeft)
+    .pr(padRight)
+    .pt(padTop)
+    .pb(padBottom)
+    .child(
+      v_flex()
+        .id("kb-new-menu-card")
+        .relative()
+        .w(cardWidth)
+        .h(cardHeight)
+        .top(revealed ? 0 : placement === "above" ? 6 : -6)
+        .opacity(revealed ? 1 : 0.01)
+        .rounded(10)
+        .bg(t.popover)
+        .border(1)
+        .border_color(t.border)
+        .shadow_lg()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .when(smooth, (el) =>
+          el
+            .spring("top", { response: 165, damping: 0.92 })
+            .spring("opacity", { response: 120, damping: 1 }),
+        )
+        .child(
+          v_flex()
+            .size_full()
+            .rounded(9)
+            .overflow_hidden()
+            .p(6)
+            .gap(2)
+            .child(
+              row(
+                "kb-nm-terminal",
+                svg("icons/shell.svg").size(14).text_color(cursor === 0 ? t.foreground : t.muted).flex_none(),
+                tr(lang, "newMenuTerminal"),
+                shortcutOf("tab.new"),
+                { entry: entries[0], index: 0, enabled: true },
+              ),
+            )
+            .child(
+              h_flex()
+                .h(22)
+                .px(9)
+                .items_center()
+                .justify_between()
+                .flex_none()
+                .child(div().text_size(11).font_medium().text_color(t.dim).child(tr(lang, "newMenuStartAgent")))
+                .when(installed.length > 0, (el) =>
+                  el.child(div().text_size(10.5).text_color(t.dim).child(String(installed.length))),
+                ),
+            )
+            .child(
+              v_flex()
+                .flex_1()
+                .min_h(0)
+                .overflow_y_scrollbar()
+                .when(Boolean(view.newMenuScroll), (el) => el.track_scroll(view.newMenuScroll))
+                .gap(2)
+                .children(
+                  choices.map((agent, idx) => {
+                    const entryIndex = 1 + idx;
+                    const enabled = entries[entryIndex]?.enabled ?? false;
+                    let hint = "";
+                    if (agent.installed) {
+                      installedCounter += 1;
+                      hint = installedCounter <= 9 ? String(installedCounter) : "";
+                    } else {
+                      hint = tr(lang, "newMenuNotInstalled");
+                    }
+                    const iconColor = !enabled ? t.dim : cursor === entryIndex ? t.foreground : t.muted;
+                    return row(
+                      `kb-nm-agent-${agent.key}`,
+                      icon(agent, 14, iconColor),
+                      agent.name ?? agent.key,
+                      hint,
+                      { entry: entries[entryIndex], index: entryIndex, enabled, tooltipText: agent.name ?? agent.key },
+                    );
+                  }),
+                )
+                .when(failed || choices.length === 0, (el) =>
+                  el.child(
+                    h_flex()
+                      .h(30)
+                      .px(9)
+                      .gap(6)
+                      .items_center()
+                      .flex_none()
+                      .when(!failed && Boolean(view.executorsLoading), (rowEl) =>
+                        rowEl.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.dim).spin(750).flex_none()),
+                      )
+                      .child(
+                        div()
+                          .min_w(0)
+                          .truncate()
+                          .text_size(11.5)
+                          .text_color(t.dim)
+                          .child(
+                            failed
+                              ? tr(lang, "newMenuCheckFailed")
+                              : view.executorsLoading
+                                ? tr(lang, "newMenuCheckingAgents")
+                                : tr(lang, "aiNoAgentInstalled"),
+                          ),
+                      ),
+                  ),
+                ),
+            )
+            .child(div().h(1).my(4).mx(6).bg(t.border).flex_none())
+            .child(
+              v_flex()
+                .gap(2)
+                .flex_none()
+                .child(
+                  row(
+                    "kb-nm-space",
+                    svg("mods/workspace-chrome/plus.svg")
+                      .size(13)
+                      .text_color(cursor === footerStartIndex ? t.foreground : t.muted)
+                      .flex_none(),
+                    tr(lang, "newMenuNewSpace"),
+                    shortcutOf("space.new"),
+                    { entry: entries[footerStartIndex], index: footerStartIndex, enabled: true },
+                  ),
+                )
+                .child(
+                  row(
+                    "kb-nm-worktree-new",
+                    svg("mods/workspace-chrome/branch.svg")
+                      .size(13)
+                      .text_color(!activeSpace ? t.dim : cursor === footerStartIndex + 1 ? t.foreground : t.muted)
+                      .flex_none(),
+                    tr(lang, "newMenuNewWorktree"),
+                    "",
+                    { entry: entries[footerStartIndex + 1], index: footerStartIndex + 1, enabled: Boolean(activeSpace) },
+                  ),
+                )
+                .child(
+                  row(
+                    "kb-nm-worktree-open",
+                    svg("mods/workspace-chrome/branch.svg")
+                      .size(13)
+                      .text_color(!activeSpace ? t.dim : cursor === footerStartIndex + 2 ? t.foreground : t.muted)
+                      .flex_none(),
+                    tr(lang, "newMenuOpenWorktree"),
+                    "",
+                    { entry: entries[footerStartIndex + 2], index: footerStartIndex + 2, enabled: Boolean(activeSpace) },
+                  ),
+                ),
+            ),
+        ),
+    );
+}
+
   // Stacked, closable, collapsible terminal dock bar.
 export function renderTerminalsBar(view, t) {
   const lang = getLang();
@@ -631,6 +917,7 @@ export function renderTerminalsBar(view, t) {
   const isCompact = resolveEffectiveDensity(shared(DENSITY_KEY), optDensity) === "compact";
   const activeInspector = view.activeInspectorTab();
   const mode = view.currentWorkspaceMode();
+  const newMenuOpen = Boolean(shared(NEW_MENU_OPEN_KEY));
   const smooth = isSmoothMotion();
 
   return h_flex()
@@ -772,7 +1059,7 @@ export function renderTerminalsBar(view, t) {
             "mods/workspace-chrome/plus.svg",
             tr(lang, "dockNewTip"),
             () => {},
-            { onMouseDown: (e) => view.openNewMenu(e?.bounds ?? null) },
+            { color: newMenuOpen ? t.accent : t.dim, onMouseDown: (e) => view.openNewMenu(e?.bounds ?? null) },
           ),
         )
         .when(!collapsed && spaceTabs.length > 0, (el) =>

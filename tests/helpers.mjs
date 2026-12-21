@@ -38,7 +38,7 @@ export async function loadKanbanModule(runtimeKey) {
   const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
   const herdrExports = [
     "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
-    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
+    "settings", "keys", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
     "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
     "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows", "updates",
   ];

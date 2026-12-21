@@ -43,7 +43,8 @@ import {
   buildAiPlannerPrompt,
   hasExceededDragDeadzone,
   resolveEffectiveDensity,
-  computeDockMenuAnchor,
+  buildNewMenuChoices,
+  computeNewMenuLayout,
   countOpenTasksBySpace,
   computeSpacePickerLayout,
   pickDefaultReviewer,
@@ -72,6 +73,8 @@ import {
   SPACE_PICKER_OPEN_KEY,
   SPACE_PICKER_CLOSED_AT_KEY,
   SPACE_TRIGGER_BOUNDS_KEY,
+  NEW_MENU_OPEN_KEY,
+  NEW_MENU_CLOSED_AT_KEY,
   WELCOME_SEEN_KEY,
   OPEN_FOLDER_REQ_KEY,
   AI_AGENT_KEY,
@@ -90,7 +93,7 @@ import {
   readStore,
   mutateStore,
 } from "./ui.js";
-import { renderHeader, renderSpacePicker, renderTerminalsBar, renderPaneHeader } from "./chrome.js";
+import { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } from "./chrome.js";
 import { renderEditor, renderAiPlanner } from "./editor.js";
 import { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } from "./overlays.js";
 import { renderBoard } from "./board.js";
@@ -133,6 +136,7 @@ export default class Kanban extends View {
     this.clearSearchTimer = null;
     this.clearingSearchInputs = false;
     if (this.role === "pane") this.paneHovered = false;
+    if (this.role === "terminals" && !checking()) setShared(NEW_MENU_OPEN_KEY, null);
 
     if (this.role === "header") {
       this.headerRawWidth = 0;
@@ -253,6 +257,27 @@ export default class Kanban extends View {
       }
       this.handle = cx.focus_handle();
       this.handle.focus();
+      return;
+    }
+
+    if (this.role === "new-menu") {
+      const p = props() ?? {};
+      this.executors = Array.isArray(p.executors) && p.executors.length > 0 ? p.executors : cachedExecutors(activeMachine);
+      this.executorsFailed = false;
+      this.newMenuCursor = 0;
+      this.newMenuScroll = checking() ? null : ScrollHandle.new();
+      this.popupRevealed = checking() || !isSmoothMotion();
+      if (!this.popupRevealed) {
+        cx.timer.after(16, (cx) => {
+          if (!this.disposed) {
+            this.popupRevealed = true;
+            cx.notify();
+          }
+        });
+      }
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      this.refreshExecutors(cx, activeMachine);
       return;
     }
 
@@ -532,11 +557,19 @@ export default class Kanban extends View {
       }
       setShared(SPACE_PICKER_CLOSED_AT_KEY, Date.now());
     }
+    if (this.role === "new-menu" && !checking()) {
+      const overlayId = props()?.overlay;
+      const openId = shared(NEW_MENU_OPEN_KEY);
+      if (!openId || !overlayId || openId === overlayId || openId === "open") {
+        setShared(NEW_MENU_OPEN_KEY, null);
+      }
+      setShared(NEW_MENU_CLOSED_AT_KEY, Date.now());
+    }
     if (this.role === "board" && !checking()) {
       setBadge(null);
       setWindowTitle(null);
     }
-    const overlayRoles = ["editor", "ai-planner", "quick-look", "handoff", "archive", "shortcuts", "card-menu", "space-picker"];
+    const overlayRoles = ["editor", "ai-planner", "quick-look", "handoff", "archive", "shortcuts", "card-menu", "space-picker", "new-menu"];
     if (overlayRoles.includes(this.role) && !checking() && !this.skipBoardRefocusOnClose) {
       setShared(FOCUS_BOARD_KEY, Date.now() + Math.random());
     }
@@ -579,6 +612,8 @@ export default class Kanban extends View {
       try { h.release(); } catch {}
     }
     this.colScrollHandles = null;
+    try { this.newMenuScroll?.release?.(); } catch {}
+    this.newMenuScroll = null;
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
@@ -606,6 +641,7 @@ export default class Kanban extends View {
         const list = await knownAgents({ on: machine });
         if (Array.isArray(list)) {
           this.executors = list;
+          this.executorsFailed = false;
           if (this.role === "ai-planner") {
             const rememberedAi = String(shared(AI_AGENT_KEY) ?? "");
             const selected = list.find((a) => a.installed && a.key !== "shell" && a.key === this.aiExecutor);
@@ -622,6 +658,7 @@ export default class Kanban extends View {
           setShared(KNOWN_CACHE_KEY, { ...(shared(KNOWN_CACHE_KEY) ?? {}), [where]: list });
         }
       } catch {
+        this.executorsFailed = true;
       } finally {
         this.executorsLoading = false;
         if (!this.disposed) cx.notify();
@@ -1407,8 +1444,86 @@ export default class Kanban extends View {
   }
 
   openNewMenu(bounds = null) {
-    const at = computeDockMenuAnchor(bounds, { zoom: Number(settings()?.zoom) || 1 });
-    openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512, ...(at ? { at } : {}) });
+    const openId = shared(NEW_MENU_OPEN_KEY);
+    if (openId) {
+      if (typeof openId === "string" && openId !== "open") closeOverlay(openId);
+      if (!checking()) {
+        setShared(NEW_MENU_OPEN_KEY, null);
+        setShared(NEW_MENU_CLOSED_AT_KEY, Date.now());
+      }
+      return;
+    }
+    const closedAt = Number(shared(NEW_MENU_CLOSED_AT_KEY) ?? 0);
+    if (bounds && closedAt > 0 && Date.now() - closedAt < 180) return;
+
+    const activeMachine = spaces().find((s) => s.active)?.machine ?? null;
+    const cached = cachedExecutors(activeMachine);
+    const { choices } = buildNewMenuChoices(cached, false);
+    const root = layout();
+    const boardWeight = findNode(root, "kanban-board")?.size?.weight ?? null;
+    const workspaceWeight = findNode(root, "workspace")?.size?.weight ?? null;
+    const spec = computeNewMenuLayout({
+      choiceCount: cached.length > 0 ? choices.length : 6,
+      bounds,
+      zoom: Number(settings()?.zoom) || 1,
+      mode: this.currentWorkspaceMode(),
+      boardWeight,
+      workspaceWeight,
+    });
+    const id = openOverlay({
+      mod: "kanban",
+      kind: "popup",
+      frame: "none",
+      ...(spec.at ? { at: spec.at } : {}),
+      width: spec.overlayWidth,
+      height: spec.overlayHeight,
+      props: {
+        role: "new-menu",
+        cardWidth: spec.cardWidth,
+        cardHeight: spec.cardHeight,
+        padLeft: spec.padLeft,
+        padRight: spec.padRight,
+        padTop: spec.padTop,
+        padBottom: spec.padBottom,
+        placement: spec.placement,
+        executors: cached,
+      },
+    });
+    if (!checking()) setShared(NEW_MENU_OPEN_KEY, id || "open");
+  }
+
+  activateNewMenuEntry(entry, overlayId) {
+    if (!entry || entry.enabled === false) return;
+    const activeSpace = spaces().find((s) => s.active) ?? null;
+    const paneList = panes();
+    const folder = paneList.find((p) => p.focused)?.cwd || spaceFolderOf(activeSpace, paneList) || undefined;
+    this.skipBoardRefocusOnClose = true;
+    closeOverlay(overlayId);
+    if (entry.kind === "terminal") {
+      this.expandDock();
+      run("tab.new", activeSpace ? { space: activeSpace.id } : {});
+    } else if (entry.kind === "agent" && entry.agent && Array.isArray(entry.agent.run) && entry.agent.run.length > 0) {
+      this.expandDock();
+      run("tab.new", { ...(activeSpace ? { space: activeSpace.id } : {}), argv: entry.agent.run });
+    } else if (entry.kind === "new_space") {
+      run("space.new");
+    } else if (entry.kind === "new_worktree" && activeSpace) {
+      openOverlay({
+        mod: "worktree",
+        kind: "dialog",
+        width: 460,
+        height: 280,
+        props: { space: activeSpace.id, ...(folder ? { folder } : {}), action: "new" },
+      });
+    } else if (entry.kind === "open_worktree" && activeSpace) {
+      openOverlay({
+        mod: "worktree",
+        kind: "dialog",
+        width: 560,
+        height: 480,
+        props: { space: activeSpace.id, ...(folder ? { folder } : {}), action: "open" },
+      });
+    }
   }
 
   moveTask(cx, taskId, targetCol, beforeTaskId = null, overlayId = null) {
@@ -1459,6 +1574,7 @@ export default class Kanban extends View {
     const t = theme();
     if (this.role === "header") return renderHeader(this, t, cx);
     if (this.role === "space-picker") return renderSpacePicker(this, t);
+    if (this.role === "new-menu") return renderNewMenu(this, t);
     if (this.role === "card-menu") return renderCardMenu(this, t);
     if (this.role === "terminals") return renderTerminalsBar(this, t);
     if (this.role === "pane") return renderPaneHeader(this, t);
