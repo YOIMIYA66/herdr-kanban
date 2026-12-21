@@ -109,8 +109,7 @@ export function renderCardMenu(view, t) {
   }
   if (task.column === "in_progress" && live?.status === "done") {
     addRow(`kb-menu-review-${task.id}`, null, tr(lang, "moveToReview"), (_e, cx) => {
-      view.moveTask(cx, task.id, "in_review");
-      closeOverlay(p.overlay);
+      view.moveTask(cx, task.id, "in_review", null, p.overlay);
     }, t.accent);
   }
   if (isDoneCol && Boolean(live)) {
@@ -121,8 +120,7 @@ export function renderCardMenu(view, t) {
   }
   if (isDoneCol) {
     addRow(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
-      view.moveTask(cx, task.id, "todo");
-      closeOverlay(p.overlay);
+      view.moveTask(cx, task.id, "todo", null, p.overlay);
     });
   }
   const runtimeCount = rows.length;
@@ -260,8 +258,7 @@ export function renderCardMenu(view, t) {
                       task.column === col.key,
                       (_e, cx) => {
                         if (task.column === col.key) return;
-                        view.moveTask(cx, task.id, col.key);
-                        closeOverlay(p.overlay);
+                        view.moveTask(cx, task.id, col.key, null, p.overlay);
                       },
                       col.key === "todo" ? null : t[col.token],
                     ),

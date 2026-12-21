@@ -21,6 +21,7 @@ export const SPACE_PICKER_OPEN_KEY = "kanban.spacePickerOpen";
 export const SPACE_PICKER_CLOSED_AT_KEY = "kanban.spacePickerClosedAt";
 export const SPACE_TRIGGER_BOUNDS_KEY = "kanban.spaceTriggerBounds";
 export const WELCOME_SEEN_KEY = "kanban.welcomeSeen";
+export const OPEN_FOLDER_REQ_KEY = "kanban.openFolderReq";
 
 export const STATUS_META = {
   blocked: { labelKey: "stBlocked", token: "blocked", rank: 4 },

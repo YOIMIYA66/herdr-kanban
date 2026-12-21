@@ -52,6 +52,9 @@ import {
   shouldShowWelcomeCard,
   clearStarterTasks,
   appendDroppedPathsToPrompt,
+  computeCardMenuHeight,
+  orderEligibleDependencies,
+  formatTerminalTabLabel,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -1629,4 +1632,304 @@ test("chevron-up.svg uses monochrome currentColor with zero hardcoded hex colors
   const svgSrc = readFileSync(new URL("../mods/kanban/chevron-up.svg", import.meta.url), "utf8");
   assert.ok(svgSrc.includes("currentColor"));
   assert.equal(/#[0-9a-fA-F]{3,8}/.test(svgSrc), false);
+});
+
+test("space-picker open folder delegates through shared request and board opens it once", async () => {
+  const runtimeKey = "__kanbanOpenFolderReqTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { OPEN_FOLDER_REQ_KEY } = await importModule("ui");
+    const sharedValues = {};
+    const closeCalls = [];
+    const runs = [];
+    let pickFolderCalls = 0;
+    let pickFolderResult = "/work/picked";
+    const runtime = {
+      props: () => ({ lang: "en", overlay: "ov-picker" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      closeOverlay: (id) => closeCalls.push(id),
+      pickFolder: async () => { pickFolderCalls += 1; return pickFolderResult; },
+      run: (command, args) => runs.push({ command, args }),
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const picker = new Kanban();
+    picker.role = "space-picker";
+    picker.activateSpaceEntry({ kind: "open_folder" }, "ov-picker", "en");
+    assert.deepEqual(closeCalls, ["ov-picker"]);
+    assert.equal(pickFolderCalls, 0);
+    const req = sharedValues[OPEN_FOLDER_REQ_KEY];
+    assert.equal(typeof req, "number");
+    assert.ok(req > 0);
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+
+    const header = new Kanban();
+    header.role = "header";
+    header.lastRev = 0;
+    header.lastSearchFocus = 0;
+    header.lastBoardFocus = 0;
+    header.syncIfStale(cx);
+    assert.equal(jobs.length, 0);
+
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.loading = false;
+    board.pickingFolder = false;
+    board.lastOpenFolderReq = 0;
+    board.lastBoardFocus = 0;
+    board.lastRev = 0;
+    board.syncIfStale(cx);
+    assert.equal(jobs.length, 1);
+    assert.equal(board.pickingFolder, true);
+    assert.equal(board.lastOpenFolderReq, req);
+    board.syncIfStale(cx);
+    assert.equal(jobs.length, 1);
+
+    await jobs.shift()();
+    assert.equal(pickFolderCalls, 1);
+    assert.deepEqual(runs, [{ command: "space.new", args: { folder: "/work/picked", machine: "" } }]);
+    assert.equal(board.pickingFolder, false);
+
+    board.syncIfStale(cx);
+    assert.equal(jobs.length, 0);
+
+    for (const cancelled of [null, ""]) {
+      pickFolderResult = cancelled;
+      sharedValues[OPEN_FOLDER_REQ_KEY] = Number(sharedValues[OPEN_FOLDER_REQ_KEY]) + 1;
+      board.syncIfStale(cx);
+      assert.equal(jobs.length, 1);
+      await jobs.shift()();
+      assert.equal(pickFolderCalls, cancelled === null ? 2 : 3);
+      assert.deepEqual(runs, [{ command: "space.new", args: { folder: "/work/picked", machine: "" } }]);
+      assert.equal(board.pickingFolder, false);
+    }
+
+    runtime.pickFolder = async () => {
+      pickFolderCalls += 1;
+      throw new Error("picker unavailable");
+    };
+    sharedValues[OPEN_FOLDER_REQ_KEY] = Number(sharedValues[OPEN_FOLDER_REQ_KEY]) + 1;
+    board.syncIfStale(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()();
+    assert.equal(pickFolderCalls, 4);
+    assert.equal(board.pickingFolder, false);
+    assert.deepEqual(runs, [{ command: "space.new", args: { folder: "/work/picked", machine: "" } }]);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("card-menu moveTask waits for write before closing overlay and guards menuBusy", async () => {
+  const runtimeKey = "__kanbanMoveOverlayTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const task = {
+      id: "T-1",
+      title: "Ship fix",
+      description: "",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "",
+      spaceName: "",
+      folder: "/work/herdr",
+      dependsOn: [],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const sharedValues = {};
+    const closeCalls = [];
+    const runtime = {
+      raw: "",
+      props: () => ({ lang: "en", overlay: "ov-menu" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_path, text) => { runtime.raw = text; },
+      closeOverlay: (id) => closeCalls.push(id),
+      notify: () => {},
+    };
+    globalThis[runtimeKey] = runtime;
+    const resetStore = () => {
+      runtime.raw = JSON.stringify({ version: 2, nextSeq: 2, tasks: [{ ...task }], archived: [] });
+    };
+    const makeView = (disposed = false) => {
+      const view = new Kanban();
+      view.role = "card-menu";
+      view.store = { tasks: [] };
+      view.executors = [];
+      view.menuBusy = false;
+      view.disposed = disposed;
+      return view;
+    };
+    const jobs = [];
+    let notifications = 0;
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => { notifications += 1; },
+    };
+
+    resetStore();
+    let releaseWrite;
+    const writeGate = new Promise((resolve) => { releaseWrite = resolve; });
+    let markWriteStarted;
+    const writeStarted = new Promise((resolve) => { markWriteStarted = resolve; });
+    runtime.writeTextFile = async (_path, text) => {
+      markWriteStarted();
+      await writeGate;
+      runtime.raw = text;
+    };
+    const view = makeView();
+    view.moveTask(cx, task.id, "done", null, "ov-menu");
+    assert.equal(view.menuBusy, true);
+    assert.equal(jobs.length, 1);
+    const run = jobs.shift();
+    const pending = run(cx);
+    await writeStarted;
+    assert.deepEqual(closeCalls, []);
+    view.moveTask(cx, task.id, "todo", null, "ov-menu");
+    assert.equal(jobs.length, 0);
+    assert.equal(view.menuBusy, true);
+    releaseWrite();
+    await pending;
+    assert.deepEqual(closeCalls, ["ov-menu"]);
+    assert.equal(view.menuBusy, false);
+    assert.equal(JSON.parse(runtime.raw).tasks[0].column, "done");
+
+    resetStore();
+    closeCalls.length = 0;
+    notifications = 0;
+    runtime.writeTextFile = async () => { throw new Error("write failed"); };
+    const failView = makeView();
+    failView.moveTask(cx, task.id, "done", null, "ov-menu");
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.deepEqual(closeCalls, []);
+    assert.equal(failView.menuBusy, false);
+    assert.equal(notifications, 1);
+
+    resetStore();
+    closeCalls.length = 0;
+    notifications = 0;
+    runtime.writeTextFile = async (_path, text) => { runtime.raw = text; };
+    const disposedView = makeView(true);
+    disposedView.moveTask(cx, task.id, "done", null, "ov-menu");
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.deepEqual(closeCalls, []);
+    assert.equal(notifications, 0);
+    assert.equal(disposedView.menuBusy, false);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("computeCardMenuHeight accounts for every runtime and operation row", () => {
+  const base = { id: "T-1", title: "Ship fix", column: "todo", tabName: "" };
+  assert.equal(computeCardMenuHeight({ task: base, live: null }), 354);
+  assert.equal(computeCardMenuHeight({ task: { ...base, tabName: "T-1 Ship fix" }, live: { status: "blocked", address: "term-1" } }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked", address: "term-1" } }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 386);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 386);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 322);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 354);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 386);
+  assert.equal(computeCardMenuHeight(), 354);
+});
+
+test("orderEligibleDependencies keeps selected dependencies first without truncation", () => {
+  const tasks = [];
+  for (let index = 1; index <= 18; index += 1) {
+    tasks.push({
+      id: `T-${index}`,
+      title: `Task ${index}`,
+      dependsOn: index === 2 ? ["T-1"] : [],
+    });
+  }
+  const ordered = orderEligibleDependencies(tasks, "T-1", ["T-1", "T-2", "T-4", "T-15"]);
+  assert.equal(ordered.length, 16);
+  assert.deepEqual(ordered.slice(0, 2).map((task) => task.id), ["T-4", "T-15"]);
+  assert.deepEqual(
+    ordered.map((task) => task.id),
+    [
+      "T-4", "T-15",
+      "T-3", "T-5", "T-6", "T-7", "T-8", "T-9", "T-10", "T-11",
+      "T-12", "T-13", "T-14", "T-16", "T-17", "T-18",
+    ],
+  );
+  assert.equal(ordered.some((task) => task.id === "T-1" || task.id === "T-2"), false);
+  assert.deepEqual(orderEligibleDependencies(tasks, "T-5", []).length, 17);
+});
+
+test("formatTerminalTabLabel prefers telling live agent titles without clobbering task tabs", () => {
+  const taskTab = { id: "tab-1", named: true, name: "T-1 Fix auth" };
+  const genericTab = { id: "tab-1", named: false, name: "claude" };
+  const claude = { agent: true, name: "claude", key: "claude" };
+
+  assert.equal(
+    formatTerminalTabLabel(taskTab, { program: claude, title: "⠋ Fix authentication bug", terminal: "term-1" }),
+    "T-1 Fix auth",
+  );
+  assert.equal(
+    formatTerminalTabLabel({ ...taskTab, name: "claude" }, { program: claude, title: "⠋ Fix authentication bug", terminal: "term-1" }),
+    "Fix authentication bug",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "⠋ Fix authentication bug", terminal: "term-1" }),
+    "Fix authentication bug",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "[ ! ] Waiting for input", terminal: "term-1" }),
+    "Waiting for input",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "[ . ] Thinking about tests", terminal: "term-1" }),
+    "Thinking about tests",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "⠋ /home/user/project", terminal: "term-1" }),
+    "claude",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "⠋ C:\\Users\\dev\\project", terminal: "term-1" }),
+    "claude",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "⠋ user@host:~/repo", terminal: "term-1" }),
+    "claude",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "⠋ claude", terminal: "term-1" }),
+    "claude",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "⠋ Claude", terminal: "term-1" }),
+    "claude",
+  );
+  assert.equal(
+    formatTerminalTabLabel(genericTab, { program: claude, title: "⠋ term-1", terminal: "term-1" }),
+    "claude",
+  );
+  assert.equal(
+    formatTerminalTabLabel({ id: "tab-2", named: false, name: "pwsh" }, {
+      program: { agent: false, name: "pwsh", key: "shell" },
+      title: "⠋ Fix authentication bug",
+      terminal: "term-2",
+    }),
+    "pwsh",
+  );
 });

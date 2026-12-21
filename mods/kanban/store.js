@@ -308,6 +308,52 @@ export function unmetDepsOf(task, byId) {
   });
 }
 
+export function computeCardMenuHeight({ task, live } = {}) {
+  const isDoneCol = task?.column === "done";
+  const runtimeRows = isDoneCol
+    ? Number(Boolean(live)) + 1
+    : 1 +
+      Number(live?.status === "blocked" && Boolean(live.address)) +
+      Number(task?.column === "in_progress" && live?.status === "done");
+  const operationRows =
+    5 +
+    Number(task?.column === "in_progress" || task?.column === "in_review") +
+    Number(!isDoneCol) +
+    Number(Boolean(task?.tabName));
+  const totalRows = runtimeRows + operationRows;
+  return 130 + totalRows * 32;
+}
+
+export function orderEligibleDependencies(tasks, editingId, selectedIds = []) {
+  const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const candidates = (Array.isArray(tasks) ? tasks : []).filter(
+    (other) => other && other.id !== editingId && !wouldCycle(tasks, editingId, other.id),
+  );
+  return [
+    ...candidates.filter((task) => selected.has(task.id)),
+    ...candidates.filter((task) => !selected.has(task.id)),
+  ];
+}
+
+export function formatTerminalTabLabel(tab, lead) {
+  const prog = lead?.program?.name ?? "";
+  const base = tab?.named ? String(tab?.name ?? "") : (prog || String(tab?.name ?? ""));
+  if (!lead?.program?.agent) return base;
+  const rawTitle = String(lead?.title ?? "");
+  const pathProbe = rawTitle.replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}~/]+/u, "");
+  const isPath = /^[~/]|^[A-Za-z]:\\/.test(pathProbe);
+  const stripped = rawTitle.replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "");
+  const live = stripped.replace(/^(?:\[\s*[!.]\s*\]\s*)+/, "").trim();
+  const telling =
+    Boolean(live) &&
+    live !== lead.terminal &&
+    live !== prog &&
+    !isPath &&
+    !live.includes("@") &&
+    live.toLowerCase() !== String(lead.program.key ?? "").toLowerCase();
+  return (!tab?.named || tab?.name === prog) && telling ? live : base;
+}
+
 export function canMoveTask(tasks, taskId, targetCol) {
   if (!VALID_COLUMNS.has(targetCol)) return { ok: false, unmet: [] };
   const byId = new Map(tasks.map((t) => [t.id, t]));
