@@ -6,9 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-21
+
+Hotfix release resolving a GPUI render-phase focus error introduced in `v1.2.1`. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 81 to 82 checks.
+
 ### Fixed
 
-- **Deferred focus & search-input mutations out of `render()`** — deferred `boardHandle.focus()` in `syncIfStale()` (`main.js`) and `activeSearch.focus()` / `searchInputs.set_value("")` in `renderHeader()` (`chrome.js`) into `cx.timer.after(0, ...)` tasks guarded by `this.disposed` and cancelled on `close()`, resolving Herdr GPUI's `FocusHandle.focus() cannot run during render or layout` re-render error banner when dismissing overlays.
+- **Deferred focus & search-input mutations out of `render()`** — deferred `boardHandle.focus()` in `syncIfStale()` (`main.js`) and `activeSearch.focus()` / `searchInputs.set_value("")` in `renderHeader()` (`chrome.js`) into `cx.timer.after(0, ...)` tasks guarded by `this.disposed` and cancelled on `close()`, resolving Herdr GPUI's `FocusHandle.focus() cannot run during render or layout` re-render error banner when dismissing overlays (#26).
 
 ## [1.2.1] - 2026-12-21
 
