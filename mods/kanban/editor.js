@@ -355,6 +355,9 @@ export function renderEditor(view, t, cx) {
                   eligibleDeps.map((dep) => {
                     const active = view.dependsOn.includes(dep.id);
                     const short = truncateGraphemes(dep.title, 18);
+                    const depCol = COLUMNS.find((c) => c.key === dep.column);
+                    const depDotColor = depCol ? (t[depCol.token] ?? t.dim) : t.dim;
+                    const depColLabel = tr(lang, depCol?.labelKey ?? "colTodo");
                     return pill(
                       `ed-dep-${dep.id}`,
                       `${dep.id} ${short}`,
@@ -366,7 +369,7 @@ export function renderEditor(view, t, cx) {
                         cx.notify();
                       },
                       t.working,
-                      { maxW: 230, tooltip: `${dep.id} · ${dep.title}` },
+                      { maxW: 230, dotColor: depDotColor, tooltip: `${dep.id} · ${dep.title} (${depColLabel})` },
                     );
                   }),
                 ),
@@ -496,7 +499,7 @@ export function renderAiPlanner(view, t, cx) {
               AI_PLAN_MODES.map((m) => ({
                 id: `ai-mode-${m}`,
                 label: tr(lang, labelKeys[m]),
-                w: lang === "zh" ? (m === "repo" ? 84 : 64) : m === "plan" ? 64 : m === "organize" ? 84 : 92,
+                w: lang === "zh" ? 72 : m === "plan" ? 64 : m === "organize" ? 84 : 92,
                 active: mode === m,
                 onClick: (_e, cx) => {
                   view.aiMode = m;
@@ -516,7 +519,7 @@ export function renderAiPlanner(view, t, cx) {
           ),
         )
         .child(
-          Textarea.new(view.aiInput)
+          Textarea.new(typeof view.activeAiInput === "function" ? view.activeAiInput() : view.aiInput)
             .h(108)
             .p(8)
             .rounded(8)
@@ -546,9 +549,12 @@ export function renderAiPlanner(view, t, cx) {
             .children(
               installedAgents.map((a) =>
                 sheetPill(t, `ai-exec-${a.key}`, a.name, view.aiExecutor === a.key, (_e, cx) => {
-                  view.aiExecutor = a.key;
-                  view.aiError = "";
-                  cx.notify();
+                  if (typeof view.selectAiExecutor === "function") view.selectAiExecutor(a.key, cx);
+                  else {
+                    view.aiExecutor = a.key;
+                    view.aiError = "";
+                    cx.notify();
+                  }
                 }),
               ),
             ),

@@ -18,12 +18,16 @@ import {
   computeColumnSelectionState,
   computeBatchBarLayout,
   toggleTagInList,
+  toggleArchiveTagQuery,
+  resolveEditorCreateDefaults,
   collectTagCounts,
   PRIORITY_RANK,
   isColumnSortedByPriority,
   sortColumnByPriority,
   computeRangeSelection,
   batchMoveTasks,
+  batchStepTasks,
+  resolveBatchSelectionAfterMove,
   batchArchiveTasks,
   batchDeleteTasks,
   cloneStoreSnapshot,
@@ -33,7 +37,9 @@ import {
   wouldCycle,
   moveOrReorderTask,
   filterTasks,
+  isTaskVisibleUnderFilters,
   archiveDoneTasks,
+  archiveSingleTask,
   formatElapsedAge,
   resolveLiveElapsedSince,
   normalizeWorkspaceMode,
@@ -50,6 +56,8 @@ import {
   summarizeBoardActivity,
   formatWindowTitle,
   moveBoardSelection,
+  orderTasksByBoardColumns,
+  stepQuickLookTask,
   resolveEffectiveDensity,
   formatSpaceMark,
   computeProgramInkColors,
@@ -105,7 +113,7 @@ async function loadKanbanModule(runtimeKey) {
   const moduleUrls = new Map([
     ["herdr", dataUrl(herdrSource)],
     ["gpui-kit", dataUrl(`${gpuiElementSource} export class View {}; export const div = createElement; export const svg = createElement; export const image = createElement;`)],
-    ["gpui-base", dataUrl(`${gpuiElementSource} export const h_flex = createElement; export const v_flex = createElement; export class InputState {}; export const Input = { new: createElement }; export class TextareaState {}; export const Textarea = { new: createElement }; export class ScrollHandle {}; export const TextView = { new: createElement, markdown: createElement };`)],
+    ["gpui-base", dataUrl(`${gpuiElementSource} const createTextState = (opts = {}) => { let v = String(opts?.value ?? ""); const listeners = new Map(); return { value: () => v, set_value: (n) => { v = String(n ?? ""); }, focus: () => {}, on: (ev, fn) => { listeners.set(ev, fn); }, emit: (ev, payload, cx) => listeners.get(ev)?.(payload, cx), release: () => {} }; }; export const h_flex = createElement; export const v_flex = createElement; export class InputState { static new(opts) { return createTextState(opts); } }; export const Input = { new: createElement }; export class TextareaState { static new(opts) { return createTextState(opts); } }; export const Textarea = { new: createElement }; export class ScrollHandle { static new() { return { scroll_to_item: () => {}, release: () => {} }; } }; export const TextView = { new: createElement, markdown: createElement };`)],
   ]);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -134,7 +142,7 @@ async function loadKanbanModule(runtimeKey) {
 }
 
 test("Kanban renderer modules are acyclic and export their public renderers", () => {
-  const files = ["ui", "chrome", "editor", "overlays", "main"];
+  const files = ["ui", "board", "chrome", "editor", "overlays", "main"];
   const sources = Object.fromEntries(files.map((name) => [
     name,
     readFileSync(new URL(`../mods/kanban/${name}.js`, import.meta.url), "utf8"),
@@ -142,11 +150,13 @@ test("Kanban renderer modules are acyclic and export their public renderers", ()
   for (const name of files.slice(0, -1)) {
     assert.doesNotMatch(sources[name], /from\s+["']\.\/main\.js["']/);
   }
-  assert.doesNotMatch(sources.ui, /from\s+["']\.\/(?:chrome|editor|overlays)\.js["']/);
-  assert.doesNotMatch(sources.chrome, /from\s+["']\.\/(?:editor|overlays)\.js["']/);
-  assert.doesNotMatch(sources.editor, /from\s+["']\.\/(?:chrome|overlays)\.js["']/);
-  assert.doesNotMatch(sources.overlays, /from\s+["']\.\/(?:chrome|editor)\.js["']/);
+  assert.doesNotMatch(sources.ui, /from\s+["']\.\/(?:board|chrome|editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.board, /from\s+["']\.\/(?:chrome|editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.chrome, /from\s+["']\.\/(?:board|editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.editor, /from\s+["']\.\/(?:board|chrome|overlays)\.js["']/);
+  assert.doesNotMatch(sources.overlays, /from\s+["']\.\/(?:board|chrome|editor)\.js["']/);
   const renderers = {
+    board: ["renderBoard"],
     chrome: ["renderHeader", "renderSpacePicker", "renderTerminalsBar", "renderPaneHeader"],
     editor: ["renderEditor", "renderAiPlanner"],
     overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts"],
@@ -156,10 +166,11 @@ test("Kanban renderer modules are acyclic and export their public renderers", ()
       assert.match(sources[name], new RegExp(`export function ${exported}\\(view,`));
     }
   }
+  assert.match(sources.board, /export function renderCard\(\s*view,/);
   assert.match(sources.main, /export default class Kanban extends View/);
 });
 
-test("all extracted chrome, editor, and overlay renderers execute cleanly", async () => {
+test("all extracted board, chrome, editor, and overlay renderers execute cleanly", async () => {
   const runtimeKey = "__kanbanAllRenderersSmokeTest";
   const task = {
     id: "T-1",
@@ -196,6 +207,9 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
     notify: () => {},
     closeOverlay: () => {},
     pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
     layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
     home: () => "/home/user",
     terminalRows: () => ({ total: 0, rows: [] }),
@@ -204,22 +218,32 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
   const { importModule, deregister } = await loadKanbanModule(runtimeKey);
 
   try {
+    const { renderBoard } = await importModule("board");
     const { renderHeader, renderSpacePicker, renderTerminalsBar, renderPaneHeader } = await importModule("chrome");
     const { renderEditor, renderAiPlanner } = await importModule("editor");
     const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } = await importModule("overlays");
     const t = {
-      background: "bg", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
+      background: "bg", canvas: "canvas", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
       border: "border", input: "input", hover: "hover", selected: "selected", foreground: "fg",
       muted: "muted", dim: "dim", accent: "accent", solid: "solid", solid_foreground: "sfg",
       working: "working", blocked: "blocked", idle: "idle", ansi2: "ansi2",
     };
-    const cx = { notify: () => {}, spawn: () => {}, stop_propagation: () => {} };
+    const cx = { notify: () => {}, spawn: () => {}, stop_propagation: () => {}, timer: { after: () => ({ cancel() {} }) } };
     const view = {
       handle: {},
+      boardHandle: {},
       store: { tasks: [task], archived: [{ ...task, id: "T-2", column: "done", archivedAt: 10 }] },
       allTasks: [task],
       executors: [{ key: "codex", name: "Codex", installed: true, run: ["codex"] }],
       headerRawWidth: 1200,
+      boardRawWidth: 1200,
+      selectedIds: new Set(),
+      selectMode: false,
+      undoStack: [],
+      redoStack: [],
+      undoBanner: null,
+      quickAddOpen: false,
+      batchTagOpen: false,
       lastSearchFocus: 0,
       searchFocused: false,
       searchInputs: { en: { focus: () => {}, set_value: () => {} }, zh: { focus: () => {}, set_value: () => {} } },
@@ -274,6 +298,7 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
       isDockCollapsed: () => false,
     };
 
+    assert.doesNotThrow(() => renderBoard(view, t, cx));
     assert.doesNotThrow(() => renderHeader(view, t, cx));
     assert.doesNotThrow(() => renderSpacePicker(view, t));
     assert.doesNotThrow(() => renderTerminalsBar(view, t));
@@ -1918,18 +1943,18 @@ test("card-menu moveTask waits for write before closing overlay and guards menuB
 
 test("computeCardMenuHeight accounts for every runtime and operation row", () => {
   const base = { id: "T-1", title: "Ship fix", column: "todo", tabName: "" };
-  assert.equal(computeCardMenuHeight({ task: base, live: null }), 354);
-  assert.equal(computeCardMenuHeight({ task: { ...base, tabName: "T-1 Ship fix" }, live: { status: "blocked", address: "term-1" } }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked", address: "term-1" } }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 386);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 386);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 322);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 354);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 386);
-  assert.equal(computeCardMenuHeight(), 354);
+  assert.equal(computeCardMenuHeight({ task: base, live: null }), 386);
+  assert.equal(computeCardMenuHeight({ task: { ...base, tabName: "T-1 Ship fix" }, live: { status: "blocked", address: "term-1" } }), 450);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked", address: "term-1" } }), 450);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 450);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 450);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 450);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 386);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 450);
+  assert.equal(computeCardMenuHeight(), 386);
 });
 
 test("orderEligibleDependencies keeps selected dependencies first without truncation", () => {
@@ -3101,8 +3126,9 @@ test("board multi-select supports range toggle, batch move with DAG warning, arc
     assert.equal(board.store.tasks.find((t) => t.id === "T-3").column, "in_progress");
     assert.equal(board.store.tasks.find((t) => t.id === "T-2").column, "todo");
     assert.ok(notices.some((n) => n.level === "warning" && n.body.includes("T-2")));
-    assert.equal(board.selectedIds.size, 0);
-    assert.equal(board.selectMode, false);
+    assert.deepEqual([...board.selectedIds], ["T-2"]);
+    assert.equal(board.selectMode, true);
+    board.clearMultiSelection();
 
     board.selectAllVisible(cx, [board.store.tasks.find((t) => t.id === "T-1")]);
     board.batchDeleteSelected(cx);
@@ -3180,7 +3206,9 @@ test("submitQuickAdd parses inline #tags and !priority while preserving numeric 
     assert.equal(openedOverlays[0].props.initialTitle, "Fix #123 login race");
     assert.deepEqual(openedOverlays[0].props.initialTags, ["auth", "perf"]);
     assert.equal(openedOverlays[0].props.initialPriority, "high");
+    assert.equal(draft, "");
 
+    draft = "Fix #123 login race #auth #perf !high";
     board.quickAddOpen = true;
     board.submitQuickAdd(cx);
     for (const job of jobs.splice(0)) await job(cx);
@@ -3188,6 +3216,7 @@ test("submitQuickAdd parses inline #tags and !priority while preserving numeric 
     assert.equal(board.store.tasks[0].title, "Fix #123 login race");
     assert.equal(board.store.tasks[0].priority, "high");
     assert.deepEqual(board.store.tasks[0].tags, ["core", "auth", "perf"]);
+    assert.equal(board.selectedTaskId, "T-1");
   } finally {
     deregister();
     delete globalThis[runtimeKey];
@@ -3850,4 +3879,624 @@ test("computeBatchBarLayout applies zh breakpoints", () => {
     hideGroupLabels: true,
     gap: 5,
   });
+});
+
+test("isTaskVisibleUnderFilters stays consistent with filterTasks across every filter", () => {
+  const task = {
+    id: "T-1",
+    title: "Fix auth token",
+    description: "rotation bug",
+    priority: "high",
+    spaceId: "sp1",
+    tags: ["Auth", "UI"],
+  };
+  assert.equal(isTaskVisibleUnderFilters(task), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { scope: "space", activeSpaceId: "sp1" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { scope: "space", activeSpaceId: "sp2" }), false);
+  assert.equal(isTaskVisibleUnderFilters(task, { priority: "high" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { priority: "low" }), false);
+  assert.equal(isTaskVisibleUnderFilters(task, { priority: "all" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { tag: "auth" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { tag: "#UI" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { tag: "docs" }), false);
+  assert.equal(isTaskVisibleUnderFilters(task, { query: "#auth" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { query: "token" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { query: "missing" }), false);
+  assert.equal(isTaskVisibleUnderFilters(task, { priority: "high", tag: "auth", query: "token" }), true);
+  assert.equal(isTaskVisibleUnderFilters(task, { priority: "low", tag: "auth", query: "token" }), false);
+  assert.equal(isTaskVisibleUnderFilters(null), false);
+  assert.equal(isTaskVisibleUnderFilters(undefined), false);
+  assert.equal(isTaskVisibleUnderFilters("T-1"), false);
+});
+
+test("resolveEditorCreateDefaults inherits active filters and merges quick-add overrides", () => {
+  assert.deepEqual(resolveEditorCreateDefaults(), { priority: "medium", spaceId: "", tags: [] });
+  assert.deepEqual(
+    resolveEditorCreateDefaults({ scope: "space", activeSpaceId: " sp1 ", priority: "high", tag: " Auth " }),
+    { priority: "high", spaceId: "sp1", tags: ["Auth"] },
+  );
+  assert.deepEqual(
+    resolveEditorCreateDefaults({ priority: "low", initialPriority: "high" }),
+    { priority: "high", spaceId: "", tags: [] },
+  );
+  assert.deepEqual(
+    resolveEditorCreateDefaults({ priority: "high", initialPriority: "urgent" }),
+    { priority: "high", spaceId: "", tags: [] },
+  );
+  assert.deepEqual(
+    resolveEditorCreateDefaults({ priority: "all", initialPriority: "urgent", scope: "space", activeSpaceId: "sp2" }),
+    { priority: "medium", spaceId: "sp2", tags: [] },
+  );
+  assert.deepEqual(
+    resolveEditorCreateDefaults({ tag: "Auth", initialTags: ["ui", "auth", "##UI", ""] }),
+    { priority: "medium", spaceId: "", tags: ["Auth", "ui"] },
+  );
+  assert.deepEqual(resolveEditorCreateDefaults({ scope: "all", activeSpaceId: "sp1" }), {
+    priority: "medium",
+    spaceId: "",
+    tags: [],
+  });
+  assert.deepEqual(resolveEditorCreateDefaults({ scope: "space", activeSpaceId: "   " }), {
+    priority: "medium",
+    spaceId: "",
+    tags: [],
+  });
+  assert.deepEqual(
+    resolveEditorCreateDefaults({ tag: "   ", initialTags: "not-an-array", initialPriority: "low" }),
+    { priority: "low", spaceId: "", tags: [] },
+  );
+});
+
+test("orderTasksByBoardColumns flattens columns in board order and ignores invalid items", () => {
+  const tasks = [
+    { id: "T-done-1", column: "done" },
+    null,
+    { id: "T-review-1", column: "in_review" },
+    { id: "T-todo-1", column: "todo" },
+    { id: "T-bogus", column: "bogus" },
+    { id: "T-progress-1", column: "in_progress" },
+    { id: "T-todo-2", column: "todo" },
+    undefined,
+    { id: "T-done-2", column: "done" },
+    { id: "T-nocol" },
+    { id: "T-progress-2", column: "in_progress" },
+    { id: "T-review-2", column: "in_review" },
+  ];
+  assert.deepEqual(
+    orderTasksByBoardColumns(tasks).map((task) => task.id),
+    [
+      "T-todo-1", "T-todo-2",
+      "T-progress-1", "T-progress-2",
+      "T-review-1", "T-review-2",
+      "T-done-1", "T-done-2",
+    ],
+  );
+  assert.deepEqual(orderTasksByBoardColumns(null), []);
+  assert.deepEqual(orderTasksByBoardColumns([]), []);
+  const flattened = orderTasksByBoardColumns(tasks);
+  assert.notEqual(flattened, tasks);
+  assert.equal(tasks[0].id, "T-done-1");
+});
+
+test("stepQuickLookTask walks board-ordered tasks with clamping and fallbacks", () => {
+  const tasks = [
+    { id: "T-5", column: "done" },
+    { id: "T-2", column: "todo" },
+    { id: "T-3", column: "in_progress" },
+    { id: "T-1", column: "todo" },
+    { id: "T-4", column: "in_review" },
+  ];
+  assert.deepEqual(stepQuickLookTask(tasks, "T-2", 1), { taskId: "T-1", index: 1, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-3", 1), { taskId: "T-4", index: 3, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-4", -1), { taskId: "T-3", index: 2, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-2", -1), { taskId: "T-2", index: 0, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-5", 1), { taskId: "T-5", index: 4, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-4", 99), { taskId: "T-5", index: 4, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-1", -99), { taskId: "T-2", index: 0, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-3", 0), { taskId: "T-3", index: 2, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-3"), { taskId: "T-3", index: 2, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, "T-404", 1), { taskId: "T-2", index: 0, total: 5 });
+  assert.deepEqual(stepQuickLookTask(tasks, null, 1), { taskId: "T-2", index: 0, total: 5 });
+  assert.deepEqual(stepQuickLookTask([], "T-1", 1), { taskId: null, index: -1, total: 0 });
+  assert.deepEqual(stepQuickLookTask(null, "T-1", 1), { taskId: null, index: -1, total: 0 });
+});
+
+test("batchStepTasks steps selected tasks across columns and skips boundaries", () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Todo 1", column: "todo", updatedAt: 1 },
+      { id: "T-2", title: "Todo 2", column: "todo", updatedAt: 2 },
+      { id: "T-3", title: "Active", column: "in_progress", updatedAt: 3 },
+      { id: "T-4", title: "Review", column: "in_review", updatedAt: 4 },
+      { id: "T-5", title: "Done", column: "done", updatedAt: 5 },
+      { id: "T-6", title: "Untouched", column: "todo", updatedAt: 6 },
+    ],
+  });
+
+  const leftBoundary = batchStepTasks(data, ["T-1", "T-2"], -1, 1001);
+  assert.deepEqual(leftBoundary, {
+    movedIds: [],
+    blockedIds: [],
+    boundaryIds: ["T-1", "T-2"],
+    changed: false,
+  });
+  assert.equal(data.tasks.find((t) => t.id === "T-1").updatedAt, 1);
+  assert.equal(data.tasks.find((t) => t.id === "T-2").updatedAt, 2);
+
+  const res = batchStepTasks(data, ["T-1", "T-2", "T-3", "T-4", "T-5", "T-404", "T-1"], 1, 999);
+  assert.deepEqual(res, {
+    movedIds: ["T-1", "T-2", "T-3", "T-4"],
+    blockedIds: [],
+    boundaryIds: ["T-5"],
+    changed: true,
+  });
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-5", "T-6", "T-1", "T-2", "T-3", "T-4"]);
+  assert.deepEqual(data.tasks.map((t) => t.column), [
+    "done",
+    "todo",
+    "in_progress",
+    "in_progress",
+    "in_review",
+    "done",
+  ]);
+  assert.equal(data.tasks[0].updatedAt, 5);
+  assert.equal(data.tasks[1].updatedAt, 6);
+  assert.ok(data.tasks.slice(2).every((t) => t.updatedAt === 999));
+
+  const left = batchStepTasks(data, ["T-1", "T-3"], -1, 1500);
+  assert.deepEqual(left, {
+    movedIds: ["T-1", "T-3"],
+    blockedIds: [],
+    boundaryIds: [],
+    changed: true,
+  });
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-5", "T-6", "T-2", "T-4", "T-1", "T-3"]);
+  assert.deepEqual(data.tasks.map((t) => t.column), [
+    "done",
+    "todo",
+    "in_progress",
+    "done",
+    "todo",
+    "in_progress",
+  ]);
+  assert.equal(data.tasks[4].updatedAt, 1500);
+  assert.equal(data.tasks[5].updatedAt, 1500);
+  assert.equal(data.tasks[2].updatedAt, 999);
+  assert.equal(data.tasks[3].updatedAt, 999);
+  assert.equal(data.tasks[1].updatedAt, 6);
+});
+
+test("batchStepTasks evaluates DAG guardrails against the pre-step snapshot", () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Upstream review", column: "in_review", updatedAt: 1 },
+      { id: "T-2", title: "Dependent todo", column: "todo", dependsOn: ["T-1"], updatedAt: 2 },
+      { id: "T-3", title: "Done upstream", column: "done", updatedAt: 3 },
+      { id: "T-4", title: "Unblocked todo", column: "todo", dependsOn: ["T-3"], updatedAt: 4 },
+      { id: "T-5", title: "Bystander", column: "todo", updatedAt: 5 },
+    ],
+  });
+  const res = batchStepTasks(data, ["T-1", "T-2", "T-4"], 1, 555);
+  assert.deepEqual(res, {
+    movedIds: ["T-1", "T-4"],
+    blockedIds: ["T-2"],
+    boundaryIds: [],
+    changed: true,
+  });
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2", "T-3", "T-5", "T-1", "T-4"]);
+  assert.equal(data.tasks.find((t) => t.id === "T-1").column, "done");
+  assert.equal(data.tasks.find((t) => t.id === "T-1").updatedAt, 555);
+  assert.equal(data.tasks.find((t) => t.id === "T-2").column, "todo");
+  assert.equal(data.tasks.find((t) => t.id === "T-2").updatedAt, 2);
+  assert.equal(data.tasks.find((t) => t.id === "T-4").column, "in_progress");
+  assert.equal(data.tasks.find((t) => t.id === "T-4").updatedAt, 555);
+  assert.equal(data.tasks.find((t) => t.id === "T-5").column, "todo");
+  assert.equal(data.tasks.find((t) => t.id === "T-5").updatedAt, 5);
+
+  const blockedOnly = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Upstream todo", column: "todo", updatedAt: 1 },
+      { id: "T-2", title: "Blocked todo", column: "todo", dependsOn: ["T-1"], updatedAt: 2 },
+    ],
+  });
+  const blockedRes = batchStepTasks(blockedOnly, ["T-2"], 1, 777);
+  assert.deepEqual(blockedRes, {
+    movedIds: [],
+    blockedIds: ["T-2"],
+    boundaryIds: [],
+    changed: false,
+  });
+  assert.equal(blockedOnly.tasks.find((t) => t.id === "T-2").column, "todo");
+  assert.equal(blockedOnly.tasks.find((t) => t.id === "T-2").updatedAt, 2);
+});
+
+test("batchStepTasks rejects invalid deltas and empty input without mutation", () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Todo", column: "todo", updatedAt: 1 },
+      { id: "T-2", title: "Done", column: "done", updatedAt: 2 },
+    ],
+  });
+  const snapshot = JSON.stringify(data);
+  const empty = { movedIds: [], blockedIds: [], boundaryIds: [], changed: false };
+  assert.deepEqual(batchStepTasks(data, ["T-1"], 0), empty);
+  assert.deepEqual(batchStepTasks(data, ["T-1"], NaN), empty);
+  assert.deepEqual(batchStepTasks(data, [], 1), empty);
+  assert.deepEqual(batchStepTasks(data, ["T-404", 7, null], 1), empty);
+  assert.deepEqual(batchStepTasks(null, ["T-1"], 1), empty);
+  assert.deepEqual(batchStepTasks({ tasks: "nope" }, ["T-1"], 1), empty);
+  assert.equal(JSON.stringify(data), snapshot);
+});
+
+test("resolveBatchSelectionAfterMove keeps blocked ids, clears clean moves, and preserves no-ops", () => {
+  assert.deepEqual(
+    resolveBatchSelectionAfterMove(new Set(["T-1", "T-2", "T-3"]), {
+      movedIds: ["T-1", "T-3"],
+      blockedIds: ["T-2", "T-2", ""],
+    }),
+    ["T-2"],
+  );
+  assert.deepEqual(
+    resolveBatchSelectionAfterMove(["T-1", "T-2"], {
+      movedIds: [],
+      blockedIds: ["T-2", "T-1", "T-2", null],
+    }),
+    ["T-2", "T-1"],
+  );
+  assert.deepEqual(
+    resolveBatchSelectionAfterMove(new Set(["T-1", "T-2"]), { movedIds: ["T-1", "T-2"], blockedIds: [] }),
+    [],
+  );
+  assert.deepEqual(resolveBatchSelectionAfterMove(["T-1", "T-2"], { movedIds: ["T-1"], blockedIds: [] }), []);
+  assert.deepEqual(
+    resolveBatchSelectionAfterMove(["T-1", "T-1", "T-2", "", null, "T-2"], { movedIds: [], blockedIds: [] }),
+    ["T-1", "T-2"],
+  );
+  assert.deepEqual(
+    resolveBatchSelectionAfterMove(new Set(["T-2", "T-1"]), { movedIds: [], blockedIds: [] }),
+    ["T-2", "T-1"],
+  );
+  assert.deepEqual(resolveBatchSelectionAfterMove(["T-1", "T-2"]), ["T-1", "T-2"]);
+  assert.deepEqual(
+    resolveBatchSelectionAfterMove(["T-1", "T-2"], { movedIds: ["", null], blockedIds: [null] }),
+    ["T-1", "T-2"],
+  );
+  assert.deepEqual(resolveBatchSelectionAfterMove(null), []);
+  assert.deepEqual(resolveBatchSelectionAfterMove(undefined, { blockedIds: ["T-9"] }), ["T-9"]);
+});
+
+test("toggleArchiveTagQuery sets, toggles, switches, and ignores invalid tags", () => {
+  assert.equal(toggleArchiveTagQuery("", "Auth"), "#Auth");
+  assert.equal(toggleArchiveTagQuery("", "  ## auth "), "#auth");
+  assert.equal(toggleArchiveTagQuery("#Auth", "auth"), "");
+  assert.equal(toggleArchiveTagQuery("  #AUTH  ", "auth"), "");
+  assert.equal(toggleArchiveTagQuery("#UI", "docs"), "#docs");
+  assert.equal(toggleArchiveTagQuery("login", "docs"), "#docs");
+  assert.equal(toggleArchiveTagQuery("#UI", "   "), "#UI");
+  assert.equal(toggleArchiveTagQuery("#UI", "#"), "#UI");
+  assert.equal(toggleArchiveTagQuery("#UI", null), "#UI");
+  assert.equal(toggleArchiveTagQuery(null, "docs"), "#docs");
+  assert.equal(toggleArchiveTagQuery(undefined, ""), "");
+});
+
+test("v1.3.1 editor create defaults, AI agent memory, hidden-creation notice, batch stepping, and overlay signals", async () => {
+  const runtimeKey = "__kanbanV131UxIntegrationTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const {
+      SCOPE_KEY,
+      PRIO_KEY,
+      TAG_KEY,
+      QUERY_KEY,
+      AI_AGENT_KEY,
+      SELECT_TASK_KEY,
+      TOGGLE_SELECT_TASK_KEY,
+    } = await importModule("ui");
+    const sharedValues = {
+      [SCOPE_KEY]: "space",
+      [PRIO_KEY]: "high",
+      [TAG_KEY]: "auth",
+      [QUERY_KEY]: "only-matching",
+      [AI_AGENT_KEY]: "codex",
+    };
+    const notices = [];
+    const closedOverlays = [];
+    const runCalls = [];
+    const initial = {
+      version: 2,
+      nextSeq: 4,
+      tasks: [
+        { id: "T-1", title: "Dep task", column: "todo", priority: "high", dependsOn: [], tags: ["auth"], role: "shell", spaceId: "sp-1", spaceName: "App", folder: "/repo", tabName: "", runCount: 0, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Dependent", column: "todo", priority: "medium", dependsOn: ["T-1"], tags: [], role: "shell", spaceId: "sp-1", spaceName: "App", folder: "/repo", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+        { id: "T-3", title: "Independent", column: "todo", priority: "low", dependsOn: [], tags: [], role: "shell", spaceId: "sp-1", spaceName: "App", folder: "/repo", tabName: "", runCount: 0, createdAt: 3, updatedAt: 3 },
+      ],
+      archived: [],
+    };
+    let currentProps = {};
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => currentProps,
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "sp-1", name: "App", active: true, folder: "/repo", tabs: [] }],
+      panes: () => [],
+      agents: () => [],
+      terminals: () => [],
+      notify: (msg) => notices.push(msg),
+      run: (cmd, args) => runCalls.push({ cmd, args }),
+      closeOverlay: (id) => closedOverlays.push(id),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+      knownAgents: async () => [
+        { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
+        { key: "codex", name: "Codex", installed: true, run: ["codex"] },
+      ],
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      stop_propagation: () => {},
+      focus_handle: () => ({ focus: () => {} }),
+      timer: { after: () => ({ cancel() {} }) },
+    };
+
+    // 1) Editor inherits active space, priority, and tag on New Task, emits SELECT_TASK_KEY, and notifies when hidden by query
+    currentProps = { role: "editor", overlay: "ov-ed", task: null, allTasks: initial.tasks, executors: [] };
+    const editor = new Kanban();
+    editor.init(currentProps, cx);
+    assert.equal(editor.prioValue, "high");
+    assert.equal(editor.spaceIdValue, "sp-1");
+    assert.deepEqual(editor.tagsList, ["auth"]);
+    editor.titleText = "Unmatched title";
+    editor.saveEditor(cx);
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(closedOverlays.includes("ov-ed"), true);
+    assert.equal(sharedValues[SELECT_TASK_KEY]?.taskId, "T-4");
+    assert.ok(notices.some((n) => n.title.includes("T-4") && n.body.includes("Hidden by active filters")));
+
+    // 2) AI Planner remembers last chosen agent via AI_AGENT_KEY
+    currentProps = {
+      role: "ai-planner",
+      overlay: "ov-ai",
+      executors: [
+        { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
+        { key: "codex", name: "Codex", installed: true, run: ["codex"] },
+      ],
+    };
+    const ai = new Kanban();
+    ai.init(currentProps, cx);
+    assert.equal(ai.aiExecutor, "codex");
+    ai.selectAiExecutor("claude", cx);
+    assert.equal(sharedValues[AI_AGENT_KEY], "claude");
+
+    // 3) Board Shift+ArrowRight batch-steps selected cards, keeps DAG-blocked cards selected, and handles overlay select signals
+    currentProps = { role: "board" };
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.hasLoadedStore = true;
+    board.store = JSON.parse(runtime.raw);
+    board.undoStack = [];
+    board.redoStack = [];
+    board.selectedIds = new Set(["T-2", "T-3"]);
+    board.selectMode = true;
+    board.batchBusy = false;
+    board.lastRev = sharedValues["kanban.rev"] ?? 0;
+    board.lastBoardFocus = 0;
+    board.lastOpenFolderReq = 0;
+    board.lastSelectTaskRev = 0;
+    board.lastToggleSelectRev = 0;
+    board.boardHandle = { focus: () => {} };
+
+    const byId = new Map(board.store.tasks.map((t) => [t.id, t]));
+    board.handleBoardKeyDown({ key: "ArrowRight", modifiers: { shift: true } }, cx, board.store.tasks, new Map(), byId);
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(board.store.tasks.find((t) => t.id === "T-3").column, "in_progress");
+    assert.equal(board.store.tasks.find((t) => t.id === "T-2").column, "todo");
+    assert.deepEqual([...board.selectedIds], ["T-2"]);
+    assert.equal(board.selectMode, true);
+
+    // syncIfStale applies SELECT_TASK_KEY and TOGGLE_SELECT_TASK_KEY
+    board.syncIfStale(cx);
+    assert.equal(board.selectedTaskId, "T-4");
+    sharedValues[TOGGLE_SELECT_TASK_KEY] = { rev: 99, taskId: "T-1" };
+    board.syncIfStale(cx);
+    assert.equal(board.selectedIds.has("T-1"), true);
+    assert.equal(board.selectedTaskId, "T-1");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("quick-add Shift+Enter / Ctrl+Enter promotes to editor exactly once without creating a duplicate task", async () => {
+  const runtimeKey = "__kanbanQuickAddModifierSubmitTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const openedOverlays = [];
+    const runtime = {
+      raw: JSON.stringify({ version: 2, nextSeq: 1, tasks: [], archived: [] }),
+      props: () => ({ role: "board", lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [],
+      panes: () => [],
+      notify: () => {},
+      openOverlay: (opts) => openedOverlays.push(opts),
+      knownAgents: async () => [],
+      watchFolder: () => new Promise(() => {}),
+      nextCommand: () => new Promise(() => {}),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      focus_handle: () => ({ focus: () => {} }),
+      timer: { after: () => ({ cancel() {} }) },
+    };
+
+    const board = new Kanban();
+    board.init({ role: "board" }, cx);
+    jobs.length = 0;
+
+    // Shift+Enter emits submit({ shift: true }) then bubbles to openQuickAddEditor -> opens editor once, 0 tasks created
+    board.quickAddOpen = true;
+    board.quickAddInputs.en.set_value("Plan auth rollout #auth !high");
+    board.quickAddInputs.en.emit("submit", { shift: true }, cx);
+    board.openQuickAddEditor(cx); // simulated bubbled container handler
+    assert.equal(openedOverlays.length, 1);
+    assert.equal(openedOverlays[0].props.initialTitle, "Plan auth rollout");
+    assert.deepEqual(openedOverlays[0].props.initialTags, ["auth"]);
+    assert.equal(openedOverlays[0].props.initialPriority, "high");
+    assert.equal(jobs.length, 0);
+    assert.equal(board.quickAddOpen, false);
+
+    // Secondary (Ctrl/Cmd+Enter) behaves identically without creating a quick-add task
+    board.quickAddOpen = true;
+    board.quickAddInputs.en.set_value("Second draft #ui !low");
+    board.quickAddInputs.en.emit("submit", { secondary: true }, cx);
+    board.openQuickAddEditor(cx);
+    assert.equal(openedOverlays.length, 2);
+    assert.equal(openedOverlays[1].props.initialTitle, "Second draft");
+    assert.equal(jobs.length, 0);
+
+    // Guarded while quickAddSaving is active
+    board.quickAddOpen = true;
+    board.quickAddSaving = true;
+    board.quickAddInputs.en.set_value("In-flight");
+    board.openQuickAddEditor(cx);
+    assert.equal(openedOverlays.length, 2);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("archiveSingleTask and Done card-menu archive remove one task, clean deps, close linked terminal, and record undo", async () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Finished work", column: "done", tabName: "T-1 Finished work", updatedAt: 1 },
+      { id: "T-2", title: "Follow-up", column: "todo", dependsOn: ["T-1"], updatedAt: 2 },
+    ],
+    archived: [],
+  });
+  const archived = archiveSingleTask(data, "T-1", 500);
+  assert.equal(archived?.id, "T-1");
+  assert.equal(archived?.updatedAt, 500);
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2"]);
+  assert.deepEqual(data.tasks[0].dependsOn, []);
+  assert.deepEqual(data.archived.map((t) => t.id), ["T-1"]);
+  assert.equal(archiveSingleTask(data, "T-404"), null);
+  assert.equal(archiveSingleTask(null, "T-2"), null);
+
+  const runtimeKey = "__kanbanDoneSingleArchiveTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const closedOverlays = [];
+    const notices = [];
+    const runCalls = [];
+    const initial = {
+      version: 2,
+      nextSeq: 3,
+      tasks: [
+        { id: "T-1", title: "Done item", column: "done", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "sp-1", spaceName: "App", folder: "", tabName: "T-1 Done item", runCount: 1, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Keep item", column: "done", priority: "low", dependsOn: [], tags: [], role: "shell", spaceId: "sp-1", spaceName: "App", folder: "", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+      ],
+      archived: [],
+    };
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => ({ role: "card-menu", overlay: "ov-cm", lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "sp-1", name: "App", active: true, tabs: [{ id: "tab-1", name: "T-1 Done item" }, { id: "tab-2", name: "Shell" }] }],
+      panes: () => [{ pane: "p-1", tab: "tab-1", terminal: "term-1", program: { name: "Shell" } }],
+      agents: () => [],
+      terminals: () => [{ address: "term-1", status: "idle" }],
+      run: (cmd, args) => runCalls.push({ cmd, args }),
+      closeOverlay: (id) => closedOverlays.push(id),
+      notify: (msg) => notices.push(msg),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const menu = new Kanban();
+    menu.role = "card-menu";
+    menu.disposed = false;
+    menu.menuBusy = false;
+
+    menu.archiveCardMenuTask(cx, initial.tasks[0]);
+    for (const job of jobs.splice(0)) await job(cx);
+    const saved = JSON.parse(runtime.raw);
+    assert.deepEqual(saved.tasks.map((t) => t.id), ["T-2"]);
+    assert.deepEqual(saved.archived.map((t) => t.id), ["T-1"]);
+    assert.ok(runCalls.some((c) => c.cmd === "tab.close" && c.args.id === "tab-1"));
+    assert.deepEqual(closedOverlays, ["ov-cm"]);
+    assert.equal(sharedValues["kanban.lastMutation"]?.kind, "archive_task");
+    assert.equal(sharedValues["kanban.lastMutation"]?.id, "T-1");
+    assert.ok(notices.some((n) => n.title.includes("T-1")));
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("AI Planner switches mode-specific placeholders while syncing draft text across modes", async () => {
+  const runtimeKey = "__kanbanAiModePlaceholdersTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const runtime = {
+      props: () => ({ role: "ai-planner", lang: "zh", initialMode: "plan", executors: [{ key: "claude", name: "Claude Code", installed: true, run: ["claude"] }] }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => true,
+      spaces: () => [],
+      knownAgents: async () => [],
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const cx = {
+      notify: () => {},
+      focus_handle: () => ({ focus: () => {} }),
+      timer: { after: () => ({ cancel() {} }) },
+    };
+
+    const ai = new Kanban();
+    ai.init({}, cx);
+    assert.ok(ai.aiInputs.plan && ai.aiInputs.organize && ai.aiInputs.repo);
+    assert.equal(ai.activeAiInput(), ai.aiInputs.plan);
+
+    ai.aiInputs.plan.set_value("梳理认证模块边界");
+    ai.aiInputs.plan.emit("change", {}, cx);
+    assert.equal(ai.aiText, "梳理认证模块边界");
+    assert.equal(ai.aiInputs.organize.value(), "梳理认证模块边界");
+    assert.equal(ai.aiInputs.repo.value(), "梳理认证模块边界");
+
+    ai.aiMode = "organize";
+    assert.equal(ai.activeAiInput(), ai.aiInputs.organize);
+    ai.aiMode = "repo";
+    assert.equal(ai.activeAiInput(), ai.aiInputs.repo);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
 });

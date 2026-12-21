@@ -23,6 +23,9 @@ export const SPACE_PICKER_CLOSED_AT_KEY = "kanban.spacePickerClosedAt";
 export const SPACE_TRIGGER_BOUNDS_KEY = "kanban.spaceTriggerBounds";
 export const WELCOME_SEEN_KEY = "kanban.welcomeSeen";
 export const OPEN_FOLDER_REQ_KEY = "kanban.openFolderReq";
+export const AI_AGENT_KEY = "kanban.aiAgent";
+export const SELECT_TASK_KEY = "kanban.selectTask";
+export const TOGGLE_SELECT_TASK_KEY = "kanban.toggleSelectTask";
 
 export const STATUS_META = {
   blocked: { labelKey: "stBlocked", token: "blocked", rank: 4 },
@@ -71,7 +74,7 @@ export function undoActionLabel(lang, entry) {
   if (entry?.kind !== "external") {
     const action = tr(lang, entry?.kind || "change");
     const id = String(entry?.id ?? "").trim();
-    const idKinds = ["move", "create", "edit", "delete", "duplicate", "unlink", "restore", "archive_delete", "handoff", "worktree", "run"];
+    const idKinds = ["move", "create", "edit", "delete", "duplicate", "unlink", "archive_task", "restore", "archive_delete", "handoff", "worktree", "run"];
     if (id && idKinds.includes(entry?.kind)) return tr(lang, "undoWithId", { action, id });
     const count = Number(entry?.count) || 0;
     if (
@@ -689,10 +692,12 @@ export function sheetEscBtn(t, id, onClick) {
 export function sheetPill(t, id, label, active, onClick, activeColor = null, opts = {}) {
   const maxW = Number(opts?.maxW) || 0;
   const tooltipText = opts?.tooltip ? String(opts.tooltip) : "";
+  const dotColor = opts?.dotColor ?? null;
   return h_flex()
     .id(id)
     .h(26)
     .px(10)
+    .gap(dotColor ? 5 : 0)
     .flex_none()
     .when(maxW > 0, (el) => el.max_w(maxW))
     .items_center()
@@ -709,6 +714,7 @@ export function sheetPill(t, id, label, active, onClick, activeColor = null, opt
     .hover((s) => s.bg(t.hover).text_color(t.foreground))
     .active((s) => s.bg(t.selected))
     .on_click(onClick)
+    .when(Boolean(dotColor), (el) => el.child(dot(dotColor, 5)))
     .child(maxW > 0 ? div().min_w(0).truncate().child(label) : label);
 }
 

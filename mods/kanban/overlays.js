@@ -2,8 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, truncateGraphemes } from "./store.js";
-import { STATUS_META, TAG_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
+import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
@@ -130,6 +130,9 @@ export function renderCardMenu(view, t) {
     addRow(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
       view.moveTask(cx, task.id, "todo", null, p.overlay);
     });
+    addRow(`kb-menu-archive-${task.id}`, null, tr(lang, "archiveTaskMenu"), (_e, cx) => {
+      view.archiveCardMenuTask(cx, task);
+    }, t.accent);
   }
   const runtimeCount = rows.length;
   addRow("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
@@ -137,6 +140,16 @@ export function renderCardMenu(view, t) {
     closeOverlay(p.overlay);
     view.openQuickLook(task);
   }, t.muted, tr(lang, "quickLookTip"));
+  addRow(
+    "kb-menu-select",
+    "mods/workspace-chrome/circle-check.svg",
+    tr(lang, p.isChecked ? "deselectCardMenu" : "selectCardMenu"),
+    () => {
+      setShared(TOGGLE_SELECT_TASK_KEY, { rev: Date.now() + Math.random(), taskId: task.id });
+      closeOverlay(p.overlay);
+    },
+    p.isChecked ? t.accent : t.muted,
+  );
   if (task.column === "in_progress" || task.column === "in_review") {
     addRow("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
       view.skipBoardRefocusOnClose = true;
@@ -313,13 +326,35 @@ export function renderArchive(view, t, cx) {
   const p = props() ?? {};
   const archived = Array.isArray(view.store.archived) ? view.store.archived : [];
   const filtered = filterArchivedTasks(archived, view.archiveQuery);
+  const archiveQueryLower = String(view.archiveQuery ?? "").trim().toLowerCase();
   return v_flex()
     .id("kanban-archive")
     .track_focus(view.handle)
     .on_key_down((e, cx) => {
-      if (e.key === "escape") {
+      const key = String(e.key ?? "").toLowerCase();
+      const ch = String(e.key_char ?? "");
+      if (key === "escape") {
+        if (view.archiveSearchFocused && view.archiveQuery) {
+          view.archiveQuery = "";
+          view.archiveSearchInput?.set_value("");
+          view.handle?.focus();
+          cx.notify();
+          cx.stop_propagation();
+          return;
+        }
         closeOverlay(p.overlay);
         cx.stop_propagation();
+      } else if (
+        !view.archiveSearchFocused &&
+        !e.modifiers?.shift &&
+        !e.modifiers?.control &&
+        !e.modifiers?.platform &&
+        !e.modifiers?.alt &&
+        (key === "/" || ch === "/")
+      ) {
+        view.archiveSearchInput?.focus();
+        cx.stop_propagation();
+        cx.notify();
       }
     })
     .size_full()
@@ -431,15 +466,25 @@ export function renderArchive(view, t, cx) {
                 .when(Array.isArray(task.tags) && task.tags.length > 0, (row) =>
                   row
                     .children(
-                      task.tags.slice(0, 3).map((tag) =>
-                        tagPill(t, `kb-archive-tag-${task.id}-${tag.toLowerCase()}`, tag, {
+                      task.tags.slice(0, 3).map((tag) => {
+                        const isActiveArchiveTag = archiveQueryLower === `#${tag.toLowerCase()}`;
+                        return tagPill(t, `kb-archive-tag-${task.id}-${tag.toLowerCase()}`, tag, {
+                          active: isActiveArchiveTag,
+                          removable: isActiveArchiveTag,
                           h: 18,
                           px: 5,
                           maxW: 96,
                           textSize: 9.5,
                           radius: 4,
-                        }),
-                      ),
+                          tooltip: tr(lang, "archiveTagFilterTip", { tag }),
+                          onClick: (_e, cx) => {
+                            const next = toggleArchiveTagQuery(view.archiveQuery, tag);
+                            view.archiveQuery = next;
+                            view.archiveSearchInput?.set_value(next);
+                            cx.notify();
+                          },
+                        });
+                      }),
                     )
                     .when(task.tags.length > 3, (more) =>
                       more.child(
@@ -565,6 +610,15 @@ export function renderQuickLook(view, t, cx) {
   const tail = live ? readTerminalTail(live.address, 6) : null;
   const isDoneCol = task?.column === "done";
   const stMeta = live?.status ? STATUS_META[live.status] : null;
+  const qlPos = stepQuickLookTask(tasks, view.qlTaskId, 0);
+  const stepQuickLook = (delta, cx) => {
+    const next = stepQuickLookTask(tasks, view.qlTaskId, delta);
+    if (next.taskId && next.taskId !== view.qlTaskId) {
+      view.qlTaskId = next.taskId;
+      view.qlHistory = [];
+      cx.notify();
+    }
+  };
   const close = () => closeOverlay(p.overlay);
   const action = (id, label, onClick, kind = "ghost", tooltip = label) =>
     cardPillBtn(t, id, label, tooltip, onClick, { kind, h: 25, px: 9 });
@@ -589,8 +643,19 @@ export function renderQuickLook(view, t, cx) {
     .on_key_down((e, cx) => {
       const key = String(e.key ?? "").toLowerCase();
       const ch = String(e.key_char ?? "");
+      const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
       if (key === "escape" || key === "space" || key === " " || ch === " ") {
         close();
+        cx.stop_propagation();
+      } else if ((key === "backspace" || (e.modifiers?.alt && key === "arrowleft")) && view.qlHistory.length > 0) {
+        view.qlTaskId = view.qlHistory.pop() ?? view.qlTaskId;
+        cx.notify();
+        cx.stop_propagation();
+      } else if (!mod && !e.modifiers?.alt && (key === "arrowleft" || key === "[" || ch === "[")) {
+        stepQuickLook(-1, cx);
+        cx.stop_propagation();
+      } else if (!mod && !e.modifiers?.alt && (key === "arrowright" || key === "]" || ch === "]")) {
+        stepQuickLook(1, cx);
         cx.stop_propagation();
       } else if (key === "e" && task) {
         view.skipBoardRefocusOnClose = true;
@@ -617,10 +682,18 @@ export function renderQuickLook(view, t, cx) {
         .items_center()
         .flex_none()
         .when(view.qlHistory.length > 0, (el) =>
-          el.child(action("kb-ql-back", `← ${tr(lang, "qlBack")}`, (_e, cx) => {
-            view.qlTaskId = view.qlHistory.pop() ?? view.qlTaskId;
-            cx.notify();
-          })),
+          el.child(
+            action(
+              "kb-ql-back",
+              `← ${tr(lang, "qlBack")}`,
+              (_e, cx) => {
+                view.qlTaskId = view.qlHistory.pop() ?? view.qlTaskId;
+                cx.notify();
+              },
+              "ghost",
+              tr(lang, "qlBackTip"),
+            ),
+          ),
         )
         .when(Boolean(task), (el) =>
           el
@@ -638,6 +711,43 @@ export function renderQuickLook(view, t, cx) {
               .flex_none()
               .when(live.status === "blocked", (row) => row.child(breathingDot(t.blocked, 6, isSmoothMotion())))
               .child(div().text_size(10.5).font_medium().text_color(t[stMeta.token] ?? t.muted).child(tr(lang, stMeta.labelKey))),
+          ),
+        )
+        .when(qlPos.total > 1 && qlPos.index >= 0, (el) =>
+          el.child(
+            h_flex()
+              .id("kb-ql-stepper")
+              .gap(2)
+              .items_center()
+              .flex_none()
+              .child(
+                ghostIconBtn(
+                  t,
+                  "kb-ql-prev",
+                  "mods/workspace-chrome/chevron-left.svg",
+                  tr(lang, "qlPrevTip"),
+                  (_e, cx) => stepQuickLook(-1, cx),
+                  { size: 20, iconSize: 11, disabled: qlPos.index <= 0 },
+                ),
+              )
+              .child(
+                div()
+                  .px(3)
+                  .text_size(10)
+                  .font_medium()
+                  .text_color(t.dim)
+                  .child(`${qlPos.index + 1}/${qlPos.total}`),
+              )
+              .child(
+                ghostIconBtn(
+                  t,
+                  "kb-ql-next",
+                  "mods/workspace-chrome/chevron-right.svg",
+                  tr(lang, "qlNextTip"),
+                  (_e, cx) => stepQuickLook(1, cx),
+                  { size: 20, iconSize: 11, disabled: qlPos.index >= qlPos.total - 1 },
+                ),
+              ),
           ),
         )
         .child(sheetEscBtn(t, "kb-ql-close", close)),
