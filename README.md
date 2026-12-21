@@ -120,7 +120,7 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 - **Zoom-accurate completion hairline &amp; responsive header**: A `2px` line under the header tracks completion (scoped to the active Space when `Space` scope is selected) from the accent color to emerald at 100%, while responsive header breakpoints gracefully collapse secondary labels on narrow or zoomed windows and the Settings gear surfaces Herdr `0.1.21`'s `updates()` dot when an app update is waiting.
 - **Solid layered design**: Concentric radii (`14px` column wells, `10px` elevated cards), iOS-style solid segmented controls, pointer-down press feedback, zero frosted glass, and automatic adaptation to every Herdr dark &amp; light theme via `theme()`. Pane headers with `program_background` compute WCAG-safe ink colors dynamically.
 - **Instant bilingual switching**: Live `EN / 中` header toggle persisted via `shared("kanban.lang")`.
-- **Instant search, active filter bar, &amp; remote machine badges**: Filter live by keyword (`#tag` supported, with live `shown/total` match counts inside Header and Archive search bars), space scope, priority, and tag — with per-chip `×` dismissal, unified zero-redundancy tag-only filtering, and a direct 1-click **Clear filters** CTA on empty filtered boards; remote `space.machine` chips appear only when remote Spaces are present.
+- **Instant search, active filter bar, &amp; remote machine badges**: Filter live by whitespace-separated multi-token AND keywords (e.g. `#auth login`, with live `shown/total` match counts inside Header and Archive search bars), space scope, priority, and tag — with per-chip `×` dismissal, unified zero-redundancy tag-only filtering, and a direct 1-click **Clear filters** CTA on empty filtered boards; remote `space.machine` chips appear only when remote Spaces are present.
 - **macOS ready**: Honors `traffic_lights` safe inset automatically when `titlebar: "none"` is active.
 
 ---
@@ -186,7 +186,7 @@ Please install and verify YOIMIYA66/herdr-kanban into my Herdr Desktop setup:
 3. Run the platform installer:
    - Windows: `pwsh -NoProfile -File .\scripts\install.ps1`
    - macOS / Linux: `sh ./scripts/install.sh`
-4. Verify the installation with `herdr-app check ~/.config/herdr-app/mods/kanban` (and optionally `node --test tests/store.test.mjs`).
+4. Verify the installation with `herdr-app check ~/.config/herdr-app/mods/kanban` (and optionally `node scripts/verify.mjs`).
 5. Guardrails: do NOT overwrite `~/.config/herdr-app/keys.json` or existing `kanban-tasks.json`. Ask me before adding optional keybindings (`ctrl-shift-l`, `alt-n`, `alt-f`, `alt-d`) to `keys.json`.
 6. Once verified, remind me to switch to the `kanban` layout in Herdr Desktop via Settings -> Look or the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`).
 ```
@@ -331,13 +331,17 @@ herdr-kanban/
 ├── docs/                        # Sanitized screenshots (dark / light, EN / 中文)
 ├── layouts/kanban.json          # Native layout (header + board + fused terminal dock) and 6 Look options
 ├── mods/kanban/
-│   ├── main.js                  # Kanban View lifecycle, state mutations, keyboard controller, and role dispatcher
-│   ├── board.js                 # 4-column board canvas, card renderer, unified Tag Bar, filter strip, and Batch Action Toolbar
+│   ├── main.js                  # Kanban View lifecycle, persistence/sync, undo stack, quick-add, and role dispatcher
+│   ├── actions.js               # Archive, starter tasks, task/terminal launch, handoff, worktree, editor, and card-menu actions
+│   ├── batch.js                 # Multi-select state, column priority sort, batch actions, and board keyboard controller
+│   ├── board.js                 # 4-column board canvas, column headers, inline Quick-Add, and welcome/empty states
+│   ├── board-bars.js            # Unified Tag Bar, Active Filter Strip, unlinked agents, starter strip, Batch Action Toolbar, and Undo strip
+│   ├── card.js                  # Task card renderer (priority, tags, live status, elapsed age, whisper preview, drag hooks)
 │   ├── ui.js                    # Shared state keys, Herdr runtime helpers, and solid GPUI UI primitives
 │   ├── chrome.js                # Header bar, Space switcher dropdown, stacked terminal dock, and pane header
 │   ├── editor.js                # Task editor modal and AI Plan & Organize launcher
 │   ├── overlays.js              # Card context menu, Archive browser, Reviewer handoff, Quick-Look, and Shortcuts
-│   ├── store.js                 # Pure domain logic (schema, tags, priority sort, batch ops, quick-add parser, DAG sanitization, undo stack, AI prompts)
+│   ├── store.js                 # Pure domain logic (schema, tags, multi-token search, priority sort, batch ops, quick-add parser, DAG, undo stack, AI prompts)
 │   ├── i18n.js                  # English & Simplified Chinese dictionary
 │   ├── mod.json                 # Mod manifest with 14 Command Palette commands
 │   ├── arrow-down-wide-narrow.svg # Monochrome sort icon for per-column priority sorting
@@ -345,7 +349,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install/uninstall scripts + unified verify.mjs gate
-├── tests/store.test.mjs         # 130 zero-dependency Node.js unit tests
+├── tests/                       # 133 zero-dependency Node.js tests (store, batch-tags, renderers, controller, helpers)
 └── .github/                     # CI workflow, Issue forms, and PR template
 ```
 

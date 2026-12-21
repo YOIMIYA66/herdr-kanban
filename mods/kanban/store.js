@@ -942,27 +942,44 @@ export function hasPendingHerdrUpdate(updateInfo) {
   return Boolean(app.ready || (app.available && !(updateInfo?.mode === "auto" && app.downloading)));
 }
 
+export function tokenizeSearchQuery(query = "") {
+  const seen = new Set();
+  const tokens = [];
+  for (const part of String(query ?? "").trim().toLowerCase().split(/\s+/)) {
+    if (!part || seen.has(part)) continue;
+    seen.add(part);
+    tokens.push(part);
+  }
+  return tokens;
+}
+
+export function matchesTaskSearch(task, query = "") {
+  const tokens = Array.isArray(query) ? query : tokenizeSearchQuery(query);
+  if (tokens.length === 0) return true;
+  if (!task || typeof task !== "object") return false;
+  const haystack = [
+    task.id,
+    task.title,
+    task.description,
+    task.spaceName,
+    task.role,
+    ...(task.tags ?? []),
+    ...(task.tags ?? []).map((tg) => `#${tg}`),
+  ]
+    .map((value) => String(value ?? ""))
+    .join(" ")
+    .toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
 export function filterTasks(tasks, { scope = "all", activeSpaceId = "", priority = "all", tag = "", query = "" } = {}) {
-  const q = String(query ?? "").trim().toLowerCase();
+  const tokens = tokenizeSearchQuery(query);
   const tagKey = normalizeTags([tag])[0]?.toLowerCase() ?? "";
   return tasks.filter((task) => {
     if (priority !== "all" && task.priority !== priority) return false;
     if (scope === "space" && activeSpaceId && task.spaceId && task.spaceId !== activeSpaceId) return false;
     if (tagKey && !(task.tags ?? []).some((tg) => String(tg).toLowerCase() === tagKey)) return false;
-    if (q) {
-      const haystack = [
-        task.id,
-        task.title,
-        task.description,
-        task.spaceName,
-        task.role,
-        ...(task.tags ?? []),
-        ...(task.tags ?? []).map((tg) => `#${tg}`),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
+    if (tokens.length > 0 && !matchesTaskSearch(task, tokens)) return false;
     return true;
   });
 }
@@ -1070,22 +1087,10 @@ export function buildWorktreeBranchName(task) {
 }
 
 export function filterArchivedTasks(archived, query = "") {
-  const q = String(query ?? "").trim().toLowerCase();
+  const tokens = tokenizeSearchQuery(query);
   return (Array.isArray(archived) ? archived : []).filter((task) => {
-    if (!q) return true;
-    return [
-      task.id,
-      task.title,
-      task.description,
-      task.spaceName,
-      task.role,
-      ...(task.tags ?? []),
-      ...(task.tags ?? []).map((tg) => `#${tg}`),
-    ]
-      .map((value) => String(value ?? ""))
-      .join(" ")
-      .toLowerCase()
-      .includes(q);
+    if (tokens.length === 0) return true;
+    return matchesTaskSearch(task, tokens);
   });
 }
 

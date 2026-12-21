@@ -119,7 +119,7 @@
 - **缩放精确的完成度细线与响应式顶栏**：顶栏下方一条 `2px` 细线按当前筛选范围（`全部空间` / `当前空间`）追踪完成度，从强调色渐变到 100% 时的翠绿色；窄窗或高缩放下自动折叠次级按钮文字防裁切，并在设置图标上接入 Herdr `0.1.21` 的原生 `updates()` 更新提示点。
 - **实体层级设计**：同心圆角（列 `14px` / 卡片 `10px`）、iOS 风格实体分段控制器、按压瞬时反馈、无磨砂玻璃，全部通过 `theme()` 语义色自动适配 Herdr 深/浅双主题；启用 `program_background` 的窗格头会动态计算符合 WCAG 的文字墨色。
 - **单套代码双语切换**：顶栏一键 `EN / 中` 实时切换，偏好持久保存在 `shared("kanban.lang")`。
-- **实时搜索、筛选状态条与远程机器角标**：按关键词（支持 `#标签` 匹配，顶栏与归档搜索框内联展示实时匹配数）、空间范围、优先级与标签实时组合筛选，支持单筛选胶囊 `×` 关闭、单标签零冗余筛选与空筛态一键 **清空筛选**；仅在存在远程机器空间时按需展示极低噪 `space.machine` 标签。
+- **实时搜索、筛选状态条与远程机器角标**：支持空格分隔的多词 / 多标签组合 AND 检索（如 `#auth login`，顶栏与归档搜索框内联展示实时匹配数）、空间范围、优先级与标签实时组合筛选，支持单筛选胶囊 `×` 关闭、单标签零冗余筛选与空筛态一键 **清空筛选**；仅在存在远程机器空间时按需展示极低噪 `space.machine` 标签。
 - **macOS 适配**：`titlebar: "none"` 模式下自动按缩放比例预留左上角交通灯安全区。
 
 ---
@@ -185,7 +185,7 @@
 3. 按系统运行官方安装脚本：
    - Windows：`pwsh -NoProfile -File .\scripts\install.ps1`
    - macOS / Linux：`sh ./scripts/install.sh`
-4. 运行校验：`herdr-app check ~/.config/herdr-app/mods/kanban`（可选同时运行 `node --test tests/store.test.mjs` 跑本地单测）。
+4. 运行校验：`herdr-app check ~/.config/herdr-app/mods/kanban`（可选同时运行 `node scripts/verify.mjs` 跑全套校验与单测）。
 5. 安全边界：不要覆盖现有的 `~/.config/herdr-app/keys.json` 或 `kanban-tasks.json`；如建议补充快捷键（`ctrl-shift-l`、`alt-n`、`alt-f`、`alt-d`），请先征得我确认再改 `keys.json`。
 6. 校验通过后，提醒我在 Herdr Desktop 的 Settings -> Look 或命令面板（`Ctrl+Shift+P` / `Cmd+Shift+P`）切换到 `kanban` 布局。
 ```
@@ -330,13 +330,17 @@ herdr-kanban/
 ├── docs/                        # 已脱敏的界面截图（深/浅色，EN / 中文）
 ├── layouts/kanban.json          # 纯原生布局（顶栏 + 看板 + 融合终端面板）及 6 项 Look 选项
 ├── mods/kanban/
-│   ├── main.js                  # Kanban 视图生命周期、状态变更、键盘控制与 role 路由分发
-│   ├── board.js                 # 四列看板主视图、卡片渲染、统一标签筛选栏与底部批量操作栏
+│   ├── main.js                  # Kanban 视图生命周期、持久化同步、撤销栈、快速录入与 role 路由分发
+│   ├── actions.js               # 归档、示例任务、任务/终端启动、评审交接、Worktree、编辑器与右键菜单动作
+│   ├── batch.js                 # 多选状态、按列优先级排序、批量动作与看板键盘控制器
+│   ├── board.js                 # 四列看板画布、列头、内联快速录入与欢迎/空态视图
+│   ├── board-bars.js            # 统一标签筛选栏、筛选状态条、未绑定 Agent 条、示例清理条、批量操作栏与撤销条
+│   ├── card.js                  # 任务卡片渲染（优先级、标签、实时状态、耗时、阻塞预览与拖拽交互）
 │   ├── ui.js                    # 共享状态键、Herdr 运行时辅助函数与实体质感 GPUI 基础组件
 │   ├── chrome.js                # 顶栏、空间切换下拉、融合终端停靠栏与窗格头视图
 │   ├── editor.js                # 任务编辑弹窗与 AI 规划与整理弹窗视图
 │   ├── overlays.js              # 卡片右键菜单、归档浏览、评审交接、快速查看与快捷键面板
-│   ├── store.js                 # 纯业务逻辑（数据规范化、标签、优先级排序、批量操作、快速添加解析、DAG 破环、撤销栈与 AI 提示词）
+│   ├── store.js                 # 纯业务逻辑（数据规范化、标签、多词搜索、优先级排序、批量操作、快速添加解析、DAG、撤销栈与 AI 提示词）
 │   ├── i18n.js                  # 中英双语词典
 │   ├── mod.json                 # Mod 配置清单（14 条命令面板命令）
 │   ├── arrow-down-wide-narrow.svg # 纯单色排序图标（列头按优先级排序）
@@ -344,7 +348,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # 纯单色上箭头图标（空间切换器展开态）
 │   └── preview.svg              # Settings -> Look 预览缩略图
 ├── scripts/                     # 安全安装/卸载脚本与统一 verify.mjs 门禁
-├── tests/store.test.mjs         # 130 项零依赖 Node.js 单元测试
+├── tests/                       # 133 项零依赖 Node.js 单元测试（store、batch-tags、renderers、controller、helpers）
 └── .github/                     # CI 工作流、Issue 表单与 PR 模板
 ```
 

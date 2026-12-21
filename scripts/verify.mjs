@@ -26,15 +26,20 @@ if (Number(process.versions.node.split(".")[0]) < 22) {
   process.exit(1);
 }
 
-step("1/8 Unit tests (tests/store.test.mjs)");
-try {
-  execFileSync(process.execPath, ["--test", "tests/store.test.mjs"], {
-    stdio: "inherit",
-    cwd: repoRoot,
-  });
-  console.log("  ok");
-} catch {
-  fail("unit tests failed: node --test tests/store.test.mjs");
+step("1/8 Unit tests (tests/*.test.mjs)");
+const testFiles = listFiles("tests", ".test.mjs").map((name) => `tests/${name}`);
+if (testFiles.length === 0) {
+  fail("no tests/*.test.mjs files found");
+} else {
+  try {
+    execFileSync(process.execPath, ["--test", ...testFiles], {
+      stdio: "inherit",
+      cwd: repoRoot,
+    });
+    console.log("  ok");
+  } catch {
+    fail(`unit tests failed: node --test ${testFiles.join(" ")}`);
+  }
 }
 
 step("2/8 Strict UTF-8 JSON (layouts/kanban.json, mods/kanban/mod.json)");
@@ -128,7 +133,7 @@ console.log("  checked");
 step("6/8 Installer asset parity (scripts/install.ps1, scripts/install.sh)");
 function trackedModFiles() {
   try {
-    const out = execFileSync("git", ["ls-files", "mods/kanban"], {
+    const out = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "mods/kanban"], {
       cwd: repoRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -185,7 +190,14 @@ for (const { file, parse } of installers) {
     }
   }
 }
-console.log(`  checked ${tracked.length} tracked mod file(s)`);
+for (const shName of listFiles("scripts", ".sh")) {
+  const shFile = `scripts/${shName}`;
+  const rawBytes = readFileSync(path.join(repoRoot, shFile));
+  if (rawBytes.includes(13)) {
+    fail(`${shFile} contains CRLF (\\r\\n) line endings; POSIX shell scripts must use LF`);
+  }
+}
+console.log(`  checked ${tracked.length} tracked mod file(s) and POSIX shell LF hygiene`);
 
 step("7/8 Root Markdown relative link & URI check");
 const HTML_ATTR = /\b(?:src|srcset|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
