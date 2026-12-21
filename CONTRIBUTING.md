@@ -43,21 +43,21 @@ These rules are what make the board trustworthy. Every change must keep them tru
 | **Zero third-party runtime dependencies** | Use only Herdr's built-in `gpui-kit`, `gpui-base`, and `herdr` modules. |
 | **Local storage only** | Read and write only `${appHome()}/kanban-tasks.json`, through the existing compare-and-swap helpers. Never overwrite a file that failed to parse. |
 | **QuickJS compatibility** | The mod runs inside Herdr's QuickJS runtime. Do not use unguarded `Intl`; feature-detect it (as `formatSpaceMark` does with `Intl.Segmenter`) and keep a fallback. |
-| **Theme-driven color** | No static `#hex` color literals in `mods/kanban/*.js`. Use `theme()` tokens and compute derived inks dynamically (`computeProgramInkColors`). Custom monochrome icon SVGs (`sparkle.svg`, `chevron-up.svg`) use `currentColor` only. |
+| **Theme-driven color** | No static `#hex` color literals in `mods/kanban/*.js`. Use `theme()` tokens and compute derived inks dynamically (`computeProgramInkColors`). Custom monochrome icon SVGs (`arrow-down-wide-narrow.svg`, `sparkle.svg`, `chevron-up.svg`) use `currentColor` only. |
 | **Bilingual parity** | Every user-facing string lives in `mods/kanban/i18n.js` with a key in both the `en` and `zh` dictionaries. Keep the two key sets identical. |
 | **Solid, elevated aesthetic** | No `window_blur` or other frosted-glass effects. Layer solid surfaces, concentric radii, and subtle shadows instead. |
 | **Human-owned completion** | An agent's `done` signal is shown as **Turn done**. Never move a card into **Done** automatically. |
 | **Side-effect-free checks** | Guard file reads/writes, `knownAgents()`, and `nextCommand()` loops with `if (checking()) return;` so `herdr-app check` stays clean. |
 | **Safe undo** | The undo stack is in memory only. Only tiny `{ rev, kind, id, count }` metadata may pass through `shared()`; never persist store snapshots. Undo must not close a running terminal. |
 
-Pure logic belongs in `mods/kanban/store.js`, which has no runtime imports and is unit-testable. Keep GPUI rendering in `mods/kanban/main.js`.
+Pure logic belongs in `mods/kanban/store.js`, which has no runtime imports and is unit-testable. Keep `View` lifecycle, mutations, and role dispatch in `mods/kanban/main.js`, shared GPUI primitives in `mods/kanban/ui.js`, and role renderers split cleanly across `mods/kanban/board.js`, `mods/kanban/chrome.js`, `mods/kanban/editor.js`, and `mods/kanban/overlays.js`.
 
 ## Verification Before Opening a PR
 
 Run all of the following locally and make sure they pass:
 
 ```sh
-# Run the full zero-dependency gate (mirrors CI: 58 tests, JSON, security, #hex, SVG, installer parity, doc links)
+# Run the full zero-dependency gate (mirrors CI: 130 tests, JSON, security, #hex, SVG, installer parity, doc links)
 node scripts/verify.mjs
 
 # Same gate plus native Herdr static/runtime mod check
