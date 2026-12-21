@@ -174,7 +174,7 @@ export default class Kanban extends View {
       this.cardMenuCursor = 0;
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
-        cx.timer.after(16, (cx) => {
+        cx.timer.after(0, (cx) => {
           if (!this.disposed) {
             this.popupRevealed = true;
             cx.notify();
@@ -246,9 +246,10 @@ export default class Kanban extends View {
     if (this.role === "space-picker") {
       const activeIdx = spaces().findIndex((s) => s.active);
       this.spaceCursor = activeIdx >= 0 ? activeIdx : 0;
+      this.spaceKeyNav = false;
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
-        cx.timer.after(16, (cx) => {
+        cx.timer.after(0, (cx) => {
           if (!this.disposed) {
             this.popupRevealed = true;
             cx.notify();
@@ -264,11 +265,11 @@ export default class Kanban extends View {
       const p = props() ?? {};
       this.executors = Array.isArray(p.executors) && p.executors.length > 0 ? p.executors : cachedExecutors(activeMachine);
       this.executorsFailed = false;
-      this.newMenuCursor = 0;
+      this.newMenuCursor = -1;
       this.newMenuScroll = checking() ? null : ScrollHandle.new();
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
-        cx.timer.after(16, (cx) => {
+        cx.timer.after(0, (cx) => {
           if (!this.disposed) {
             this.popupRevealed = true;
             cx.notify();

@@ -1316,7 +1316,16 @@ export function formatHerdrShortcut(rawKeys, isMac = false) {
     .join(", ");
 }
 
-export const NEW_MENU_MAX_UNSCROLLED_AGENTS = 7;
+export const NEW_MENU_MAX_UNSCROLLED_AGENTS = 6;
+export const NEW_MENU_FIXED_CHROME_HEIGHT = 189;
+export const NEW_MENU_ROW_HEIGHT = 32;
+export const NEW_MENU_ROW_GAP = 3;
+
+export function isNewMenuScrollable(choiceCount, failed, cardHeight) {
+  const totalRows = Math.max(1, Math.floor(Number(choiceCount) || 0) + (failed ? 1 : 0));
+  const fullListHeight = totalRows * NEW_MENU_ROW_HEIGHT + Math.max(0, totalRows - 1) * NEW_MENU_ROW_GAP;
+  return Number(cardHeight) < NEW_MENU_FIXED_CHROME_HEIGHT + fullListHeight;
+}
 
 export function computeNewMenuLayout({
   choiceCount = 0,
@@ -1328,18 +1337,18 @@ export function computeNewMenuLayout({
   workspaceWeight = null,
 } = {}) {
   const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const cardWidth = 264;
+  const cardWidth = 276;
   const padX = 8;
   const gapY = 6;
   const headerHeight = 52;
   const topMargin = 10;
   const bottomMargin = 10;
-  const rowHeight = 30;
-  const rowGap = 2;
-  // border(2) + padding(12) + terminal(30) + heading(22) + divider(9) + footer 3 rows(94) + 4 outer gaps(8) + cushion(2)
-  const fixedChromeHeight = 179;
-  // When overflowing past the cap, show 6 full rows + an 18px peek of the 7th row as a native scroll cue.
-  const scrolledListHeight = 6 * rowHeight + 5 * rowGap + 18;
+  const rowHeight = NEW_MENU_ROW_HEIGHT;
+  const rowGap = NEW_MENU_ROW_GAP;
+  // border(2) + padding(16) + terminal(32) + heading(24) + divider(11) + footer 3 rows(94) + 4 outer gaps(8) + cushion(2)
+  const fixedChromeHeight = NEW_MENU_FIXED_CHROME_HEIGHT;
+  // When overflowing past the cap, show 6 full spacious rows + a 16px peek of the 7th row as a native scroll cue.
+  const scrolledListHeight = 6 * rowHeight + 5 * rowGap + 16;
   const minCardHeight = fixedChromeHeight + rowHeight;
 
   const totalRows = Math.max(1, Math.floor(Number(choiceCount) || 0) + (failed ? 1 : 0));
@@ -1402,7 +1411,7 @@ export function computeNewMenuLayout({
     mode !== "board" && availableAbove < desiredCardHeight && availableBelow > availableAbove ? "below" : "above";
   const chosenSpace = placement === "below" ? availableBelow : availableAbove;
   const cardHeight = Math.max(minCardHeight, Math.min(desiredCardHeight, Math.floor(chosenSpace)));
-  const scrollable = cardHeight < fixedChromeHeight + fullListHeight;
+  const scrollable = isNewMenuScrollable(choiceCount, failed, cardHeight);
 
   const padTop = placement === "above" ? 12 : 4;
   const padBottom = placement === "above" ? 6 : 16;

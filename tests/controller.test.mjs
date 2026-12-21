@@ -1896,7 +1896,7 @@ test("dock openNewMenu opens native scrollable kanban new-menu, toggles cleanly,
     assert.equal(first.frame, "none");
     assert.equal(first.props.role, "new-menu");
     assert.equal(first.props.placement, "above");
-    assert.equal(first.props.cardHeight, 387);
+    assert.equal(first.props.cardHeight, 412);
     assert.ok(first.at.y + first.props.padTop >= 62);
     assert.equal(sharedValues[NEW_MENU_OPEN_KEY], "ov-nm-1");
 

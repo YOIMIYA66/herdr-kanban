@@ -996,7 +996,7 @@ test("formatHerdrShortcut formats Herdr keybindings for Windows/Linux and macOS"
 });
 
 test("computeNewMenuLayout switches to scroll past threshold, clears header in Split, and flips below in Term", () => {
-  // Few models (<= 7) shrink tightly above the dock + button without scrolling
+  // Few models (<= 6) shrink tightly above the dock + button without scrolling
   const three = computeNewMenuLayout({
     choiceCount: 3,
     bounds: { x: 990, y: 513, width: 24, height: 24 },
@@ -1005,22 +1005,23 @@ test("computeNewMenuLayout switches to scroll past threshold, clears header in S
   });
   assert.equal(three.placement, "above");
   assert.equal(three.scrollable, false);
-  assert.equal(three.cardHeight, 273);
+  assert.equal(three.cardWidth, 276);
+  assert.equal(three.cardHeight, 291);
   assert.equal(three.at.x + three.padLeft + three.cardWidth, 1014);
   assert.equal(three.at.y + three.padTop + three.cardHeight, 507);
 
-  // At exact threshold (7 models), all 7 show without scrollbar
-  const seven = computeNewMenuLayout({
+  // At exact threshold (6 models), all 6 show without scrollbar
+  const six = computeNewMenuLayout({
     choiceCount: NEW_MENU_MAX_UNSCROLLED_AGENTS,
     bounds: { x: 990, y: 513, width: 24, height: 24 },
     zoom: 1,
     mode: "split",
   });
-  assert.equal(seven.placement, "above");
-  assert.equal(seven.scrollable, false);
-  assert.equal(seven.cardHeight, 401);
+  assert.equal(six.placement, "above");
+  assert.equal(six.scrollable, false);
+  assert.equal(six.cardHeight, 396);
 
-  // 10+ models cap at scrolled height (387px) and stay well below the 52px header in Split mode
+  // 10+ models cap at scrolled height (412px) and stay well below the 52px header in Split mode
   const ten = computeNewMenuLayout({
     choiceCount: 10,
     bounds: { x: 990, y: 513, width: 24, height: 24 },
@@ -1029,7 +1030,7 @@ test("computeNewMenuLayout switches to scroll past threshold, clears header in S
   });
   assert.equal(ten.placement, "above");
   assert.equal(ten.scrollable, true);
-  assert.equal(ten.cardHeight, 387);
+  assert.equal(ten.cardHeight, 412);
   const tenCardTop = ten.at.y + ten.padTop;
   assert.ok(tenCardTop >= 62, `expected card top (${tenCardTop}) to clear 52px header + 10px margin`);
   assert.equal(tenCardTop + ten.cardHeight, 507);
@@ -1055,10 +1056,10 @@ test("computeNewMenuLayout switches to scroll past threshold, clears header in S
   });
   assert.equal(term.placement, "below");
   assert.equal(term.scrollable, true);
-  assert.equal(term.cardHeight, 387);
+  assert.equal(term.cardHeight, 412);
   assert.equal(term.at.y + term.padTop, 305);
 
-  // Short Split window clamps cardHeight below 387px so top still clears the 52px header
+  // Short Split window clamps cardHeight below 412px so top still clears the 52px header
   const shortSplit = computeNewMenuLayout({
     choiceCount: 10,
     bounds: { x: 990, y: 400, width: 24, height: 24 },
@@ -1080,7 +1081,7 @@ test("computeNewMenuLayout switches to scroll past threshold, clears header in S
     mode: "board",
   });
   assert.equal(board.placement, "above");
-  assert.equal(board.cardHeight, 387);
+  assert.equal(board.cardHeight, 412);
 
   // Zoom scaling right-aligns the card edge accurately and clamps near left edge
   const zoomed = computeNewMenuLayout({
@@ -1106,7 +1107,7 @@ test("computeNewMenuLayout switches to scroll past threshold, clears header in S
   assert.equal(noBounds.at, null);
   assert.equal(noBounds.placement, "above");
   assert.equal(noBounds.scrollable, true);
-  assert.equal(noBounds.cardHeight, 387);
+  assert.equal(noBounds.cardHeight, 412);
   assert.equal(computeNewMenuLayout({ choiceCount: 2, bounds: { x: NaN, y: 2, width: 20, height: 20 } }).at, null);
 });
 
