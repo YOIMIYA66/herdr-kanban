@@ -15,7 +15,58 @@ export const PRIORITIES = [
 
 export const VALID_COLUMNS = new Set(COLUMNS.map((c) => c.key));
 export const VALID_PRIORITIES = new Set(PRIORITIES.map((p) => p.key));
+export const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 export const MAX_UNDO_STEPS = 10;
+export const MAX_TASK_TAGS = 8;
+export const MAX_TAG_LENGTH = 24;
+
+export function normalizeTags(rawTags) {
+  if (!Array.isArray(rawTags)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const raw of rawTags) {
+    if (typeof raw !== "string") continue;
+    const cleaned = sliceGraphemes(
+      raw.replace(/\s+/g, " ").trim().replace(/^#+/, "").trim(),
+      MAX_TAG_LENGTH,
+    ).trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= MAX_TASK_TAGS) break;
+  }
+  return result;
+}
+
+export function parseTagsInput(text) {
+  return normalizeTags(String(text ?? "").split(/[,，、;；\r\n]+/));
+}
+
+export function toggleTagInList(tags, tag) {
+  const list = normalizeTags(tags);
+  const cleanTag = normalizeTags([tag])[0];
+  if (!cleanTag) return list;
+  const key = cleanTag.toLowerCase();
+  const idx = list.findIndex((item) => item.toLowerCase() === key);
+  if (idx !== -1) return [...list.slice(0, idx), ...list.slice(idx + 1)];
+  if (list.length >= MAX_TASK_TAGS) return list;
+  return [...list, cleanTag];
+}
+
+export function collectTagCounts(tasks) {
+  const counts = new Map();
+  for (const task of Array.isArray(tasks) ? tasks : []) {
+    for (const tag of normalizeTags(task?.tags ?? [])) {
+      const key = tag.toLowerCase();
+      const existing = counts.get(key);
+      if (existing) existing.count += 1;
+      else counts.set(key, { key, tag, count: 1 });
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+}
 
 export function moveBoardSelection(columnsCards, currentTaskId, direction) {
   let current = null;
@@ -82,6 +133,7 @@ export function normalizeTask(raw) {
     spaceName: typeof raw.spaceName === "string" ? raw.spaceName : "",
     folder: typeof raw.folder === "string" ? raw.folder : "",
     dependsOn,
+    tags: normalizeTags(raw.tags),
     tabName: typeof raw.tabName === "string" ? raw.tabName : "",
     runCount: typeof raw.runCount === "number" && raw.runCount >= 0 ? Math.floor(raw.runCount) : raw.tabName ? 1 : 0,
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now(),
@@ -199,7 +251,8 @@ export function summarizeStoreDiff(prevStore, nextStore) {
       old.priority !== task.priority ||
       old.role !== task.role ||
       old.spaceId !== task.spaceId ||
-      JSON.stringify(old.dependsOn ?? []) !== JSON.stringify(task.dependsOn ?? [])
+      JSON.stringify(old.dependsOn ?? []) !== JSON.stringify(task.dependsOn ?? []) ||
+      JSON.stringify(old.tags ?? []) !== JSON.stringify(task.tags ?? [])
     ) {
       updated += 1;
     }
@@ -274,6 +327,7 @@ export function buildAiPlannerPrompt({
     "- role: one of the installed executor keys below, or \"shell\" for a plain terminal",
     "- spaceId, spaceName, folder: workspace binding (see Space)",
     "- dependsOn: array of task ids this task waits for; every id must exist in tasks",
+    '- tags: optional array of up to 8 short module/area labels (e.g. ["auth", "ui"])',
     "- tabName: linked terminal tab name; keep unchanged",
     "- runCount: number of runs so far; keep unchanged",
     "- createdAt, updatedAt: epoch milliseconds",
@@ -396,6 +450,7 @@ export function duplicateTaskInStore(data, sourceTaskId, now = Date.now()) {
     spaceName: source.spaceName,
     folder: source.folder,
     dependsOn: [...(source.dependsOn ?? [])],
+    tags: [...(source.tags ?? [])],
     tabName: "",
     runCount: 0,
     createdAt: now,
@@ -433,9 +488,130 @@ export function moveOrReorderTask(data, taskId, targetCol, beforeTaskId = null, 
   return { changed: true, blocked: [] };
 }
 
-export function hasActiveFilters({ scope = "all", activeSpaceId = "", priority = "all", query = "" } = {}) {
+export function isColumnSortedByPriority(tasks, columnKey) {
+  if (!VALID_COLUMNS.has(columnKey)) return true;
+  const colTasks = (Array.isArray(tasks) ? tasks : []).filter((task) => task?.column === columnKey);
+  if (colTasks.length <= 1) return true;
+  for (let i = 1; i < colTasks.length; i += 1) {
+    const prev = PRIORITY_RANK[colTasks[i - 1].priority] ?? 1;
+    const cur = PRIORITY_RANK[colTasks[i].priority] ?? 1;
+    if (prev > cur) return false;
+  }
+  return true;
+}
+
+export function sortColumnByPriority(data, columnKey) {
+  if (!data || !Array.isArray(data.tasks) || !VALID_COLUMNS.has(columnKey)) {
+    return { changed: false, count: 0 };
+  }
+  const slots = [];
+  const colTasks = [];
+  data.tasks.forEach((task, index) => {
+    if (task.column === columnKey) {
+      slots.push(index);
+      colTasks.push(task);
+    }
+  });
+  if (colTasks.length <= 1) return { changed: false, count: 0 };
+  const sorted = colTasks
+    .map((task, index) => ({ task, index }))
+    .sort((a, b) => (PRIORITY_RANK[a.task.priority] ?? 1) - (PRIORITY_RANK[b.task.priority] ?? 1) || a.index - b.index)
+    .map((entry) => entry.task);
+  if (sorted.every((task, index) => task.id === colTasks[index].id)) {
+    return { changed: false, count: 0 };
+  }
+  slots.forEach((slotIndex, index) => {
+    data.tasks[slotIndex] = sorted[index];
+  });
+  return { changed: true, count: colTasks.length };
+}
+
+export function computeRangeSelection(columnTasks, anchorId, targetId) {
+  const list = Array.isArray(columnTasks) ? columnTasks : [];
+  const targetIdx = list.findIndex((task) => task?.id === targetId);
+  if (targetIdx === -1) return [];
+  const anchorIdx = list.findIndex((task) => task?.id === anchorId);
+  if (anchorIdx === -1) return [list[targetIdx].id];
+  const start = Math.min(anchorIdx, targetIdx);
+  const end = Math.max(anchorIdx, targetIdx);
+  return list.slice(start, end + 1).map((task) => task.id);
+}
+
+export function batchMoveTasks(data, taskIds, targetCol, now = Date.now()) {
+  if (!data || !Array.isArray(data.tasks) || !VALID_COLUMNS.has(targetCol)) {
+    return { movedIds: [], blockedIds: [], skippedIds: [], changed: false };
+  }
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).filter((id) => typeof id === "string"));
+  if (idSet.size === 0) return { movedIds: [], blockedIds: [], skippedIds: [], changed: false };
+  const byId = new Map(data.tasks.map((task) => [task.id, task]));
+  const movedTasks = [];
+  const blockedIds = [];
+  const skippedIds = [];
+  for (const task of data.tasks) {
+    if (!idSet.has(task.id)) continue;
+    if (task.column === targetCol) skippedIds.push(task.id);
+    else if (targetCol === "in_progress" && unmetDepsOf(task, byId).length > 0) blockedIds.push(task.id);
+    else movedTasks.push(task);
+  }
+  if (movedTasks.length === 0) return { movedIds: [], blockedIds, skippedIds, changed: false };
+  const movedIds = new Set(movedTasks.map((task) => task.id));
+  data.tasks = data.tasks.filter((task) => !movedIds.has(task.id));
+  for (const task of movedTasks) {
+    task.column = targetCol;
+    task.updatedAt = now;
+  }
+  data.tasks.push(...movedTasks);
+  return { movedIds: movedTasks.map((task) => task.id), blockedIds, skippedIds, changed: true };
+}
+
+export function batchArchiveTasks(data, taskIds, now = Date.now()) {
+  if (!data || !Array.isArray(data.tasks)) {
+    return { archivedTasks: [], count: 0, changed: false };
+  }
+  if (!Array.isArray(data.archived)) data.archived = [];
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).filter((id) => typeof id === "string"));
+  const archivedTasks = [];
+  const kept = [];
+  for (const task of data.tasks) {
+    if (idSet.has(task.id)) archivedTasks.push(task);
+    else kept.push(task);
+  }
+  if (archivedTasks.length === 0) return { archivedTasks: [], count: 0, changed: false };
+  const archivedIds = new Set(archivedTasks.map((task) => task.id));
+  data.tasks = kept.map((task) => ({
+    ...task,
+    dependsOn: (task.dependsOn ?? []).filter((depId) => !archivedIds.has(depId)),
+  }));
+  for (const task of archivedTasks) task.updatedAt = now;
+  data.archived.unshift(...archivedTasks);
+  if (data.archived.length > 200) data.archived = data.archived.slice(0, 200);
+  return { archivedTasks, count: archivedTasks.length, changed: true };
+}
+
+export function batchDeleteTasks(data, taskIds) {
+  if (!data || !Array.isArray(data.tasks)) {
+    return { removedTasks: [], count: 0, changed: false };
+  }
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).filter((id) => typeof id === "string"));
+  const removedTasks = [];
+  const kept = [];
+  for (const task of data.tasks) {
+    if (idSet.has(task.id)) removedTasks.push(task);
+    else kept.push(task);
+  }
+  if (removedTasks.length === 0) return { removedTasks: [], count: 0, changed: false };
+  const removedIds = new Set(removedTasks.map((task) => task.id));
+  data.tasks = kept.map((task) => ({
+    ...task,
+    dependsOn: (task.dependsOn ?? []).filter((depId) => !removedIds.has(depId)),
+  }));
+  return { removedTasks, count: removedTasks.length, changed: true };
+}
+
+export function hasActiveFilters({ scope = "all", activeSpaceId = "", priority = "all", tag = "", query = "" } = {}) {
   return (
     priority !== "all" ||
+    Boolean(normalizeTags([tag])[0]) ||
     Boolean(String(query ?? "").trim()) ||
     (scope === "space" && Boolean(activeSpaceId))
   );
@@ -506,13 +682,25 @@ export function hasPendingHerdrUpdate(updateInfo) {
   return Boolean(app.ready || (app.available && !(updateInfo?.mode === "auto" && app.downloading)));
 }
 
-export function filterTasks(tasks, { scope = "all", activeSpaceId = "", priority = "all", query = "" } = {}) {
+export function filterTasks(tasks, { scope = "all", activeSpaceId = "", priority = "all", tag = "", query = "" } = {}) {
   const q = String(query ?? "").trim().toLowerCase();
+  const tagKey = normalizeTags([tag])[0]?.toLowerCase() ?? "";
   return tasks.filter((task) => {
     if (priority !== "all" && task.priority !== priority) return false;
     if (scope === "space" && activeSpaceId && task.spaceId && task.spaceId !== activeSpaceId) return false;
+    if (tagKey && !(task.tags ?? []).some((tg) => String(tg).toLowerCase() === tagKey)) return false;
     if (q) {
-      const haystack = [task.id, task.title, task.description, task.spaceName, task.role].join(" ").toLowerCase();
+      const haystack = [
+        task.id,
+        task.title,
+        task.description,
+        task.spaceName,
+        task.role,
+        ...(task.tags ?? []),
+        ...(task.tags ?? []).map((tg) => `#${tg}`),
+      ]
+        .join(" ")
+        .toLowerCase();
       if (!haystack.includes(q)) return false;
     }
     return true;
@@ -620,7 +808,15 @@ export function filterArchivedTasks(archived, query = "") {
   const q = String(query ?? "").trim().toLowerCase();
   return (Array.isArray(archived) ? archived : []).filter((task) => {
     if (!q) return true;
-    return [task.id, task.title, task.description, task.spaceName, task.role]
+    return [
+      task.id,
+      task.title,
+      task.description,
+      task.spaceName,
+      task.role,
+      ...(task.tags ?? []),
+      ...(task.tags ?? []).map((tg) => `#${tg}`),
+    ]
       .map((value) => String(value ?? ""))
       .join(" ")
       .toLowerCase()
@@ -679,6 +875,7 @@ export function buildStarterTasks({ lang = "en", space = null, folder = "", exec
     spaceName: space?.name ?? "",
     folder: String(folder ?? ""),
     dependsOn: index === 1 ? ["T-1"] : [],
+    tags: [],
     tabName: "",
     runCount: 0,
     createdAt: now + index,

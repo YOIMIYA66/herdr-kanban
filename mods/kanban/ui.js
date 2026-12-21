@@ -10,6 +10,7 @@ export const LAST_MUTATION_KEY = "kanban.lastMutation";
 export const LANG_KEY = "kanban.lang";
 export const SCOPE_KEY = "kanban.scope";
 export const PRIO_KEY = "kanban.priority";
+export const TAG_KEY = "kanban.tag";
 export const QUERY_KEY = "kanban.query";
 export const FOCUS_SEARCH_KEY = "kanban.focusSearch";
 export const FOCUS_BOARD_KEY = "kanban.focusBoard";
@@ -73,7 +74,10 @@ export function undoActionLabel(lang, entry) {
     const idKinds = ["move", "create", "edit", "delete", "duplicate", "unlink", "restore", "archive_delete", "handoff", "worktree", "run"];
     if (id && idKinds.includes(entry?.kind)) return tr(lang, "undoWithId", { action, id });
     const count = Number(entry?.count) || 0;
-    if (count > 0 && ["archive", "archive_clear", "starter", "clear_starter"].includes(entry?.kind)) {
+    if (
+      count > 0 &&
+      ["archive", "archive_clear", "starter", "clear_starter", "sort_priority", "batch_move", "batch_archive", "batch_delete"].includes(entry?.kind)
+    ) {
       return tr(lang, "undoWithCount", { action, count });
     }
     return action;

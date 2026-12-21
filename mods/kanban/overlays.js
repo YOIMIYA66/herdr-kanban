@@ -1,9 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
-import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay } from "herdr";
+import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, setShared } from "herdr";
 import { tr } from "./i18n.js";
 import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, truncateGraphemes } from "./store.js";
-import { STATUS_META, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
+import { STATUS_META, TAG_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
@@ -388,7 +388,37 @@ export function renderArchive(view, t, cx) {
             )
             .child(
               h_flex()
-                .gap(6)
+                .gap(5)
+                .items_center()
+                .when(Array.isArray(task.tags) && task.tags.length > 0, (row) =>
+                  row
+                    .children(
+                      task.tags.slice(0, 3).map((tag) =>
+                        div()
+                          .px(5)
+                          .py(1)
+                          .rounded(4)
+                          .bg(t.chrome)
+                          .border(1)
+                          .border_color(t.border)
+                          .max_w(96)
+                          .truncate()
+                          .text_size(9.5)
+                          .text_color(t.muted)
+                          .tooltip(`#${tag}`)
+                          .child(`#${tag}`),
+                      ),
+                    )
+                    .when(task.tags.length > 3, (more) =>
+                      more.child(
+                        div()
+                          .text_size(9.5)
+                          .text_color(t.dim)
+                          .tooltip(task.tags.map((tg) => `#${tg}`).join(", "))
+                          .child(`+${task.tags.length - 3}`),
+                      ),
+                    ),
+                )
                 .child(div().flex_1())
                 .child(cardPillBtn(t, `kb-archive-restore-${task.id}`, tr(lang, "archiveRestore"), tr(lang, "archiveRestore"), (_e, cx) => view.restoreArchiveTask(cx, task.id), { kind: "accent", h: 23, px: 9 }))
                 .child(cardPillBtn(t, `kb-archive-delete-${task.id}`, "×", tr(lang, "archiveDeleteTip", { id: task.id }), (_e, cx) => view.deleteArchiveTask(cx, task.id), { kind: "blocked", h: 23, px: 8 })),
@@ -584,6 +614,30 @@ export function renderQuickLook(view, t, cx) {
     .when(Boolean(task), (el) =>
       el
         .child(div().flex_none().text_size(16).font_semibold().text_color(t.foreground).child(task.title))
+        .when(Array.isArray(task.tags) && task.tags.length > 0, (section) =>
+          section.child(
+            h_flex()
+              .flex_none()
+              .gap(5)
+              .flex_wrap()
+              .children(
+                task.tags.map((tag) =>
+                  sheetPill(
+                    t,
+                    `kb-ql-tag-${task.id}-${tag.toLowerCase()}`,
+                    `#${tag}`,
+                    false,
+                    () => {
+                      setShared(TAG_KEY, tag);
+                      close();
+                    },
+                    t.accent,
+                    { maxW: 160, tooltip: tr(lang, "tagFilterTip", { tag }) },
+                  ),
+                ),
+              ),
+          ),
+        )
         .child(
           v_flex()
             .flex_1()
@@ -740,6 +794,8 @@ export function renderShortcuts(view, t) {
       rows: [
         { keys: ["↑ ↓ ← →", "h j k l"], labelKey: "shortcutSelectCard" },
         { keys: ["Shift + ← / →"], labelKey: "shortcutMoveCard" },
+        { keys: ["x"], labelKey: "shortcutToggleMulti" },
+        { keys: ["Ctrl/⌘ + A"], labelKey: "shortcutSelectAllVisible" },
         { keys: ["Esc"], labelKey: "shortcutClearSelection" },
       ],
     },

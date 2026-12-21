@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Textarea } from "gpui-base";
 import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode } from "./store.js";
+import { COLUMNS, PRIORITIES, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList } from "./store.js";
 import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderEditor(view, t, cx) {
@@ -12,6 +12,8 @@ export function renderEditor(view, t, cx) {
   const installedAgents = view.executors.filter((a) => a.installed);
   const selectedAgent = view.executors.find((a) => a.key === view.roleValue);
   const eligibleDeps = orderEligibleDependencies(view.allTasks, view.editingId, view.dependsOn);
+  const suggestedTags = collectTagCounts(view.allTasks).slice(0, 12);
+  const selectedTagKeys = new Set((view.tagsList ?? []).map((tag) => String(tag).toLowerCase()));
 
   const sectionLabel = (text, hint = "") => sheetSectionLabel(t, text, hint);
   const pill = (id, label, active, onClick, activeColor = null, opts = {}) =>
@@ -171,6 +173,44 @@ export function renderEditor(view, t, cx) {
                 },
               })),
             ),
+          ),
+        )
+        .child(sectionLabel(tr(lang, "fieldTags"), tr(lang, "fieldTagsHint")))
+        .child(
+          Input.new(view.tagsInput)
+            .h(32)
+            .px(10)
+            .rounded(8)
+            .border_1()
+            .border_color(view.tagsFocused ? t.accent : t.input)
+            .bg(t.background)
+            .text_size(12)
+            .text_color(t.foreground),
+        )
+        .when(suggestedTags.length > 0, (el) =>
+          el.child(
+            h_flex()
+              .pt(6)
+              .gap(5)
+              .flex_wrap()
+              .children(
+                suggestedTags.map((entry) => {
+                  const active = selectedTagKeys.has(entry.key);
+                  return pill(
+                    `ed-tag-${entry.key}`,
+                    `#${entry.tag}`,
+                    active,
+                    (_e, cx) => {
+                      view.tagsList = toggleTagInList(view.tagsList ?? [], entry.tag);
+                      view.tagsText = view.tagsList.join(", ");
+                      view.tagsInput?.set_value(view.tagsText);
+                      cx.notify();
+                    },
+                    t.accent,
+                    { maxW: 160, tooltip: `#${entry.tag} (${entry.count})` },
+                  );
+                }),
+              ),
           ),
         )
         .child(sectionLabel(tr(lang, "fieldExecutor"), executorHint))

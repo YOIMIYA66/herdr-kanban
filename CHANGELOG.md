@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Local tags & module filtering** — added optional `tags` (up to 8 normalized, grapheme-safe labels per task) stored strictly in local `kanban-tasks.json`; surfaced a zero-overhead Tag Filter Bar (hidden when no tags exist), clickable `#tag` chips on cards / Quick Look / Archive, `#tag` search matching across board and archive, Task Editor tag input with clickable board-tag suggestions, and active tag inheritance in Quick-Add and New Task.
+- **1-click per-column priority sorting** — added a monochrome `arrow-down-wide-narrow.svg` column header sort action (`High → Medium → Low`) that stably preserves manual tie order without disturbing other columns, dims honestly when already sorted, and integrates with the 10-step Undo/Redo stack.
+- **Multi-select & batch Move / Archive / Delete** — added `Ctrl/⌘ + Click`, `Shift + Click` inclusive column range selection, hover `Select` card buttons, `x` and `Ctrl/⌘ + A` keyboard shortcuts, `kanban.select_mode` Command Palette command, and a spring-animated bottom Batch Action Toolbar supporting atomic batch Move (with DAG dependency guardrails), Archive, and 2-step confirmed Delete (closing linked terminals, stripping dangling `dependsOn`, and pushing to Undo/Redo).
+
 ## [1.2.2] - 2026-12-21
 
 Hotfix release resolving a GPUI render-phase focus error introduced in `v1.2.1`. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 81 to 82 checks.
