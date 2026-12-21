@@ -40,15 +40,33 @@ export function renderHeader(view, t, cx) {
   }
 
   if (!query) {
-    for (const inp of Object.values(view.searchInputs ?? {})) {
-      if (typeof inp?.value === "function" && inp.value()) inp.set_value("");
+    const hasDirtySearch = Object.values(view.searchInputs ?? {}).some(
+      (inp) => typeof inp?.value === "function" && inp.value(),
+    );
+    if (hasDirtySearch && !view.clearingSearchInputs) {
+      view.clearingSearchInputs = true;
+      try { view.clearSearchTimer?.cancel?.(); } catch {}
+      view.clearSearchTimer =
+        cx?.timer?.after?.(0, () => {
+          view.clearSearchTimer = null;
+          view.clearingSearchInputs = false;
+          if (view.disposed || String(shared(QUERY_KEY) ?? "")) return;
+          for (const inp of Object.values(view.searchInputs ?? {})) {
+            if (typeof inp?.value === "function" && inp.value()) inp.set_value("");
+          }
+        }) ?? null;
     }
   }
   const activeSearch = view.searchInputs?.[lang] ?? view.searchInputs?.en;
   const focusReq = shared(FOCUS_SEARCH_KEY) ?? 0;
   if (focusReq !== view.lastSearchFocus) {
     view.lastSearchFocus = focusReq;
-    activeSearch?.focus();
+    try { view.focusSearchTimer?.cancel?.(); } catch {}
+    view.focusSearchTimer =
+      cx?.timer?.after?.(0, () => {
+        view.focusSearchTimer = null;
+        if (!view.disposed) activeSearch?.focus();
+      }) ?? null;
   }
 
   const macInset = headerMacInset(zoom);
@@ -204,7 +222,7 @@ export function renderHeader(view, t, cx) {
             view.searchInputs?.zh?.set_value("");
             setShared(QUERY_KEY, "");
           }
-          setShared(FOCUS_BOARD_KEY, Date.now());
+          setShared(FOCUS_BOARD_KEY, Date.now() + Math.random());
           cx.stop_propagation();
           cx.notify();
         })

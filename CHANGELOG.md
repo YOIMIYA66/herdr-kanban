@@ -4,6 +4,12 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Deferred focus & search-input mutations out of `render()`** — deferred `boardHandle.focus()` in `syncIfStale()` (`main.js`) and `activeSearch.focus()` / `searchInputs.set_value("")` in `renderHeader()` (`chrome.js`) into `cx.timer.after(0, ...)` tasks guarded by `this.disposed` and cancelled on `close()`, resolving Herdr GPUI's `FocusHandle.focus() cannot run during render or layout` re-render error banner when dismissing overlays.
+
 ## [1.2.1] - 2026-12-21
 
 Design-engineering visual polish, worst-case UI resilience, and execution/dialog lifecycle hardening. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 68 to 81 checks.
