@@ -144,6 +144,14 @@ export default class Kanban extends View {
     this.dragStartPos = null;
     this.blockedCursor = -1;
     this.confirmArchive = false;
+    this.runBusy = false;
+    this.archiveDoneBusy = false;
+    this.starterBusy = false;
+    this.worktreeBusy = false;
+    this.skipBoardRefocusOnClose = false;
+    this.confirmArchiveTimer = null;
+    this.confirmDeleteTimer = null;
+    this.confirmClearArchiveTimer = null;
     if (this.role === "pane") this.paneHovered = false;
 
     if (this.role === "header") {
@@ -368,6 +376,8 @@ export default class Kanban extends View {
       this.watchingChange = false;
       this.lastWindowTitle = null;
       this.lastBadgeText = undefined;
+      this.lastAgentOrderKey = null;
+      this.tailCache = new Map();
       this.lastOpenFolderReq = shared(OPEN_FOLDER_REQ_KEY) ?? 0;
       this.pickingFolder = false;
       this.boardHandle = cx.focus_handle();
@@ -447,6 +457,10 @@ export default class Kanban extends View {
       setBadge(null);
       setWindowTitle(null);
     }
+    const overlayRoles = ["editor", "ai-planner", "quick-look", "handoff", "archive", "shortcuts", "card-menu", "space-picker"];
+    if (overlayRoles.includes(this.role) && !checking() && !this.skipBoardRefocusOnClose) {
+      setShared(FOCUS_BOARD_KEY, Date.now() + Math.random());
+    }
     this.ageTickPending = false;
     try { this.ageTimer?.cancel?.(); } catch {}
     this.ageTimer = null;
@@ -454,6 +468,13 @@ export default class Kanban extends View {
     this.folderWatch = null;
     try { this.undoBannerTimer?.cancel?.(); } catch {}
     this.undoBannerTimer = null;
+    try { this.confirmArchiveTimer?.cancel?.(); } catch {}
+    this.confirmArchiveTimer = null;
+    try { this.confirmDeleteTimer?.cancel?.(); } catch {}
+    this.confirmDeleteTimer = null;
+    try { this.confirmClearArchiveTimer?.cancel?.(); } catch {}
+    this.confirmClearArchiveTimer = null;
+    this.tailCache?.clear?.();
     this.undoBanner = null;
     this.undoStack = [];
     this.redoStack = [];
@@ -900,6 +921,8 @@ export default class Kanban extends View {
 
     const scopeIsSpace = shared(SCOPE_KEY) === "space";
     const activeSpace = scopeIsSpace ? (spaces().find((s) => s.active) ?? null) : null;
+    const activePrio = shared(PRIO_KEY);
+    const priority = ["high", "medium", "low"].includes(activePrio) ? activePrio : "medium";
     const role = this.executors.find((a) => a.installed)?.key ?? "shell";
     const boundFolder = activeSpace ? spaceFolderOf(activeSpace, panes()) : "";
 
@@ -917,7 +940,7 @@ export default class Kanban extends View {
             title,
             description: "",
             column: "todo",
-            priority: "medium",
+            priority,
             role,
             spaceId: activeSpace ? activeSpace.id : "",
             spaceName: activeSpace ? activeSpace.name : "",
@@ -932,7 +955,7 @@ export default class Kanban extends View {
         if (updated) {
           this.clearQuickAddDraft();
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
-          cx.notify();
+          if (!this.disposed) cx.notify();
         }
       } finally {
         this.quickAddSaving = false;
@@ -1032,7 +1055,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 540,
-      height: task ? 610 : 560,
+      height: task ? 624 : 588,
       props: {
         role: "editor",
         task,
@@ -1058,7 +1081,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 460,
-      height: 616,
+      height: 620,
       props: { role: "shortcuts" },
     });
   }
@@ -1097,6 +1120,7 @@ export default class Kanban extends View {
     });
 
     this.aiLaunching = true;
+    this.skipBoardRefocusOnClose = true;
     this.expandDock();
     const extra = { argv: agent.run, task: prompt, ...(folder ? { folder } : {}) };
     if (localSpace) {
@@ -1168,6 +1192,9 @@ export default class Kanban extends View {
   }
 
   activateSpaceEntry(entry, overlayId, lang) {
+    if (entry?.kind === "open_folder" || entry?.kind === "new_space") {
+      this.skipBoardRefocusOnClose = true;
+    }
     closeOverlay(overlayId);
     if (!entry) return;
     if (entry.kind === "space") {
@@ -1229,38 +1256,48 @@ export default class Kanban extends View {
   }
 
   archiveDone(cx) {
+    if (this.archiveDoneBusy) return;
     const lang = getLang();
     if (!this.confirmArchive) {
       this.confirmArchive = true;
       cx.notify();
-      cx.timer.after(3500, (cx) => {
-        if (this.confirmArchive) {
+      try { this.confirmArchiveTimer?.cancel?.(); } catch {}
+      this.confirmArchiveTimer = cx.timer.after(3500, (cx) => {
+        this.confirmArchiveTimer = null;
+        if (!this.disposed && this.confirmArchive) {
           this.confirmArchive = false;
           cx.notify();
         }
       });
       return;
     }
+    try { this.confirmArchiveTimer?.cancel?.(); } catch {}
+    this.confirmArchiveTimer = null;
     this.confirmArchive = false;
+    this.archiveDoneBusy = true;
     cx.spawn(async (cx) => {
-      let count = 0;
-      let archivedTasks = [];
-      const meta = { kind: "archive", count: 0 };
-      const updated = await mutateStore((data) => {
-        archivedTasks = data.tasks.filter((t) => t.column === "done");
-        count = archiveDoneTasks(data);
-        meta.count = count;
-        return count > 0;
-      }, lang, meta);
-      if (updated && count > 0) {
-        for (const t of archivedTasks) closeLinkedTerminal(t);
-        this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
-        notify({
-          title: tr(lang, "archivedNoticeTitle"),
-          body: trCount(lang, count, "archivedNoticeBodyOne", "archivedNoticeBody", { count }),
-          level: "info",
-        });
-        cx.notify();
+      try {
+        let count = 0;
+        let archivedTasks = [];
+        const meta = { kind: "archive", count: 0 };
+        const updated = await mutateStore((data) => {
+          archivedTasks = data.tasks.filter((t) => t.column === "done");
+          count = archiveDoneTasks(data);
+          meta.count = count;
+          return count > 0;
+        }, lang, meta);
+        if (updated && count > 0) {
+          for (const t of archivedTasks) closeLinkedTerminal(t);
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+          notify({
+            title: tr(lang, "archivedNoticeTitle"),
+            body: trCount(lang, count, "archivedNoticeBodyOne", "archivedNoticeBody", { count }),
+            level: "info",
+          });
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.archiveDoneBusy = false;
       }
     });
   }
@@ -1270,20 +1307,23 @@ export default class Kanban extends View {
     this.archiveBusy = true;
     const lang = getLang();
     cx.spawn(async (cx) => {
-      let restored = null;
-      const updated = await mutateStore((data) => {
-        restored = restoreArchivedTask(data, taskId);
-        return Boolean(restored);
-      }, lang, { kind: "restore", id: taskId });
-      this.archiveBusy = false;
-      if (updated && restored) {
-        this.applyLoadedStore(updated, undefined, cx, {
-          rev: shared(REV_KEY) ?? null,
-          meta: { kind: "restore", id: taskId },
-        });
-        notify({ title: tr(lang, "archiveRestored", { id: taskId }), level: "info" });
+      try {
+        let restored = null;
+        const updated = await mutateStore((data) => {
+          restored = restoreArchivedTask(data, taskId);
+          return Boolean(restored);
+        }, lang, { kind: "restore", id: taskId });
+        if (updated && restored) {
+          this.applyLoadedStore(updated, undefined, cx, {
+            rev: shared(REV_KEY) ?? null,
+            meta: { kind: "restore", id: taskId },
+          });
+          notify({ title: tr(lang, "archiveRestored", { id: taskId }), level: "info" });
+        }
+      } finally {
+        this.archiveBusy = false;
+        if (!this.disposed) cx.notify();
       }
-      if (!this.disposed) cx.notify();
     });
   }
 
@@ -1292,20 +1332,23 @@ export default class Kanban extends View {
     this.archiveBusy = true;
     const lang = getLang();
     cx.spawn(async (cx) => {
-      let removed = false;
-      const updated = await mutateStore((data) => {
-        removed = removeArchivedTask(data, taskId);
-        return removed;
-      }, lang, { kind: "archive_delete", id: taskId });
-      this.archiveBusy = false;
-      if (updated && removed) {
-        this.applyLoadedStore(updated, undefined, cx, {
-          rev: shared(REV_KEY) ?? null,
-          meta: { kind: "archive_delete", id: taskId },
-        });
-        notify({ title: tr(lang, "archiveDeleted", { id: taskId }), level: "info" });
+      try {
+        let removed = false;
+        const updated = await mutateStore((data) => {
+          removed = removeArchivedTask(data, taskId);
+          return removed;
+        }, lang, { kind: "archive_delete", id: taskId });
+        if (updated && removed) {
+          this.applyLoadedStore(updated, undefined, cx, {
+            rev: shared(REV_KEY) ?? null,
+            meta: { kind: "archive_delete", id: taskId },
+          });
+          notify({ title: tr(lang, "archiveDeleted", { id: taskId }), level: "info" });
+        }
+      } finally {
+        this.archiveBusy = false;
+        if (!this.disposed) cx.notify();
       }
-      if (!this.disposed) cx.notify();
     });
   }
 
@@ -1314,30 +1357,37 @@ export default class Kanban extends View {
     if (!this.confirmClearArchive) {
       this.confirmClearArchive = true;
       cx.notify();
-      cx.timer.after(3500, (cx) => {
-        if (this.confirmClearArchive) {
+      try { this.confirmClearArchiveTimer?.cancel?.(); } catch {}
+      this.confirmClearArchiveTimer = cx.timer.after(3500, (cx) => {
+        this.confirmClearArchiveTimer = null;
+        if (!this.disposed && this.confirmClearArchive) {
           this.confirmClearArchive = false;
-          if (!this.disposed) cx.notify();
+          cx.notify();
         }
       });
       return;
     }
+    try { this.confirmClearArchiveTimer?.cancel?.(); } catch {}
+    this.confirmClearArchiveTimer = null;
     this.archiveBusy = true;
     this.confirmClearArchive = false;
     const lang = getLang();
     cx.spawn(async (cx) => {
-      const meta = { kind: "archive_clear", count: 0 };
-      const updated = await mutateStore((data) => {
-        if (data.archived.length === 0) return false;
-        meta.count = data.archived.length;
-        data.archived = [];
-      }, lang, meta);
-      this.archiveBusy = false;
-      if (updated) {
-        this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
-        notify({ title: tr(lang, "archiveCleared"), level: "info" });
+      try {
+        const meta = { kind: "archive_clear", count: 0 };
+        const updated = await mutateStore((data) => {
+          if (data.archived.length === 0) return false;
+          meta.count = data.archived.length;
+          data.archived = [];
+        }, lang, meta);
+        if (updated) {
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+          notify({ title: tr(lang, "archiveCleared"), level: "info" });
+        }
+      } finally {
+        this.archiveBusy = false;
+        if (!this.disposed) cx.notify();
       }
-      if (!this.disposed) cx.notify();
     });
   }
 
@@ -1347,47 +1397,59 @@ export default class Kanban extends View {
   }
 
   seedStarterTasks(cx) {
+    if (this.starterBusy) return;
+    this.starterBusy = true;
     const lang = getLang();
     const activeSpace = spaces().find((s) => s.active) ?? null;
     const boundFolder = activeSpace ? spaceFolderOf(activeSpace, panes()) : "";
     if (!checking()) setShared(WELCOME_SEEN_KEY, true);
     this.starterStripDismissed = false;
     cx.spawn(async (cx) => {
-      let seeded = false;
-      const updated = await mutateStore((data) => {
-        if (data.tasks.length > 0 || data.archived.length > 0) return false;
-        const starter = buildStarterTasks({ lang, space: activeSpace, folder: boundFolder, executors: this.executors });
-        data.tasks.push(...starter);
-        data.nextSeq = Math.max(data.nextSeq, 5);
-        seeded = true;
-      }, lang, { kind: "starter", count: 4 });
-      if (updated && seeded) {
-        this.applyLoadedStore(updated, undefined, cx, {
-          rev: shared(REV_KEY) ?? null,
-          meta: { kind: "starter", count: 4 },
-        });
-        notify({ title: tr(lang, "starterNotice"), level: "info" });
-        if (!this.disposed) cx.notify();
+      try {
+        let seeded = false;
+        const updated = await mutateStore((data) => {
+          if (data.tasks.length > 0 || data.archived.length > 0) return false;
+          const starter = buildStarterTasks({ lang, space: activeSpace, folder: boundFolder, executors: this.executors });
+          data.tasks.push(...starter);
+          data.nextSeq = Math.max(data.nextSeq, 5);
+          seeded = true;
+        }, lang, { kind: "starter", count: 4 });
+        if (updated && seeded) {
+          this.applyLoadedStore(updated, undefined, cx, {
+            rev: shared(REV_KEY) ?? null,
+            meta: { kind: "starter", count: 4 },
+          });
+          notify({ title: tr(lang, "starterNotice"), level: "info" });
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.starterBusy = false;
       }
     });
   }
 
   clearStarterSamples(cx) {
+    if (this.starterBusy) return;
+    this.starterBusy = true;
     const lang = getLang();
     cx.spawn(async (cx) => {
-      let removed = [];
-      const meta = { kind: "clear_starter", count: 0 };
-      const updated = await mutateStore((data) => {
-        const res = clearStarterTasks(data);
-        removed = res.removed;
-        meta.count = res.count;
-        return res.count > 0;
-      }, lang, meta);
-      if (updated && removed.length > 0) {
-        for (const task of removed) closeLinkedTerminal(task);
-        this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
-        notify({ title: trCount(lang, removed.length, "starterClearedNoticeOne", "starterClearedNotice", { count: removed.length }), level: "info" });
-        if (!this.disposed) cx.notify();
+      try {
+        let removed = [];
+        const meta = { kind: "clear_starter", count: 0 };
+        const updated = await mutateStore((data) => {
+          const res = clearStarterTasks(data);
+          removed = res.removed;
+          meta.count = res.count;
+          return res.count > 0;
+        }, lang, meta);
+        if (updated && removed.length > 0) {
+          for (const task of removed) closeLinkedTerminal(task);
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+          notify({ title: trCount(lang, removed.length, "starterClearedNoticeOne", "starterClearedNotice", { count: removed.length }), level: "info" });
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.starterBusy = false;
       }
     });
   }
@@ -1412,7 +1474,10 @@ export default class Kanban extends View {
         run("space.select", { id: live.spaceId });
         run("tab.select", { id: live.tabId });
       }
-      if (overlayId) closeOverlay(overlayId);
+      if (overlayId) {
+        this.skipBoardRefocusOnClose = true;
+        closeOverlay(overlayId);
+      }
       return;
     }
 
@@ -1426,91 +1491,142 @@ export default class Kanban extends View {
       return;
     }
 
+    if (this.runBusy || (overlayId && this.menuBusy)) return;
+    this.runBusy = true;
+    if (overlayId) this.menuBusy = true;
+
     cx.spawn(async (cx) => {
-      const allSpaces = spaces();
-      const allPanes = panes();
-      const targetSpace =
-        (task.spaceId ? allSpaces.find((s) => s.id === task.spaceId) : null) ||
-        allSpaces.find((s) => s.active) ||
-        allSpaces[0] ||
-        null;
+      try {
+        const allSpaces = spaces();
+        const allPanes = panes();
+        const targetSpace =
+          (task.spaceId ? allSpaces.find((s) => s.id === task.spaceId) : null) ||
+          allSpaces.find((s) => s.active) ||
+          allSpaces[0] ||
+          null;
 
-      const machine = targetSpace?.machine ?? null;
-      if (this.executors.length === 0) {
-        try {
-          const fresh = await knownAgents({ on: machine });
-          if (Array.isArray(fresh)) this.executors = fresh;
-        } catch {}
-      }
+        const machine = targetSpace?.machine ?? null;
+        if (this.executors.length === 0) {
+          try {
+            const fresh = await knownAgents({ on: machine });
+            if (Array.isArray(fresh)) this.executors = fresh;
+          } catch {}
+        }
 
-      const resolved = this.resolveArgvForTask(task, machine);
-      if (!resolved.ok) {
-        notify({
-          title: tr(lang, "warnMissingAgentTitle"),
-          body: tr(lang, "warnMissingAgentBody", { name: resolved.name }),
-          level: "warning",
-        });
-        return;
-      }
-
-      let chosenFolder = targetSpace ? spaceFolderOf(targetSpace, allPanes) : task.folder;
-      if (!targetSpace && !chosenFolder) {
-        let picked = null;
-        try {
-          picked = await pickFolder({ prompt: tr(lang, "pickTaskFolderPrompt", { id: task.id }) });
-        } catch {
+        const resolved = this.resolveArgvForTask(task, machine);
+        if (!resolved.ok) {
+          notify({
+            title: tr(lang, "warnMissingAgentTitle"),
+            body: tr(lang, "warnMissingAgentBody", { name: resolved.name }),
+            level: "warning",
+          });
           return;
         }
-        if (!picked) return;
-        chosenFolder = picked;
-      }
 
-      this.expandDock();
-      const tabName = buildTabName(task);
-      const desc = (task.description ?? "").trim();
-      const promptMsg = resolved.argv && desc ? `${task.id}: ${task.title}\n\n${desc}` : "";
-
-      if (targetSpace) {
-        const args = { name: tabName, space: targetSpace.id };
-        if (resolved.argv) args.argv = resolved.argv;
-        if (chosenFolder) args.folder = chosenFolder;
-        if (promptMsg) args.task = promptMsg;
-        run("tab.new", args);
-      } else {
-        const args = { folder: chosenFolder, tab: tabName, machine: "" };
-        if (resolved.argv) args.argv = resolved.argv;
-        if (promptMsg) args.task = promptMsg;
-        run("space.new", args);
-      }
-
-      const nextCol =
-        task.column === "todo"
-          ? isReviewExecutor(task.role, this.executors)
-            ? "in_review"
-            : "in_progress"
-          : task.column;
-
-      const updated = await mutateStore((data) => {
-        const item = data.tasks.find((t) => t.id === task.id);
-        if (!item) return false;
-        item.tabName = tabName;
-        item.column = nextCol;
-        item.runCount = (item.runCount ?? 0) + 1;
-        if (targetSpace) {
-          item.spaceId = targetSpace.id;
-          item.spaceName = targetSpace.name;
+        let chosenFolder = targetSpace ? spaceFolderOf(targetSpace, allPanes) : task.folder;
+        if (!targetSpace && !chosenFolder) {
+          let picked = null;
+          try {
+            picked = await pickFolder({ prompt: tr(lang, "pickTaskFolderPrompt", { id: task.id }) });
+          } catch {
+            return;
+          }
+          if (!picked) return;
+          chosenFolder = picked;
         }
-        if (chosenFolder) item.folder = chosenFolder;
-        item.updatedAt = Date.now();
-      }, lang, { kind: "run", id: task.id });
-      if (updated) {
-        this.applyLoadedStore(updated, undefined, cx, {
-          rev: shared(REV_KEY) ?? null,
-          meta: { kind: "run", id: task.id },
-        });
-        if (!this.disposed) cx.notify();
+
+        let launched = false;
+        let blockedDeps = [];
+        let missingAgentName = "";
+        let launchTabName = "";
+        let launchPrompt = "";
+        let launchArgv = resolved.argv;
+
+        const updated = await mutateStore((data) => {
+          const item = data.tasks.find((t) => t.id === task.id);
+          if (!item || item.column === "done") return false;
+          const byIdFromData = new Map(data.tasks.map((t) => [t.id, t]));
+          const freshUnmet = unmetDepsOf(item, byIdFromData);
+          if (freshUnmet.length > 0) {
+            blockedDeps = freshUnmet;
+            return false;
+          }
+          const freshResolved = this.resolveArgvForTask(item, machine);
+          if (!freshResolved.ok) {
+            missingAgentName = freshResolved.name;
+            return false;
+          }
+          launchArgv = freshResolved.argv;
+          launchTabName = buildTabName(item);
+          const desc = (item.description ?? "").trim();
+          launchPrompt = launchArgv && desc ? `${item.id}: ${item.title}\n\n${desc}` : "";
+          const nextCol =
+            item.column === "todo"
+              ? isReviewExecutor(item.role, this.executors)
+                ? "in_review"
+                : "in_progress"
+              : item.column;
+          item.tabName = launchTabName;
+          item.column = nextCol;
+          item.runCount = (item.runCount ?? 0) + 1;
+          if (targetSpace) {
+            item.spaceId = targetSpace.id;
+            item.spaceName = targetSpace.name;
+          }
+          if (chosenFolder) item.folder = chosenFolder;
+          item.updatedAt = Date.now();
+          launched = true;
+        }, lang, { kind: "run", id: task.id });
+
+        if (blockedDeps.length > 0) {
+          notify({
+            title: tr(lang, "warnBlockedTitle", { id: task.id }),
+            body: tr(lang, "warnBlockedBody", { deps: blockedDeps.join(", ") }),
+            level: "warning",
+          });
+          if (overlayId && !this.disposed) closeOverlay(overlayId);
+          return;
+        }
+        if (missingAgentName) {
+          notify({
+            title: tr(lang, "warnMissingAgentTitle"),
+            body: tr(lang, "warnMissingAgentBody", { name: missingAgentName }),
+            level: "warning",
+          });
+          if (overlayId && !this.disposed) closeOverlay(overlayId);
+          return;
+        }
+        if (updated && launched) {
+          this.expandDock();
+          if (targetSpace) {
+            const args = { name: launchTabName, space: targetSpace.id };
+            if (launchArgv) args.argv = launchArgv;
+            if (chosenFolder) args.folder = chosenFolder;
+            if (launchPrompt) args.task = launchPrompt;
+            run("tab.new", args);
+          } else {
+            const args = { folder: chosenFolder, tab: launchTabName, machine: "" };
+            if (launchArgv) args.argv = launchArgv;
+            if (launchPrompt) args.task = launchPrompt;
+            run("space.new", args);
+          }
+          this.applyLoadedStore(updated, undefined, cx, {
+            rev: shared(REV_KEY) ?? null,
+            meta: { kind: "run", id: task.id },
+          });
+          if (!this.disposed) cx.notify();
+          if (overlayId && !this.disposed) {
+            this.skipBoardRefocusOnClose = true;
+            closeOverlay(overlayId);
+          }
+        } else if (overlayId && !this.disposed) {
+          if (updated) closeOverlay(overlayId);
+          else cx.notify();
+        }
+      } finally {
+        this.runBusy = false;
+        if (overlayId) this.menuBusy = false;
       }
-      if (overlayId) closeOverlay(overlayId);
     });
   }
 
@@ -1537,41 +1653,47 @@ export default class Kanban extends View {
     const overlayId = props()?.overlay;
     this.handoffBusy = true;
     cx.spawn(async (cx) => {
-      let handedOff = false;
-      const updated = await mutateStore((data) => {
-        const item = data.tasks.find((candidate) => candidate.id === task.id);
-        if (!item) return false;
-        handedOff = true;
-        item.column = "in_review";
-        item.role = reviewer.key;
-        item.tabName = reviewTab;
-        item.runCount = (item.runCount ?? 0) + 1;
-        item.updatedAt = Date.now();
-      }, lang, { kind: "handoff", id: task.id });
-      this.handoffBusy = false;
-      if (!updated || !handedOff) {
-        if (!this.disposed) cx.notify();
-        return;
+      try {
+        let handedOff = false;
+        const updated = await mutateStore((data) => {
+          const item = data.tasks.find((candidate) => candidate.id === task.id);
+          if (!item) return false;
+          handedOff = true;
+          item.column = "in_review";
+          item.role = reviewer.key;
+          item.tabName = reviewTab;
+          item.runCount = (item.runCount ?? 0) + 1;
+          item.updatedAt = Date.now();
+        }, lang, { kind: "handoff", id: task.id });
+        if (!updated || !handedOff) {
+          if (!this.disposed) cx.notify();
+          return;
+        }
+        this.applyLoadedStore(updated, undefined, cx, {
+          rev: shared(REV_KEY) ?? null,
+          meta: { kind: "handoff", id: task.id },
+        });
+        this.expandDock();
+        if (this.handoffOpenChanges && findNode(layout(), "inspector")) {
+          run("layout.select", { stack: "inspector-body", child: "inspector-changes" });
+          run("layout.show", { id: "inspector" });
+        }
+        run("tab.new", {
+          name: reviewTab,
+          space: targetSpace.id,
+          ...(targetFolder ? { folder: targetFolder } : {}),
+          argv: reviewer.run,
+          task: reviewPrompt,
+          focus: true,
+        });
+        notify({ title: tr(lang, "handoffStarted", { id: task.id, name: reviewer.name ?? reviewer.key }), level: "info" });
+        if (overlayId && !this.disposed) {
+          this.skipBoardRefocusOnClose = true;
+          closeOverlay(overlayId);
+        }
+      } finally {
+        this.handoffBusy = false;
       }
-      this.applyLoadedStore(updated, undefined, cx, {
-        rev: shared(REV_KEY) ?? null,
-        meta: { kind: "handoff", id: task.id },
-      });
-      this.expandDock();
-      if (this.handoffOpenChanges && findNode(layout(), "inspector")) {
-        run("layout.select", { stack: "inspector-body", child: "inspector-changes" });
-        run("layout.show", { id: "inspector" });
-      }
-      run("tab.new", {
-        name: reviewTab,
-        space: targetSpace.id,
-        ...(targetFolder ? { folder: targetFolder } : {}),
-        argv: reviewer.run,
-        task: reviewPrompt,
-        focus: true,
-      });
-      notify({ title: tr(lang, "handoffStarted", { id: task.id, name: reviewer.name ?? reviewer.key }), level: "info" });
-      if (overlayId) closeOverlay(overlayId);
     });
   }
 
@@ -1593,32 +1715,38 @@ export default class Kanban extends View {
     }
     this.worktreeBusy = true;
     cx.spawn(async (cx) => {
-      let linked = false;
-      const updated = await mutateStore((data) => {
-        const item = data.tasks.find((candidate) => candidate.id === task.id);
-        if (!item) return false;
-        linked = true;
-        item.tabName = tabName;
-        item.updatedAt = Date.now();
-      }, lang, { kind: "worktree", id: task.id });
-      this.worktreeBusy = false;
-      if (!updated || !linked) return;
-      this.applyLoadedStore(updated, undefined, cx, {
-        rev: shared(REV_KEY) ?? null,
-        meta: { kind: "worktree", id: task.id },
-      });
-      if (overlayId) closeOverlay(overlayId);
-      openOverlay({
-        mod: "worktree",
-        kind: "dialog",
-        props: {
-          space: targetSpace.id,
-          action: "new",
-          branch,
-          tab: tabName,
-          ...(agent ? { argv: agent.run } : {}),
-        },
-      });
+      try {
+        let linked = false;
+        const updated = await mutateStore((data) => {
+          const item = data.tasks.find((candidate) => candidate.id === task.id);
+          if (!item) return false;
+          linked = true;
+          item.tabName = tabName;
+          item.updatedAt = Date.now();
+        }, lang, { kind: "worktree", id: task.id });
+        if (!updated || !linked) return;
+        this.applyLoadedStore(updated, undefined, cx, {
+          rev: shared(REV_KEY) ?? null,
+          meta: { kind: "worktree", id: task.id },
+        });
+        if (overlayId && !this.disposed) {
+          this.skipBoardRefocusOnClose = true;
+          closeOverlay(overlayId);
+        }
+        openOverlay({
+          mod: "worktree",
+          kind: "dialog",
+          props: {
+            space: targetSpace.id,
+            action: "new",
+            branch,
+            tab: tabName,
+            ...(agent ? { argv: agent.run } : {}),
+          },
+        });
+      } finally {
+        this.worktreeBusy = false;
+      }
     });
   }
 
@@ -1644,56 +1772,82 @@ export default class Kanban extends View {
     const overlayId = props()?.overlay;
 
     cx.spawn(async (cx) => {
-      const meta = {
-        kind: this.editingId ? (this.unlinkRequested ? "unlink" : "edit") : "create",
-        id: this.editingId ?? "",
-      };
-      const updated = await mutateStore((data) => {
-        const now = Date.now();
-        if (this.editingId) {
-          const item = data.tasks.find((t) => t.id === this.editingId);
-          if (!item) return false;
-          const validDeps = this.dependsOn.filter(
-            (d) => d !== item.id && data.tasks.some((x) => x.id === d) && !wouldCycle(data.tasks, item.id, d),
-          );
-          item.title = title;
-          item.description = this.descText.trim();
-          item.column = this.colValue;
-          item.priority = this.prioValue;
-          item.role = this.roleValue || "shell";
-          item.spaceId = spaceId;
-          item.spaceName = spaceName;
-          if (folder) item.folder = folder;
-          item.dependsOn = validDeps;
-          if (this.unlinkRequested) item.tabName = "";
-          delete item.starter;
-          item.updatedAt = now;
-        } else {
-          const id = `T-${data.nextSeq}`;
-          meta.id = id;
-          data.nextSeq += 1;
-          const validDeps = this.dependsOn.filter((d) => data.tasks.some((x) => x.id === d));
-          data.tasks.unshift({
-            id,
-            title,
-            description: this.descText.trim(),
-            column: "todo",
-            priority: this.prioValue,
-            role: this.roleValue || "shell",
-            spaceId,
-            spaceName,
-            folder,
-            dependsOn: validDeps,
-            tabName: "",
-            runCount: 0,
-            createdAt: now,
-            updatedAt: now,
-          });
+      try {
+        const meta = {
+          kind: this.editingId ? (this.unlinkRequested ? "unlink" : "edit") : "create",
+          id: this.editingId ?? "",
+        };
+        let saved = false;
+        let blockedDeps = [];
+        const updated = await mutateStore((data) => {
+          const now = Date.now();
+          if (this.editingId) {
+            const item = data.tasks.find((t) => t.id === this.editingId);
+            if (!item) return false;
+            const validDeps = this.dependsOn.filter(
+              (d) => d !== item.id && data.tasks.some((x) => x.id === d) && !wouldCycle(data.tasks, item.id, d),
+            );
+            if (this.colValue === "in_progress") {
+              const byId = new Map(data.tasks.map((x) => [x.id, x]));
+              const unmet = unmetDepsOf({ dependsOn: validDeps }, byId);
+              if (unmet.length > 0) {
+                blockedDeps = unmet;
+                return false;
+              }
+            }
+            const prevSpaceId = item.spaceId;
+            item.title = title;
+            item.description = this.descText.trim();
+            item.column = this.colValue;
+            item.priority = this.prioValue;
+            item.role = this.roleValue || "shell";
+            item.spaceId = spaceId;
+            item.spaceName = spaceName;
+            if (chosenSpace) {
+              item.folder = folder || (prevSpaceId === spaceId ? item.folder : "");
+            } else if (prevSpaceId) {
+              item.folder = "";
+            }
+            item.dependsOn = validDeps;
+            if (this.unlinkRequested) item.tabName = "";
+            delete item.starter;
+            item.updatedAt = now;
+            saved = true;
+          } else {
+            const id = `T-${data.nextSeq}`;
+            meta.id = id;
+            data.nextSeq += 1;
+            const validDeps = this.dependsOn.filter((d) => data.tasks.some((x) => x.id === d));
+            data.tasks.unshift({
+              id,
+              title,
+              description: this.descText.trim(),
+              column: "todo",
+              priority: this.prioValue,
+              role: this.roleValue || "shell",
+              spaceId,
+              spaceName,
+              folder,
+              dependsOn: validDeps,
+              tabName: "",
+              runCount: 0,
+              createdAt: now,
+              updatedAt: now,
+            });
+            saved = true;
+          }
+        }, lang, meta);
+        if (blockedDeps.length > 0) {
+          this.error = tr(lang, "warnBlockedBody", { deps: blockedDeps.join(", ") });
+          if (!this.disposed) cx.notify();
+        } else if (updated && saved && overlayId && !this.disposed) {
+          closeOverlay(overlayId);
+        } else if (!this.disposed) {
+          cx.notify();
         }
-      }, lang, meta);
-      this.saving = false;
-      if (updated && overlayId) closeOverlay(overlayId);
-      else cx.notify();
+      } finally {
+        this.saving = false;
+      }
     });
   }
 
@@ -1702,51 +1856,69 @@ export default class Kanban extends View {
     if (!this.confirmDelete) {
       this.confirmDelete = true;
       cx.notify();
+      try { this.confirmDeleteTimer?.cancel?.(); } catch {}
+      this.confirmDeleteTimer = cx.timer.after(3500, (cx) => {
+        this.confirmDeleteTimer = null;
+        if (!this.disposed && this.confirmDelete) {
+          this.confirmDelete = false;
+          cx.notify();
+        }
+      });
       return;
     }
+    try { this.confirmDeleteTimer?.cancel?.(); } catch {}
+    this.confirmDeleteTimer = null;
     this.saving = true;
     const targetId = this.editingId;
-    const targetTask = this.editingTask;
     const overlayId = props()?.overlay;
     cx.spawn(async (cx) => {
-      let removedTask = targetTask;
-      const updated = await mutateStore((data) => {
-        const found = data.tasks.find((t) => t.id === targetId);
-        if (!found) return false;
-        removedTask = found;
-        data.tasks = data.tasks
-          .filter((t) => t.id !== targetId)
-          .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((d) => d !== targetId) }));
-      }, getLang(), { kind: "delete", id: targetId });
-      this.saving = false;
-      if (updated) {
-        closeLinkedTerminal(removedTask);
-        if (overlayId) closeOverlay(overlayId);
-      } else {
-        cx.notify();
+      try {
+        let removedTask = null;
+        const updated = await mutateStore((data) => {
+          const found = data.tasks.find((t) => t.id === targetId);
+          if (!found) return false;
+          removedTask = found;
+          data.tasks = data.tasks
+            .filter((t) => t.id !== targetId)
+            .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((d) => d !== targetId) }));
+        }, getLang(), { kind: "delete", id: targetId });
+        if (updated && removedTask) {
+          closeLinkedTerminal(removedTask);
+          if (overlayId && !this.disposed) closeOverlay(overlayId);
+        } else if (!this.disposed) {
+          if (updated && overlayId) closeOverlay(overlayId);
+          else cx.notify();
+        }
+      } finally {
+        this.saving = false;
       }
     });
   }
 
   setCardMenuPriority(cx, task, priority) {
-    if (this.menuBusy) return;
+    if (this.menuBusy || task?.priority === priority) return;
     this.menuBusy = true;
     const lang = getLang();
     const overlayId = props()?.overlay;
     cx.spawn(async (cx) => {
-      let changed = false;
-      const updated = await mutateStore((data) => {
-        const item = data.tasks.find((t) => t.id === task.id);
-        if (!item) return false;
-        item.priority = priority;
-        item.updatedAt = Date.now();
-        changed = true;
-      }, lang, { kind: "edit", id: task.id });
-      if (updated && changed) {
-        if (!this.disposed && overlayId) closeOverlay(overlayId);
-      } else {
-        this.menuBusy = false;
-        if (!this.disposed) cx.notify();
+      let closed = false;
+      try {
+        let changed = false;
+        const updated = await mutateStore((data) => {
+          const item = data.tasks.find((t) => t.id === task.id);
+          if (!item || item.priority === priority) return false;
+          item.priority = priority;
+          item.updatedAt = Date.now();
+          changed = true;
+        }, lang, { kind: "edit", id: task.id });
+        if (updated && changed && !this.disposed && overlayId) {
+          closed = true;
+          closeOverlay(overlayId);
+        } else if (!this.disposed) {
+          cx.notify();
+        }
+      } finally {
+        if (!closed) this.menuBusy = false;
       }
     });
   }
@@ -1757,16 +1929,21 @@ export default class Kanban extends View {
     const lang = getLang();
     const overlayId = props()?.overlay;
     cx.spawn(async (cx) => {
-      let copy = null;
-      const updated = await mutateStore((data) => {
-        copy = duplicateTaskInStore(data, task.id);
-        return Boolean(copy);
-      }, lang, { kind: "duplicate", id: task.id });
-      if (updated && copy) {
-        if (!this.disposed && overlayId) closeOverlay(overlayId);
-      } else {
-        this.menuBusy = false;
-        if (!this.disposed) cx.notify();
+      let closed = false;
+      try {
+        let copy = null;
+        const updated = await mutateStore((data) => {
+          copy = duplicateTaskInStore(data, task.id);
+          return Boolean(copy);
+        }, lang, { kind: "duplicate", id: task.id });
+        if (updated && copy && !this.disposed && overlayId) {
+          closed = true;
+          closeOverlay(overlayId);
+        } else if (!this.disposed) {
+          cx.notify();
+        }
+      } finally {
+        if (!closed) this.menuBusy = false;
       }
     });
   }
@@ -1777,19 +1954,24 @@ export default class Kanban extends View {
     const lang = getLang();
     const overlayId = props()?.overlay;
     cx.spawn(async (cx) => {
-      let changed = false;
-      const updated = await mutateStore((data) => {
-        const item = data.tasks.find((t) => t.id === task.id);
-        if (!item) return false;
-        item.tabName = "";
-        item.updatedAt = Date.now();
-        changed = true;
-      }, lang, { kind: "unlink", id: task.id });
-      if (updated && changed) {
-        if (!this.disposed && overlayId) closeOverlay(overlayId);
-      } else {
-        this.menuBusy = false;
-        if (!this.disposed) cx.notify();
+      let closed = false;
+      try {
+        let changed = false;
+        const updated = await mutateStore((data) => {
+          const item = data.tasks.find((t) => t.id === task.id);
+          if (!item) return false;
+          item.tabName = "";
+          item.updatedAt = Date.now();
+          changed = true;
+        }, lang, { kind: "unlink", id: task.id });
+        if (updated && changed && !this.disposed && overlayId) {
+          closed = true;
+          closeOverlay(overlayId);
+        } else if (!this.disposed) {
+          cx.notify();
+        }
+      } finally {
+        if (!closed) this.menuBusy = false;
       }
     });
   }
@@ -1799,25 +1981,42 @@ export default class Kanban extends View {
     if (!this.confirmDelete) {
       this.confirmDelete = true;
       cx.notify();
+      try { this.confirmDeleteTimer?.cancel?.(); } catch {}
+      this.confirmDeleteTimer = cx.timer.after(3500, (cx) => {
+        this.confirmDeleteTimer = null;
+        if (!this.disposed && this.confirmDelete) {
+          this.confirmDelete = false;
+          cx.notify();
+        }
+      });
       return;
     }
+    try { this.confirmDeleteTimer?.cancel?.(); } catch {}
+    this.confirmDeleteTimer = null;
     this.menuBusy = true;
     const overlayId = props()?.overlay;
     cx.spawn(async (cx) => {
-      let removed = null;
-      const updated = await mutateStore((data) => {
-        removed = data.tasks.find((t) => t.id === task.id) ?? null;
-        if (!removed) return false;
-        data.tasks = data.tasks
-          .filter((t) => t.id !== task.id)
-          .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((depId) => depId !== task.id) }));
-      }, getLang(), { kind: "delete", id: task.id });
-      if (updated && removed) {
-        closeLinkedTerminal(removed);
-        if (!this.disposed && overlayId) closeOverlay(overlayId);
-      } else {
-        this.menuBusy = false;
-        if (!this.disposed) cx.notify();
+      let closed = false;
+      try {
+        let removed = null;
+        const updated = await mutateStore((data) => {
+          removed = data.tasks.find((t) => t.id === task.id) ?? null;
+          if (!removed) return false;
+          data.tasks = data.tasks
+            .filter((t) => t.id !== task.id)
+            .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((depId) => depId !== task.id) }));
+        }, getLang(), { kind: "delete", id: task.id });
+        if (updated && removed) {
+          closeLinkedTerminal(removed);
+          if (!this.disposed && overlayId) {
+            closed = true;
+            closeOverlay(overlayId);
+          }
+        } else if (!this.disposed) {
+          cx.notify();
+        }
+      } finally {
+        if (!closed) this.menuBusy = false;
       }
     });
   }
@@ -1836,6 +2035,17 @@ export default class Kanban extends View {
     notify({ title: trCount(getLang(), addedCount, "editorFilesAttachedOne", "editorFilesAttached", { n: addedCount }), level: "info" });
     cx.notify();
   }
+  readCachedTail(live) {
+    if (!live?.address) return "";
+    const now = Date.now();
+    const sig = `${live.status ?? ""}:${live.changedAt ?? ""}`;
+    const hit = this.tailCache?.get(live.address);
+    if (hit && hit.sig === sig && now - hit.at < 500) return hit.text;
+    const text = readTerminalTail(live.address, 1)?.[0] ?? "";
+    this.tailCache?.set(live.address, { sig, at: now, text });
+    return text;
+  }
+
   renderCard(t, task, byId, live, activeAddr, showSpaceTag, compact = false, spaceById = null) {
     const lang = getLang();
     const colIdx = COLUMNS.findIndex((c) => c.key === task.column);
@@ -1873,7 +2083,7 @@ export default class Kanban extends View {
     const elapsedLabel = elapsedSince === null ? "" : formatElapsedAge(elapsedSince);
     const machineName = spaceById?.get(task.spaceId)?.machine ?? "";
     const canPeek = !isDoneCol && live?.status === "blocked" && Boolean(live.address);
-    const whisper = canPeek && readLayoutOptions().blocked_preview !== "off" ? (readTerminalTail(live.address, 1)?.[0] ?? "") : "";
+    const whisper = canPeek && readLayoutOptions().blocked_preview !== "off" ? this.readCachedTail(live) : "";
     const pillH = compact ? 20 : 23;
     const ghostSize = { size: compact ? 20 : 22, iconSize: compact ? 10.5 : 11 };
     const pillPx = (base) => (compact ? 7 : base);
@@ -2285,8 +2495,10 @@ export default class Kanban extends View {
       return;
     }
     if (key === "enter" && selectedTask) {
-      if (selectedTask.column === "done") this.openEditor(selectedTask);
-      else this.runOrFocusTask(cx, selectedTask, selectedLive, selectedUnmet);
+      if (!e.is_held && !e.repeat) {
+        if (selectedTask.column === "done") this.openEditor(selectedTask);
+        else this.runOrFocusTask(cx, selectedTask, selectedLive, selectedUnmet);
+      }
       cx.stop_propagation();
       return;
     }
@@ -2415,7 +2627,12 @@ export default class Kanban extends View {
     }
 
     const urgentOrder = ["blocked", "working", "done", "idle"];
-    setAgentOrder(urgentOrder.flatMap((st) => agentList.filter((a) => a.status === st).map((a) => a.address)));
+    const orderedAddrs = urgentOrder.flatMap((st) => agentList.filter((a) => a.status === st).map((a) => a.address));
+    const orderKey = orderedAddrs.join(",");
+    if (orderKey !== this.lastAgentOrderKey) {
+      this.lastAgentOrderKey = orderKey;
+      setAgentOrder(orderedAddrs);
+    }
 
     const clearDrag = (cx) => this.clearDragState(cx);
 
@@ -2569,6 +2786,10 @@ export default class Kanban extends View {
               const isDropTarget = Boolean(
                 this.dragTaskId && this.dragOverCol === col.key && this.dragOriginCol !== col.key && !this.dragOverTaskId,
               );
+              const dragTask = isDropTarget ? byId.get(this.dragTaskId) ?? null : null;
+              const dragUnmet =
+                isDropTarget && col.key === "in_progress" && dragTask ? unmetDepsOf(dragTask, byId) : [];
+              const isBlockedDrop = dragUnmet.length > 0;
               const showWelcome =
                 col.key === "todo" &&
                 cards.length === 0 &&
@@ -2588,7 +2809,7 @@ export default class Kanban extends View {
                 .gap(8)
                 .bg(isDropTarget ? t.raised : t.chrome)
                 .border(1)
-                .border_color(isDropTarget ? t.accent : t.border)
+                .border_color(isBlockedDrop ? t.blocked : isDropTarget ? t.accent : t.border)
                 .on_mouse_move((e, cx) => {
                   this.promoteArmedDrag(e, cx);
                   if (!this.dragTaskId) return;
@@ -2709,12 +2930,17 @@ export default class Kanban extends View {
                               .py(6)
                               .rounded(8)
                               .border(1)
-                              .border_color(t.accent)
+                              .border_color(isBlockedDrop ? t.blocked : t.accent)
                               .bg(t.surface)
                               .text_size(11)
                               .font_medium()
-                              .text_color(t.accent)
-                              .child(tr(lang, "dropInto", { col: colLabel })),
+                              .text_color(isBlockedDrop ? t.blocked : t.accent)
+                              .truncate()
+                              .child(
+                                isBlockedDrop
+                                  ? tr(lang, "blockedBy", { deps: dragUnmet.join(", ") })
+                                  : tr(lang, "dropInto", { col: colLabel }),
+                              ),
                           ),
                         ),
                     )
@@ -2949,9 +3175,10 @@ export default class Kanban extends View {
                         this.expandDock();
                         run("agent.focus", { terminal: a.address });
                       })
+                      .tooltip(`${a.tab_name} · ${a.space_name}`)
                       .child(dot(stColor, 6))
-                      .child(div().text_size(11).text_color(t.foreground).child(a.tab_name))
-                      .child(div().text_size(10).text_color(t.dim).child(a.space_name));
+                      .child(div().max_w(160).text_size(11).text_color(t.foreground).truncate().child(a.tab_name))
+                      .child(div().max_w(100).text_size(10).text_color(t.dim).truncate().child(a.space_name));
                   }),
                 ),
             ),

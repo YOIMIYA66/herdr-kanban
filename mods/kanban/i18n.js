@@ -205,6 +205,7 @@ export const DICT = {
     shortcutDensity: "Comfortable / Compact",
     shortcutUndo: "Undo last change (up to 10)",
     shortcutRedo: "Redo last change",
+    shortcutSubmitDialog: "Save / launch active dialog",
     shortcutOpenShortcuts: "Shortcuts",
 
     quickLook: "Quick Look",
@@ -506,6 +507,7 @@ export const DICT = {
     shortcutDensity: "标准 / 紧凑",
     shortcutUndo: "撤销上次改动（最多 10 步）",
     shortcutRedo: "重做上次改动",
+    shortcutSubmitDialog: "保存 / 启动当前弹窗",
     shortcutOpenShortcuts: "快捷键",
 
     quickLook: "快速查看",

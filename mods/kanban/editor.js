@@ -145,6 +145,7 @@ export function renderEditor(view, t, cx) {
                     color: c.key === "todo" ? t.foreground : t[c.token],
                     onClick: (_e, cx) => {
                       view.colValue = c.key;
+                      view.error = "";
                       cx.notify();
                     },
                   })),
@@ -221,7 +222,7 @@ export function renderEditor(view, t, cx) {
                 pill(`ed-space-${s.id}`, s.name, view.spaceIdValue === s.id, (_e, cx) => {
                   view.spaceIdValue = s.id;
                   cx.notify();
-                }),
+                }, null, { maxW: 220, tooltip: s.name }),
               ),
             ),
         )
@@ -243,6 +244,7 @@ export function renderEditor(view, t, cx) {
                       (_e, cx) => {
                         if (active) view.dependsOn = view.dependsOn.filter((x) => x !== dep.id);
                         else view.dependsOn = [...view.dependsOn, dep.id];
+                        view.error = "";
                         cx.notify();
                       },
                       t.working,
@@ -269,8 +271,10 @@ export function renderEditor(view, t, cx) {
         )
         .when(view.unlinkRequested, (el) =>
           el.child(div().pt(10).text_size(11).text_color(t.accent).child(tr(lang, "unlinkedNote"))),
-        )
-        .when(Boolean(view.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(view.error))),
+        ),
+    )
+    .when(Boolean(view.error), (el) =>
+      el.child(div().flex_none().pt(6).pb(2).text_size(11.5).font_medium().text_color(t.blocked).child(view.error)),
     )
     .child(
       h_flex()
@@ -433,8 +437,10 @@ export function renderAiPlanner(view, t, cx) {
         )
         .when(Boolean(activeSpace?.machine), (el) =>
           el.child(div().pt(10).text_size(11).text_color(t.dim).child(tr(lang, "aiRemoteNotice"))),
-        )
-        .when(Boolean(view.aiError), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(view.aiError))),
+        ),
+    )
+    .when(Boolean(view.aiError), (el) =>
+      el.child(div().flex_none().pt(6).pb(2).text_size(11.5).font_medium().text_color(t.blocked).child(view.aiError)),
     )
     .child(
       h_flex()

@@ -142,23 +142,25 @@ export function renderHeader(view, t, cx) {
             ),
         ),
     )
-    .child(
-      segmented(t, "kb-seg-scope", [
-        {
-          id: "kb-scope-all",
-          label: tr(lang, "scopeAll"),
-          w: lang === "zh" ? 62 : 36,
-          active: scope === "all",
-          onClick: () => setShared(SCOPE_KEY, "all"),
-        },
-        {
-          id: "kb-scope-space",
-          label: tr(lang, "scopeSpace"),
-          w: lang === "zh" ? 62 : 52,
-          active: scope === "space",
-          onClick: () => setShared(SCOPE_KEY, "space"),
-        },
-      ]),
+    .when(!headerLayout.hideScope, (el) =>
+      el.child(
+        segmented(t, "kb-seg-scope", [
+          {
+            id: "kb-scope-all",
+            label: tr(lang, "scopeAll"),
+            w: lang === "zh" ? 62 : 36,
+            active: scope === "all",
+            onClick: () => setShared(SCOPE_KEY, "all"),
+          },
+          {
+            id: "kb-scope-space",
+            label: tr(lang, "scopeSpace"),
+            w: lang === "zh" ? 62 : 52,
+            active: scope === "space",
+            onClick: () => setShared(SCOPE_KEY, "space"),
+          },
+        ]),
+      ),
     )
     .child(
       segmented(t, "kb-seg-prio", [

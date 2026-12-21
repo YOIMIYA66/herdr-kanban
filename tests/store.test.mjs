@@ -43,6 +43,7 @@ import {
   findUnblockedDependents,
   pickDefaultReviewer,
   buildReviewTabName,
+  buildTabName,
   buildReviewerPrompt,
   buildWorktreeBranchName,
   filterArchivedTasks,
@@ -457,6 +458,26 @@ test("normalizeStore sanitizes every loaded task dependency list", () => {
   assert.deepEqual(store.tasks.map((t) => t.dependsOn), [["T-2"], [], ["T-2"]]);
 });
 
+test("normalizeStore trims whitespace around dependsOn ids before dedupe and self-filter", () => {
+  const store = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "One", dependsOn: [" T-3 "] },
+      { id: "T-2", title: "Two", dependsOn: [" T-1 ", "T-1", " T-2 ", "  ", "T-1  "] },
+      { id: "T-3", title: "Three", dependsOn: [] },
+    ],
+  });
+  assert.deepEqual(store.tasks.map((t) => t.dependsOn), [["T-3"], ["T-1"], []]);
+});
+
+test("normalizeStore floors fractional nextSeq and rejects non-finite or out-of-range values", () => {
+  assert.equal(normalizeStore({ nextSeq: 5.7, tasks: [] }).nextSeq, 5);
+  assert.equal(normalizeStore({ nextSeq: 5.7, tasks: [{ id: "T-5", title: "Five" }] }).nextSeq, 6);
+  assert.equal(normalizeStore({ nextSeq: Infinity, tasks: [{ id: "T-3", title: "Three" }] }).nextSeq, 4);
+  assert.equal(normalizeStore({ nextSeq: NaN, tasks: [{ id: "T-3", title: "Three" }] }).nextSeq, 4);
+  assert.equal(normalizeStore({ nextSeq: -3, tasks: [{ id: "T-2", title: "Two" }] }).nextSeq, 3);
+  assert.equal(normalizeStore({ nextSeq: 1.9, tasks: [] }).nextSeq, 1);
+});
+
 test("wouldCycle allows dependencies on new tasks and blocks direct/transitive cycles", () => {
   const tasks = [
     { id: "T-1", dependsOn: [] },
@@ -798,6 +819,33 @@ test("buildReviewTabName and buildReviewerPrompt produce a linked structured rev
   assert.match(prompt, /edge cases.*tests/i);
   assert.match(prompt, /concise, actionable findings/i);
   assert.ok(buildReviewerPrompt({ ...task, description: "" }).includes("(none provided)"));
+});
+
+test("buildTabName and buildReviewTabName slice by grapheme without splitting surrogate pairs or emoji clusters", () => {
+  const loneSurrogate = /[\uD800-\uDFFF]/u;
+  const family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+  const emojiTitle = `${"a".repeat(26)}🦊${"b".repeat(4)}`;
+  const tab = buildTabName({ id: "T-1", title: emojiTitle });
+  assert.equal(tab, `T-1 ${"a".repeat(26)}🦊b`);
+  assert.equal(loneSurrogate.test(tab), false);
+
+  const titleBoundary = `${"a".repeat(27)}\u{1F680}\u{1F680}`;
+  const boundaryTab = buildTabName({ id: "T-2", title: titleBoundary });
+  assert.equal(boundaryTab, `T-2 ${"a".repeat(27)}\u{1F680}`);
+  assert.equal(loneSurrogate.test(boundaryTab), false);
+
+  const zwjTitle = `${"x".repeat(20)}${"y".repeat(2)}${family}tail`;
+  const review = buildReviewTabName({ id: "T-3", title: zwjTitle });
+  assert.equal(review, `T-3 [Review] ${"x".repeat(20)}yy`);
+  assert.equal(loneSurrogate.test(review), false);
+
+  const emojiReview = buildReviewTabName({ id: "T-4", title: `${"z".repeat(21)}${family}tail` });
+  assert.equal(emojiReview, `T-4 [Review] ${"z".repeat(21)}${family}`);
+  assert.equal(loneSurrogate.test(emojiReview), false);
+
+  assert.equal(buildTabName({ id: "T-5", title: "权限审查任务标题测试" }), "T-5 权限审查任务标题测试");
+  assert.equal(buildTabName({ id: "T-6", title: "short title" }), "T-6 short title");
+  assert.equal(buildReviewTabName({ id: "T-7", title: "short title" }), "T-7 [Review] short title");
 });
 
 test("buildWorktreeBranchName slugs ASCII, handles Unicode fallback, and caps length", () => {
@@ -1944,6 +1992,7 @@ test("computeHeaderLayout collapses secondary header labels gracefully on narrow
   assert.deepEqual(computeHeaderLayout(0, { lang: "en", hasSpaceBadge: false, searchActive: false }), {
     compactMain: false,
     compactNewTask: false,
+    hideScope: false,
     searchWidth: 156,
     spaceMaxWidth: 168,
     gap: 8,
@@ -1951,6 +2000,7 @@ test("computeHeaderLayout collapses secondary header labels gracefully on narrow
   assert.deepEqual(computeHeaderLayout(1280, { lang: "en", hasSpaceBadge: true, searchActive: true }), {
     compactMain: false,
     compactNewTask: false,
+    hideScope: false,
     searchWidth: 204,
     spaceMaxWidth: 230,
     gap: 8,
@@ -1958,6 +2008,7 @@ test("computeHeaderLayout collapses secondary header labels gracefully on narrow
   assert.deepEqual(computeHeaderLayout(1040, { lang: "zh", hasSpaceBadge: false, searchActive: false }), {
     compactMain: true,
     compactNewTask: false,
+    hideScope: false,
     searchWidth: 110,
     spaceMaxWidth: 132,
     gap: 7,
@@ -1965,6 +2016,7 @@ test("computeHeaderLayout collapses secondary header labels gracefully on narrow
   assert.deepEqual(computeHeaderLayout(1040, { lang: "en", hasSpaceBadge: false, searchActive: false }), {
     compactMain: false,
     compactNewTask: false,
+    hideScope: false,
     searchWidth: 132,
     spaceMaxWidth: 148,
     gap: 8,
@@ -1972,6 +2024,7 @@ test("computeHeaderLayout collapses secondary header labels gracefully on narrow
   assert.deepEqual(computeHeaderLayout(900, { lang: "en", hasSpaceBadge: false, searchActive: true }), {
     compactMain: true,
     compactNewTask: true,
+    hideScope: false,
     searchWidth: 124,
     spaceMaxWidth: 116,
     gap: 6,
@@ -1979,10 +2032,38 @@ test("computeHeaderLayout collapses secondary header labels gracefully on narrow
   assert.deepEqual(computeHeaderLayout(948, { lang: "zh", hasSpaceBadge: true, searchActive: true }), {
     compactMain: true,
     compactNewTask: true,
+    hideScope: false,
     searchWidth: 124,
     spaceMaxWidth: 144,
     gap: 6,
   });
+});
+
+test("computeHeaderLayout hides the space scope below the ultra-narrow tier thresholds", () => {
+  const ultraZh = {
+    compactMain: true,
+    compactNewTask: true,
+    hideScope: true,
+    searchWidth: 112,
+    spaceMaxWidth: 124,
+    gap: 5,
+  };
+  const ultraEn = {
+    compactMain: true,
+    compactNewTask: true,
+    hideScope: true,
+    searchWidth: 84,
+    spaceMaxWidth: 98,
+    gap: 5,
+  };
+  assert.deepEqual(computeHeaderLayout(849, { lang: "zh", hasSpaceBadge: true, searchActive: true }), ultraZh);
+  assert.deepEqual(computeHeaderLayout(600, { lang: "zh", hasSpaceBadge: true, searchActive: true }), ultraZh);
+  assert.deepEqual(computeHeaderLayout(779, { lang: "en", hasSpaceBadge: false, searchActive: false }), ultraEn);
+  assert.deepEqual(computeHeaderLayout(500, { lang: "en", hasSpaceBadge: false, searchActive: false }), ultraEn);
+  assert.equal(computeHeaderLayout(850, { lang: "zh" }).hideScope, false);
+  assert.equal(computeHeaderLayout(780, { lang: "en" }).hideScope, false);
+  assert.equal(computeHeaderLayout(849, { lang: "zh" }).hideScope, true);
+  assert.equal(computeHeaderLayout(779, { lang: "en" }).hideScope, true);
 });
 
 test("hasPendingHerdrUpdate matches Herdr 0.1.21 Settings update-dot rules", () => {
@@ -2032,4 +2113,390 @@ test("trCount formats natural singular and plural English copy without robotic (
   assert.equal(trCount("en", 1, "editorFilesAttachedOne", "editorFilesAttached", { n: 1 }), "Attached 1 file reference to the prompt.");
   assert.equal(trCount("en", 3, "editorFilesAttachedOne", "editorFilesAttached", { n: 3 }), "Attached 3 file references to the prompt.");
   assert.equal(trCount("zh", 1, "openArchiveTipOne", "openArchiveTip", { n: 1 }), "浏览归档 · 1 项任务");
+});
+
+test("runOrFocusTask prevents duplicate concurrent launches and refuses stale done/blocked card-menu runs", async () => {
+  const runtimeKey = "__kanbanRunGuardTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const runs = [];
+    const notices = [];
+    const closed = [];
+    const runtime = {
+      raw: "",
+      props: () => ({ lang: "en", overlay: "ov-menu" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "s1", name: "acme", active: true, folder: "/work/acme", tabs: [] }],
+      panes: () => [],
+      layout: () => ({}),
+      run: (cmd, args) => runs.push({ cmd, args }),
+      closeOverlay: (id) => closed.push(id),
+      notify: (msg) => notices.push(msg),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const baseTask = {
+      id: "T-2",
+      title: "Ship fix",
+      description: "Check race",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "s1",
+      spaceName: "acme",
+      folder: "/work/acme",
+      dependsOn: [],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const makeView = (role = "board") => {
+      const v = new Kanban();
+      v.role = role;
+      v.disposed = false;
+      v.runBusy = false;
+      v.menuBusy = false;
+      v.skipBoardRefocusOnClose = false;
+      v.store = { version: 2, nextSeq: 3, tasks: [], archived: [] };
+      v.executors = [];
+      return v;
+    };
+
+    // 1. Re-entrancy guard blocks duplicate concurrent launch
+    runtime.raw = JSON.stringify({ version: 2, nextSeq: 3, tasks: [{ ...baseTask }], archived: [] });
+    let releaseWrite;
+    const writeGate = new Promise((resolve) => { releaseWrite = resolve; });
+    runtime.writeTextFile = async (_p, text) => {
+      await writeGate;
+      runtime.raw = text;
+    };
+    const boardView = makeView("board");
+    boardView.runOrFocusTask(cx, baseTask, null, []);
+    boardView.runOrFocusTask(cx, baseTask, null, []);
+    assert.equal(jobs.length, 1);
+    assert.equal(boardView.runBusy, true);
+    const pending = jobs.shift()(cx);
+    releaseWrite();
+    await pending;
+    assert.equal(boardView.runBusy, false);
+    assert.equal(runs.filter((r) => r.cmd === "tab.new").length, 1);
+    assert.equal(JSON.parse(runtime.raw).tasks[0].runCount, 1);
+    assert.equal(JSON.parse(runtime.raw).tasks[0].column, "in_progress");
+
+    // 2. Stale card-menu snapshot cannot revert an externally completed done task
+    runs.length = 0;
+    closed.length = 0;
+    runtime.writeTextFile = async (_p, text) => { runtime.raw = text; };
+    runtime.raw = JSON.stringify({
+      version: 2,
+      nextSeq: 3,
+      tasks: [{ ...baseTask, column: "done" }],
+      archived: [],
+    });
+    const menuViewDone = makeView("card-menu");
+    menuViewDone.runOrFocusTask(cx, baseTask, null, [], "ov-menu");
+    await jobs.shift()(cx);
+    assert.equal(runs.filter((r) => r.cmd === "tab.new").length, 0);
+    assert.equal(JSON.parse(runtime.raw).tasks[0].column, "done");
+    assert.deepEqual(closed, ["ov-menu"]);
+
+    // 3. Stale card-menu snapshot re-checks freshly added unmet dependencies before spawning
+    runs.length = 0;
+    notices.length = 0;
+    closed.length = 0;
+    runtime.raw = JSON.stringify({
+      version: 2,
+      nextSeq: 3,
+      tasks: [
+        { ...baseTask, id: "T-1", title: "Blocker", column: "todo" },
+        { ...baseTask, dependsOn: ["T-1"] },
+      ],
+      archived: [],
+    });
+    const menuViewBlocked = makeView("card-menu");
+    menuViewBlocked.runOrFocusTask(cx, baseTask, null, [], "ov-menu");
+    await jobs.shift()(cx);
+    assert.equal(runs.filter((r) => r.cmd === "tab.new").length, 0);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].body, /T-1/);
+    assert.deepEqual(closed, ["ov-menu"]);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("saveEditor enforces DAG dependency guardrail and clears stale folder when unbinding space", async () => {
+  const runtimeKey = "__kanbanSaveEditorGuardTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const closed = [];
+    const runtime = {
+      raw: "",
+      props: () => ({ lang: "en", overlay: "ov-ed" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "s1", name: "acme", active: true, folder: "/work/acme", tabs: [] }],
+      panes: () => [],
+      closeOverlay: (id) => closed.push(id),
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    runtime.raw = JSON.stringify({
+      version: 2,
+      nextSeq: 3,
+      tasks: [
+        { id: "T-1", title: "First", column: "todo", priority: "high", role: "shell", spaceId: "s1", spaceName: "acme", folder: "/work/acme", dependsOn: [], tabName: "", runCount: 0, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Second", column: "todo", priority: "medium", role: "shell", spaceId: "s1", spaceName: "acme", folder: "/work/acme", dependsOn: ["T-1"], tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+      ],
+      archived: [],
+    });
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const editor = new Kanban();
+    editor.role = "editor";
+    editor.disposed = false;
+    editor.saving = false;
+    editor.editingId = "T-2";
+    editor.titleText = "Second";
+    editor.descText = "";
+    editor.colValue = "in_progress";
+    editor.prioValue = "medium";
+    editor.roleValue = "shell";
+    editor.spaceIdValue = "";
+    editor.dependsOn = ["T-1"];
+    editor.unlinkRequested = false;
+    editor.error = "";
+
+    // Moving to in_progress with unmet T-1 is rejected in-place without closing or mutating
+    editor.saveEditor(cx);
+    await jobs.shift()(cx);
+    assert.equal(editor.saving, false);
+    assert.match(editor.error, /T-1/);
+    assert.deepEqual(closed, []);
+    assert.equal(JSON.parse(runtime.raw).tasks[1].column, "todo");
+    assert.equal(JSON.parse(runtime.raw).tasks[1].folder, "/work/acme");
+
+    // Staying in todo and switching Space back to Active space clears stale folder
+    editor.colValue = "todo";
+    editor.saveEditor(cx);
+    await jobs.shift()(cx);
+    assert.equal(editor.saving, false);
+    assert.equal(editor.error, "");
+    assert.deepEqual(closed, ["ov-ed"]);
+    const updatedTask = JSON.parse(runtime.raw).tasks[1];
+    assert.equal(updatedTask.spaceId, "");
+    assert.equal(updatedTask.folder, "");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("deleteEditorTask skips closeLinkedTerminal when task was already deleted and auto-resets confirmDelete", async () => {
+  const runtimeKey = "__kanbanDeleteEditorGuardTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const runs = [];
+    const closed = [];
+    const timers = [];
+    const runtime = {
+      raw: JSON.stringify({ version: 2, nextSeq: 2, tasks: [], archived: [] }),
+      props: () => ({ lang: "en", overlay: "ov-ed" }),
+      shared: () => undefined,
+      setShared: () => {},
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "s1", name: "acme", active: true, tabs: [{ id: "tab-1", name: "T-1 Gone" }] }],
+      panes: () => [{ tab: "tab-1", terminal: "term-1" }],
+      agents: () => [],
+      terminals: () => [{ address: "term-1", status: "idle" }],
+      run: (cmd, args) => runs.push({ cmd, args }),
+      closeOverlay: (id) => closed.push(id),
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      timer: {
+        after: (ms, fn) => {
+          const entry = { ms, fn, cancelled: false, cancel() { this.cancelled = true; } };
+          timers.push(entry);
+          return entry;
+        },
+      },
+    };
+    const editor = new Kanban();
+    editor.role = "editor";
+    editor.disposed = false;
+    editor.saving = false;
+    editor.confirmDelete = false;
+    editor.confirmDeleteTimer = null;
+    editor.editingId = "T-1";
+    editor.editingTask = { id: "T-1", title: "Gone", tabName: "T-1 Gone", spaceId: "s1" };
+
+    // First click arms confirmDelete and schedules 3500ms reset
+    editor.deleteEditorTask(cx);
+    assert.equal(editor.confirmDelete, true);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].ms, 3500);
+    timers[0].fn(cx);
+    assert.equal(editor.confirmDelete, false);
+
+    // Confirm delete when task is already absent from disk must NOT close linked terminal
+    editor.deleteEditorTask(cx);
+    editor.deleteEditorTask(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(runs.length, 0);
+    assert.deepEqual(closed, ["ov-ed"]);
+    assert.equal(editor.saving, false);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("setCardMenuPriority skips redundant writes when clicking the active priority", async () => {
+  const runtimeKey = "__kanbanMenuPrioNoopTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    let writeCalls = 0;
+    const runtime = {
+      raw: JSON.stringify({
+        version: 2,
+        nextSeq: 2,
+        tasks: [{ id: "T-1", title: "One", column: "todo", priority: "high", role: "shell", dependsOn: [], tabName: "", runCount: 0, createdAt: 1, updatedAt: 1 }],
+        archived: [],
+      }),
+      props: () => ({ lang: "en", overlay: "ov-menu" }),
+      shared: () => undefined,
+      setShared: () => {},
+      checking: () => false,
+      appHome: () => "/tmp",
+      closeOverlay: () => {},
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { writeCalls += 1; runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const view = new Kanban();
+    view.role = "card-menu";
+    view.disposed = false;
+    view.menuBusy = false;
+
+    view.setCardMenuPriority(cx, { id: "T-1", priority: "high" }, "high");
+    assert.equal(jobs.length, 0);
+    assert.equal(writeCalls, 0);
+    assert.equal(view.menuBusy, false);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("overlay close restores board focus unless handed off to another overlay or terminal", async () => {
+  const runtimeKey = "__kanbanOverlayFocusRestoreTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { FOCUS_BOARD_KEY } = await importModule("ui");
+    const sharedValues = {};
+    globalThis[runtimeKey] = {
+      props: () => ({ overlay: "ov-1" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+    };
+
+    const dismissed = new Kanban();
+    dismissed.role = "editor";
+    dismissed.skipBoardRefocusOnClose = false;
+    dismissed.close();
+    assert.equal(typeof sharedValues[FOCUS_BOARD_KEY], "number");
+
+    delete sharedValues[FOCUS_BOARD_KEY];
+    const handedOff = new Kanban();
+    handedOff.role = "card-menu";
+    handedOff.skipBoardRefocusOnClose = true;
+    handedOff.close();
+    assert.equal(sharedValues[FOCUS_BOARD_KEY], undefined);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("submitQuickAdd inherits the active priority filter so newly created cards stay visible", async () => {
+  const runtimeKey = "__kanbanQuickAddPrioTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { PRIO_KEY } = await importModule("ui");
+    const sharedValues = { [PRIO_KEY]: "high" };
+    const runtime = {
+      raw: JSON.stringify({ version: 2, nextSeq: 1, tasks: [], archived: [] }),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [],
+      panes: () => [],
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {}, timer: { after: () => ({ cancel() {} }) } };
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.quickAddSaving = false;
+    board.quickAddOpen = true;
+    board.hasLoadedStore = true;
+    board.store = { version: 2, nextSeq: 1, tasks: [], archived: [] };
+    board.executors = [];
+    board.undoStack = [];
+    board.redoStack = [];
+    board.quickAddInputs = {
+      en: { value: () => "Urgent fix", set_value: () => {}, focus: () => {} },
+      zh: { value: () => "Urgent fix", set_value: () => {}, focus: () => {} },
+    };
+
+    board.submitQuickAdd(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    const saved = JSON.parse(runtime.raw);
+    assert.equal(saved.tasks.length, 1);
+    assert.equal(saved.tasks[0].priority, "high");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
 });
