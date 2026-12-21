@@ -6,12 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-21
+
+Lifecycle bugfixes, responsive header polish, active filter bar, symmetrical `In Review` completion nudge, and Herdr Desktop `0.1.21` alignment. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`).
+
 ### Added
 
-- **Responsive header breakpoints & Herdr `0.1.21` `updates()` indicator** — added `computeHeaderLayout` so narrow or zoomed windows gracefully tighten the search box and collapse secondary button labels (`Main`, `+ Task`) without clipping in EN or 简体中文; surfaced Herdr `0.1.21`'s `5px` accent update dot on the Settings button via `hasPendingHerdrUpdate(updates())`.
-- **Active filter status strip & 1-click reset** — displays a slim `30px` summary bar (`Showing X of Y tasks` + active Space / Priority / Search chips + **Clear filters**) whenever filters are active, syncing header search inputs and showing empty-filter copy accurately.
-- **Symmetrical human-owned `Done` nudge in `In Review`** — cards in `In Review` whose reviewer agent reports `Turn done` now surface a 1-click green `Done` pill (and `Mark as Done` row in the card context menu) while preserving *Turn done ≠ Done*.
-- **Editor & AI Planner `Ctrl/⌘ + Enter` submit & clickable `Esc` badges** — submit directly from multiline textareas via `Ctrl/⌘ + Enter`, click `Esc` headers consistently across every dialog, and sync Space switcher keyboard focus with pointer hover.
+- **Responsive header breakpoints & Herdr `0.1.21` `updates()` indicator** — added `computeHeaderLayout` so narrow or zoomed windows (`125%–135%+`) gracefully tighten the search box, spacing, and collapse secondary button labels (`Main`, `+ Task`) without clipping window controls in EN or 简体中文; surfaced Herdr `0.1.21`'s `5px` accent update dot on the Settings button via `hasPendingHerdrUpdate(updates())` (#21).
+- **Active filter status strip & 1-click reset** — displays a slim `30px` summary bar (`Showing X of Y tasks` + active Space / Priority / Search chips + **Clear filters**) whenever filters are active, syncing header search inputs and showing filter-aware empty-column copy (#21).
+- **Symmetrical human-owned `Done` nudge in `In Review`** — cards in `In Review` whose reviewer agent reports `Turn done` now surface a 1-click green `Done` pill (and `Mark as Done` row in the card context menu) while preserving *Turn done ≠ Done* (#21).
+- **Editor & AI Planner `Ctrl/⌘ + Enter` submit & clickable `Esc` badges** — submit directly from multiline textareas via `Ctrl/⌘ + Enter`, click `Esc` headers consistently across every dialog, and sync Space switcher keyboard focus with pointer hover (#21).
 
 ### Fixed
 
@@ -22,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Verified Herdr baseline updated to `herdr-app 0.1.21` (`hc 0.1.23`), with unit tests expanded to 68 checks.
+- Verified Herdr baseline updated to `herdr-app 0.1.21` (`hc 0.1.23`), with unit tests expanded from 60 to 68 checks (#19, #21).
 
 ## [1.1.0] - 2026-12-07
 
