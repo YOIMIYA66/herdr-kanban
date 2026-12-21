@@ -50,14 +50,14 @@ These rules are what make the board trustworthy. Every change must keep them tru
 | **Side-effect-free checks** | Guard file reads/writes, `knownAgents()`, and `nextCommand()` loops with `if (checking()) return;` so `herdr-app check` stays clean. |
 | **Safe undo** | The undo stack is in memory only. Only tiny `{ rev, kind, id, count }` metadata may pass through `shared()`; never persist store snapshots. Undo must not close a running terminal. |
 
-Pure logic belongs in `mods/kanban/store.js`, which has no runtime imports and is unit-testable. Keep `View` lifecycle, mutations, and role dispatch in `mods/kanban/main.js`, shared GPUI primitives in `mods/kanban/ui.js`, and role renderers split cleanly across `mods/kanban/board.js`, `mods/kanban/chrome.js`, `mods/kanban/editor.js`, and `mods/kanban/overlays.js`.
+Pure logic belongs in `mods/kanban/store.js`, which has no runtime imports and is unit-testable. Keep `View` lifecycle, persistence/sync, and role dispatch in `mods/kanban/main.js`, action/batch controllers in `mods/kanban/actions.js` and `mods/kanban/batch.js`, shared GPUI primitives in `mods/kanban/ui.js`, and role renderers split cleanly across `mods/kanban/board.js`, `mods/kanban/board-bars.js`, `mods/kanban/card.js`, `mods/kanban/chrome.js`, `mods/kanban/editor.js`, and `mods/kanban/overlays.js`.
 
 ## Verification Before Opening a PR
 
 Run all of the following locally and make sure they pass:
 
 ```sh
-# Run the full zero-dependency gate (mirrors CI: 130 tests, JSON, security, #hex, SVG, installer parity, doc links)
+# Run the full zero-dependency gate (mirrors CI: 133 tests across tests/*.test.mjs, JSON, security, #hex, SVG, installer parity & shell LF, doc links)
 node scripts/verify.mjs
 
 # Same gate plus native Herdr static/runtime mod check
@@ -68,7 +68,7 @@ CI runs `node scripts/verify.mjs` on every push and pull request (see [`.github/
 
 Also exercise the change in Herdr Desktop: test the golden path and the obvious edge cases (empty board, blocked task, dark and light themes, `EN` and `中文`), and confirm no `*.error` file appears in `~/.config/herdr-app/` or `mods/kanban/`.
 
-When you add or change behavior, add or update a test in `tests/store.test.mjs` and keep the docs in sync:
+When you add or change behavior, add or update tests under `tests/*.test.mjs` and keep the docs in sync:
 
 - `README.md` and `README.zh-CN.md` must stay in complete parity.
 - `RECIPE.md` and `RECIPE.zh-CN.md` must describe the shipped layout, roles, commands, and imports exactly.
@@ -90,7 +90,7 @@ Use generic sample tasks and neutral folder names, and crop or re-capture anythi
 
 - **Commit style**: [Conventional Commits](https://www.conventionalcommits.org/) — `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`. Use the imperative mood in the subject line.
 - **PR scope**: keep each PR small and focused on one change. Describe what changed, why, and how you verified it.
-- **PR checklist**: include the output of `node --test tests/store.test.mjs` and `herdr-app check ./mods/kanban`, plus a screenshot for visible changes (sanitized per the rule above).
+- **PR checklist**: include the output of `node scripts/verify.mjs --with-herdr`, plus a screenshot for visible changes (sanitized per the rule above).
 
 ## Questions & Bugs
 
