@@ -152,6 +152,10 @@ export default class Kanban extends View {
     this.confirmArchiveTimer = null;
     this.confirmDeleteTimer = null;
     this.confirmClearArchiveTimer = null;
+    this.focusBoardTimer = null;
+    this.focusSearchTimer = null;
+    this.clearSearchTimer = null;
+    this.clearingSearchInputs = false;
     if (this.role === "pane") this.paneHovered = false;
 
     if (this.role === "header") {
@@ -419,7 +423,7 @@ export default class Kanban extends View {
           const cmd = await nextCommand();
           if (cmd === "new") this.openEditor(null);
           else if (cmd === "ai_plan") this.openAiPlanner();
-          else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now());
+          else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now() + Math.random());
           else if (cmd === "spaces") this.toggleSpacePicker();
           else if (cmd === "focus") this.boardHandle?.focus();
           else if (cmd === "shortcuts") this.openShortcutsOverlay();
@@ -474,6 +478,13 @@ export default class Kanban extends View {
     this.confirmDeleteTimer = null;
     try { this.confirmClearArchiveTimer?.cancel?.(); } catch {}
     this.confirmClearArchiveTimer = null;
+    try { this.focusBoardTimer?.cancel?.(); } catch {}
+    this.focusBoardTimer = null;
+    try { this.focusSearchTimer?.cancel?.(); } catch {}
+    this.focusSearchTimer = null;
+    try { this.clearSearchTimer?.cancel?.(); } catch {}
+    this.clearSearchTimer = null;
+    this.clearingSearchInputs = false;
     this.tailCache?.clear?.();
     this.undoBanner = null;
     this.undoStack = [];
@@ -625,12 +636,17 @@ export default class Kanban extends View {
 
   syncIfStale(cx) {
     if (checking()) return;
-    const focusReq = shared(FOCUS_BOARD_KEY) ?? 0;
-    if (focusReq !== this.lastBoardFocus) {
-      this.lastBoardFocus = focusReq;
-      this.boardHandle?.focus();
-    }
     if (this.role === "board") {
+      const focusReq = shared(FOCUS_BOARD_KEY) ?? 0;
+      if (focusReq !== this.lastBoardFocus) {
+        this.lastBoardFocus = focusReq;
+        try { this.focusBoardTimer?.cancel?.(); } catch {}
+        this.focusBoardTimer =
+          cx?.timer?.after?.(0, () => {
+            this.focusBoardTimer = null;
+            if (!this.disposed) this.boardHandle?.focus();
+          }) ?? null;
+      }
       const openFolderReq = shared(OPEN_FOLDER_REQ_KEY) ?? 0;
       if (openFolderReq !== this.lastOpenFolderReq) {
         this.lastOpenFolderReq = openFolderReq;
@@ -2528,7 +2544,7 @@ export default class Kanban extends View {
       return;
     }
     if (key === "/" && !shift && ch !== "?") {
-      setShared(FOCUS_SEARCH_KEY, Date.now());
+      setShared(FOCUS_SEARCH_KEY, Date.now() + Math.random());
       cx.stop_propagation();
       cx.notify();
       return;

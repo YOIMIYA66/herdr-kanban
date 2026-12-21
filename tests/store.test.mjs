@@ -2500,3 +2500,104 @@ test("submitQuickAdd inherits the active priority filter so newly created cards 
     delete globalThis[runtimeKey];
   }
 });
+
+test("syncIfStale and renderHeader defer focus and input mutations out of render via timer tasks", async () => {
+  const runtimeKey = "__kanbanDeferredFocusRenderTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { FOCUS_BOARD_KEY, FOCUS_SEARCH_KEY, QUERY_KEY } = await importModule("ui");
+    const sharedValues = {
+      [FOCUS_BOARD_KEY]: 42,
+      [FOCUS_SEARCH_KEY]: 99,
+      [QUERY_KEY]: "",
+    };
+    globalThis[runtimeKey] = {
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      spaces: () => [],
+      window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+      layout: () => ({}),
+      settings: () => ({ zoom: 1, wsl: "" }),
+      layoutOptions: () => ({ motion: "reduced", space_marks: "color" }),
+      updates: () => null,
+    };
+
+    const boardTimers = [];
+    let boardFocusCalls = 0;
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.loading = false;
+    board.lastRev = 0;
+    board.lastBoardFocus = 0;
+    board.lastOpenFolderReq = 0;
+    board.boardHandle = { focus: () => { boardFocusCalls += 1; } };
+    board.syncIfStale({
+      timer: { after: (ms, fn) => { const t = { ms, fn, cancel() {} }; boardTimers.push(t); return t; } },
+      spawn: () => {},
+      notify: () => {},
+    });
+    assert.equal(boardFocusCalls, 0);
+    assert.equal(boardTimers.length, 1);
+    assert.equal(boardTimers[0].ms, 0);
+    boardTimers[0].fn();
+    assert.equal(boardFocusCalls, 1);
+
+    // Disposed board skips deferred focus callback
+    sharedValues[FOCUS_BOARD_KEY] = 43;
+    board.syncIfStale({
+      timer: { after: (ms, fn) => { const t = { ms, fn, cancel() {} }; boardTimers.push(t); return t; } },
+      spawn: () => {},
+      notify: () => {},
+    });
+    board.disposed = true;
+    boardTimers[1].fn();
+    assert.equal(boardFocusCalls, 1);
+
+    const { renderHeader } = await importModule("chrome");
+    const headerTimers = [];
+    let searchFocusCalls = 0;
+    let searchVal = "stale";
+    const header = {
+      role: "header",
+      disposed: false,
+      headerRawWidth: 1200,
+      searchFocused: false,
+      lastSearchFocus: 0,
+      clearingSearchInputs: false,
+      store: { tasks: [] },
+      searchInputs: {
+        en: {
+          value: () => searchVal,
+          set_value: (v) => { searchVal = v; },
+          focus: () => { searchFocusCalls += 1; },
+        },
+      },
+      syncIfStale: () => {},
+    };
+    const t = {
+      background: "bg", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
+      border: "border", input: "input", hover: "hover", selected: "selected", foreground: "fg",
+      muted: "muted", dim: "dim", accent: "accent", solid: "solid", solid_foreground: "sfg",
+      working: "working", blocked: "blocked", idle: "idle", ansi2: "ansi2",
+    };
+    renderHeader(header, t, {
+      timer: { after: (ms, fn) => { const entry = { ms, fn, cancel() {} }; headerTimers.push(entry); return entry; } },
+      notify: () => {},
+    });
+    assert.equal(searchFocusCalls, 0);
+    assert.equal(searchVal, "stale");
+    assert.equal(headerTimers.length, 2);
+    for (const entry of headerTimers) {
+      assert.equal(entry.ms, 0);
+      entry.fn();
+    }
+    assert.equal(searchFocusCalls, 1);
+    assert.equal(searchVal, "");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
