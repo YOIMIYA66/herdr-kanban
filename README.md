@@ -75,29 +75,29 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 ## Features
 
 ### Workflow &amp; Dependencies
-- **Disciplined 4-column board + smart inline quick-add**: `Todo` → `In Progress` → `In Review` → `Done`. Click `+` in `Todo` (or press `n`) for rapid single-line capture supporting inline `#tag` labels and priority shorthands (`!high`, `!med`, `!low`, `!p1`–`!p3`) with live preview chips (preserving numeric refs like `#123`; `Enter` creates and keeps focus; `square-pen` forwards parsed fields to the full editor), and archive completed items with 2-step **Archive Done**.
+- **Disciplined 4-column board + smart inline quick-add**: `Todo` → `In Progress` → `In Review` → `Done`. Click `+` in `Todo` (or press `n`) for rapid single-line capture supporting inline `#tag` labels and priority shorthands (`!high`, `!med`, `!low`, `!p1`–`!p3`) with live preview chips (preserving numeric refs like `#123`; `Enter` creates and keeps focus; `Shift + Enter` / `Ctrl/⌘ + Enter` or `square-pen` forwards parsed fields cleanly to the full editor). `+ Task` also inherits active Space, priority, and `#tag` filters and gently notifies if a newly created task is hidden by active filters; archive completed items individually from the `Done` card context menu or in bulk with 2-step **Archive Done**.
 - **Local tags &amp; unified tag filter bar**: Attach up to 8 normalized local tags per task in `kanban-tasks.json`. A zero-overhead Tag Bar appears only when tags exist — unifying single-tag filtering with inline `shown / total` counts and 1-click clear without stacking a redundant filter strip — alongside clickable two-tone `#tag` chips across cards, Quick-Look, and Archive, `#tag` search matching, and Task Editor `N / 8` tag controls with live removable pills and `Quick add` suggestions.
 - **1-click per-column priority sorting**: Sort any column `High → Medium → Low` in place via the column header sort icon while stably preserving manual tie order and leaving other columns untouched; already-sorted columns show an honest disabled state, and every sort is undoable.
-- **Multi-select &amp; batch triage toolbar**: Select multiple cards via `Ctrl/⌘ + Click`, `Shift + Click` column range, `Shift + ↑ / ↓`, `x`, `Ctrl/⌘ + A`, hover card checkboxes, or tri-state per-column Select-All checkboxes. A responsive bottom Batch Action Toolbar runs atomic batch **Move** (respecting DAG guardrails), batch **Priority (`H` / `M` / `L`)**, inline **Batch Tag** add/remove, batch **Archive**, and 2-step confirmed **Delete** (closing linked terminals and stripping dangling `dependsOn`).
+- **Multi-select &amp; batch triage toolbar**: Select multiple cards via `Ctrl/⌘ + Click`, `Shift + Click` column range, `Shift + ↑ / ↓`, `x`, `Ctrl/⌘ + A`, card context menu, hover card checkboxes, or tri-state per-column Select-All checkboxes. A responsive bottom Batch Action Toolbar runs atomic batch **Move** (respecting DAG guardrails and keeping blocked cards selected for visibility), batch **Priority (`H` / `M` / `L`)**, inline **Batch Tag** add/remove, batch **Archive**, and 2-step confirmed **Delete** (closing linked terminals and stripping dangling `dependsOn`), folding compact `Undo` / `Redo` buttons inline to prevent bottom-bar stacking.
 - **Cross-column &amp; same-column drag-and-drop**: Drag cards across lanes or drop above another card in the same lane to reprioritize, with a `5px` drag deadzone so clicks never turn into accidental drags, window-wide mouse-up safety, and tactile `.cursor_grab` / `.active` press feedback.
 - **DAG dependency guardrails**: Prevents direct or transitive cycles when linking upstream tasks, automatically sanitizes external/AI dependency edits on reload, and blocks starting or moving a task into `In Progress` until dependencies reach `Done`.
 - **10-step unified Undo / Redo (`Ctrl/⌘ + Z` · `Ctrl/⌘ + Shift + Z` / `Ctrl + Y`)**: One in-memory stack covers moves, drags, reorders, priority sorts, create, edit, delete, duplicate, unlink, archive, restore, batch moves/priorities/tags/archives/deletes, starter tasks, clearing samples, reviewer handoffs, worktree launches, runs, and external `watchFolder` updates — naming the exact task ID or batch count in the strip. Dismissing the strip does not clear the stack, failed writes keep entries intact, and undo/redo never closes a running terminal.
 
 ### Keyboard-First Control
-- **Full 2D keyboard navigation &amp; batch keys**: Move between cards with `↑ ↓ ← →` or `h j k l` (columns auto-scroll to the selection), step a card across lanes with `Shift + ← / →`, extend multi-selection vertically with `Shift + ↑ / ↓` (or `Shift + j / k`), toggle selection with `x`, select all visible cards with `Ctrl/⌘ + A`, trigger 2-step batch delete with `Del / ⌫`, and press `Enter` to run or focus, `Space` for Quick-Look, `p` to peek a blocked terminal, and `e` to edit.
+- **Full 2D keyboard navigation &amp; batch keys**: Move between cards with `↑ ↓ ← →` or `h j k l` (columns auto-scroll to the selection; newly created, duplicated, or restored tasks auto-select), step a card — or all selected cards — across lanes with `Shift + ← / →`, extend multi-selection vertically with `Shift + ↑ / ↓` (or `Shift + j / k`), toggle selection with `x`, select all visible cards with `Ctrl/⌘ + A`, trigger 2-step batch delete with `Del / ⌫`, and press `Enter` to run or focus, `Space` for Quick-Look, `p` to peek a blocked terminal, and `e` to edit.
 - **Board-level keys &amp; context menu**: `n` quick-add, `a` AI Plan &amp; Organize, `/` search (`Esc` clears query and returns focus to the board; expands smoothly while focused), `1 / 2 / 3` workspace mode, `c` card density, `Ctrl/⌘ + Enter` dialog submit, `?` for the built-in 21-row shortcuts dialog, and layered `Esc` to unwind batch tag mode, delete confirmation, multi-selection, or card selection cleanly. Right-click any card for an elevated spring-unfolding context menu supporting `↑/↓/j/k/Enter/Esc`.
 - **Anchored Space switcher**: The dropdown opens directly below the header Space button with a smooth downward spring, never covering the header, displays quiet open-task counts per Space, supports `↑/↓/j/k/Enter/Esc` synced with pointer hover, scrolls past 6 visible rows, and hands **Open folder…** cleanly to the persistent board view inside `cx.spawn`.
 
 ### Multi-Agent Flow
-- **Quick-Look (`Space`)**: A Finder-style preview of any card with rendered prompt notes, clickable `Waiting on` / `Unblocks` dependency chips (with back-navigation), a 6-line live terminal snapshot, and safe `Send Esc` / `Send Enter` plus `Peek` for blocked terminals.
+- **Quick-Look (`Space`)**: A Finder-style preview of any card with rendered prompt notes, clickable `Waiting on` / `Unblocks` dependency chips (`Backspace` / `Alt + ←` history-back), `← / →` (`[` / `]`) board-order card stepping with an `index/total` stepper, a 6-line live terminal snapshot, and safe `Send Esc` / `Send Enter` plus `Peek` for blocked terminals.
 - **1-click Reviewer handoff**: Pre-selects a different installed agent, optionally opens the `Changes` diff drawer, and launches a structured review tab for the task.
 - **Native Git Worktree launch**: Opens Herdr's own `worktree` dialog (zero `exec`), copies the task prompt to the clipboard, and links the new tab name to the card.
-- **Archive Browser &amp; Restore**: Search archived tasks, restore any of them to `Todo` in one click, delete single items, or clear all with a 2-click confirmation.
+- **Archive Browser &amp; Restore**: Press `/` to focus archive search, click any `#tag` chip to filter archived tasks by module, restore any card to `Todo` in one click, delete single items, or clear all with a 2-click confirmation.
 - **One-time first-run welcome &amp; 1-click sample cleanup**: A truly fresh board (`nextSeq === 1`) shows a dismissible welcome card (`×`) once with **Scan this repo with AI** or **Load 4 starter tasks** (localized EN/ZH with live DAG dependencies). It never reappears after you use or dismiss the board. Untouched starter tasks surface a slim bottom **Clear samples** bar that removes them in one undoable click while preserving any task you edited or created.
-- **Editor file drop, native `pickFiles()`, & keyboard submit**: Drop files onto the Task Editor or click **Attach** beside *Prompt / Notes* to append normalized, deduplicated workspace-relative file references to the prompt; selected dependencies stay at the top without truncation, and `Ctrl/⌘ + Enter` submits directly from the Editor or AI Planner.
+- **Editor file drop, native `pickFiles()`, status dots &amp; keyboard submit**: Drop files onto the Task Editor or click **Attach** beside *Prompt / Notes* to append normalized, deduplicated workspace-relative file references to the prompt; dependency candidates stay pinned when selected and carry `5px` column-status micro-dots, and `Ctrl/⌘ + Enter` submits directly from the Editor or AI Planner.
 
 ### Pure-Native AI Plan &amp; Organize + Live File Sync
-- **AI Plan &amp; Organize (`✦` button / `kanban.ai_plan`)**: Launch any locally installed agent in the dock in three modes — **Plan** (turn notes into prioritized `Todo` tasks with DAG dependencies), **Organize** (deduplicate, tighten titles, rebalance priorities &amp; order), or **From Repo** (scan the active workspace for actionable work) — with zero network calls, zero `exec`, and zero API keys.
+- **AI Plan &amp; Organize (`✦` button / `kanban.ai_plan`)**: Launch any locally installed agent in the dock in three modes — **Plan** (turn notes into prioritized `Todo` tasks with DAG dependencies), **Organize** (deduplicate, tighten titles, rebalance priorities &amp; order), or **From Repo** (scan the active workspace for actionable work) — with mode-specific placeholders (preserving draft text across switches), remembered last-used agent, zero network calls, zero `exec`, and zero API keys.
 - **Native `watchFolder` hot-reload**: Editing `kanban-tasks.json` from any agent or external editor refreshes the board live without layout shift, protects against corrupt JSON without overwriting disk, and is covered by the same unified Undo stack.
 
 ### Zero-Config Multi-Agent &amp; Live Status
@@ -144,7 +144,7 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 
 ![Archive browser](docs/kanban-archive-dark.png)
 
-**6 native `Settings › Look` options (Dark `graphite` · English · Herdr `0.1.20`)**
+**6 native `Settings › Look` options (Dark `graphite` · English · Herdr `0.1.21`)**
 
 ![Settings Look options](docs/kanban-settings-look.png)
 
@@ -279,7 +279,7 @@ Press `?` on the board to open the built-in dialog. The full reference lives in 
 | Keys | Action |
 |---|---|
 | `↑ ↓ ← →` / `h j k l` | Select card (2D) |
-| `Shift + ← / →` | Move card across lanes |
+| `Shift + ← / →` | Move card(s) across lanes |
 | `Shift + ↑ / ↓` | Extend multi-select up / down (also `Shift + j / k`) |
 | `x` | Toggle multi-select on card |
 | `Ctrl/⌘ + A` | Select all visible cards |
@@ -331,7 +331,8 @@ herdr-kanban/
 ├── docs/                        # Sanitized screenshots (dark / light, EN / 中文)
 ├── layouts/kanban.json          # Native layout (header + board + fused terminal dock) and 6 Look options
 ├── mods/kanban/
-│   ├── main.js                  # Kanban View lifecycle, state mutations, board view, and role dispatcher
+│   ├── main.js                  # Kanban View lifecycle, state mutations, keyboard controller, and role dispatcher
+│   ├── board.js                 # 4-column board canvas, card renderer, unified Tag Bar, filter strip, and Batch Action Toolbar
 │   ├── ui.js                    # Shared state keys, Herdr runtime helpers, and solid GPUI UI primitives
 │   ├── chrome.js                # Header bar, Space switcher dropdown, stacked terminal dock, and pane header
 │   ├── editor.js                # Task editor modal and AI Plan & Organize launcher
@@ -344,7 +345,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install/uninstall scripts + unified verify.mjs gate
-├── tests/store.test.mjs         # 117 zero-dependency Node.js unit tests
+├── tests/store.test.mjs         # 130 zero-dependency Node.js unit tests
 └── .github/                     # CI workflow, Issue forms, and PR template
 ```
 

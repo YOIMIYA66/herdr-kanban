@@ -4,6 +4,19 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-21
+
+Micro-interaction polish, full keyboard-flow continuity, modular board renderer extraction, and refreshed sanitized `v1.3` showcase screenshots. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 117 to 130 checks.
+
+### Added
+
+- **Keyboard-flow continuity & quick actions** — added `Shift + Enter` / `Ctrl/⌘ + Enter` in inline Quick-Add to promote parsed title, `#tags`, and `!priority` straight to the full Task Editor without double-creating tasks; added `Shift + ← / →` multi-select batch stepping (evaluating DAG guardrails on a pre-step snapshot and keeping DAG-blocked cards selected for visibility); added `Backspace` / `Alt + ←` history-back and `← / →` (`[` / `]`) board-order card stepping with an `index/total` stepper in Quick-Look; added `/` search focus, smart `Esc` clear-then-close, and clickable `#tag` filtering in the Archive Browser; and added **Select for batch** plus single-card **Archive task** (on `Done` cards, closing any linked terminal and integrating with Undo/Redo) to the card context menu (#29).
+- **Filter consistency, memory & visual clarity** — made `+ New Task` inherit active priority, active Space (`Space` scope), and active `#tag` while letting Quick-Add overrides win (`resolveEditorCreateDefaults`); surfaced a gentle notice whenever a newly created task is hidden by active filters (`isTaskVisibleUnderFilters`); auto-selected newly created, duplicated, or restored cards on the board; persisted the last chosen AI Planner agent via `shared("kanban.aiAgent")` alongside mode-specific placeholders (`Plan` / `Organize` / `From Repo`) that sync draft text across modes; added `5px` column-status micro-dots to Task Editor dependency pills; standardized all three Chinese AI Planner mode tabs (`拆解需求` / `整理看板` / `扫描项目`) to uniform `72px` widths; and folded compact `Undo` / `Redo` pills inside the Batch Action Toolbar while multi-select is active to avoid bottom-bar stacking (#29).
+
+### Changed
+
+- **Modular board renderer (`mods/kanban/board.js`) & refreshed gallery assets** — extracted `renderCard` and `renderBoard` (~2,000 lines) from `mods/kanban/main.js` into a strictly acyclic `mods/kanban/board.js` module (shrinking `main.js` from 4,974 to 2,945 lines with zero behavior changes), updated `scripts/install.ps1` and `scripts/install.sh` (13 tracked mod files), expanded acyclicity and smoke-render coverage in `tests/store.test.mjs`, and regenerated all sanitized dark/light EN/中文 `docs/kanban-*.png` screenshots and `preview.png` on Herdr `0.1.21` (#29).
+
 ## [1.3.0] - 2026-12-21
 
 Large-scale board triage, pure-local tags, per-column priority sorting, batch operations, smart quick-add capture, and visual craft polish. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 82 to 117 checks.
