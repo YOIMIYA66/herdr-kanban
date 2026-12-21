@@ -82,12 +82,16 @@ import {
   computeRangeSelection,
   computeColumnSelectionState,
   batchMoveTasks,
+  batchStepTasks,
+  resolveBatchSelectionAfterMove,
   batchSetPriority,
   batchAddTag,
   batchRemoveTag,
   batchArchiveTasks,
   batchDeleteTasks,
   shouldShowFilterStrip,
+  isTaskVisibleUnderFilters,
+  resolveEditorCreateDefaults,
   normalizeHeaderWidth,
   computeBatchBarLayout,
 } from "./store.js";
@@ -111,6 +115,9 @@ import {
   SPACE_TRIGGER_BOUNDS_KEY,
   WELCOME_SEEN_KEY,
   OPEN_FOLDER_REQ_KEY,
+  AI_AGENT_KEY,
+  SELECT_TASK_KEY,
+  TOGGLE_SELECT_TASK_KEY,
   STATUS_META,
   dot,
   breathingDot,
@@ -314,15 +321,22 @@ export default class Kanban extends View {
       this.titleText = existing?.title ?? String(p.initialTitle ?? "");
       this.descText = existing?.description ?? "";
       this.colValue = existing?.column ?? "todo";
-      const validInitPrio = ["high", "medium", "low"].includes(p.initialPriority) ? p.initialPriority : null;
-      this.prioValue = existing?.priority ?? validInitPrio ?? "medium";
+      const activeSpaceId = spaces().find((s) => s.active)?.id ?? "";
+      const createDefaults = existing
+        ? null
+        : resolveEditorCreateDefaults({
+            scope: shared(SCOPE_KEY) === "space" ? "space" : "all",
+            activeSpaceId,
+            priority: shared(PRIO_KEY) ?? "all",
+            tag: shared(TAG_KEY) ?? "",
+            initialPriority: typeof p.initialPriority === "string" ? p.initialPriority : "",
+            initialTags: Array.isArray(p.initialTags) ? p.initialTags : [],
+          });
+      this.prioValue = existing?.priority ?? createDefaults.priority;
       this.roleValue = existing?.role ?? installedDefault;
-      this.spaceIdValue = existing?.spaceId ?? "";
+      this.spaceIdValue = existing?.spaceId ?? createDefaults.spaceId;
       this.dependsOn = Array.isArray(existing?.dependsOn) ? [...existing.dependsOn] : [];
-      const seededTags = Array.isArray(p.initialTags) ? p.initialTags : [];
-      const initialTags = existing
-        ? normalizeTags(existing.tags)
-        : normalizeTags([shared(TAG_KEY), ...seededTags]);
+      const initialTags = existing ? normalizeTags(existing.tags) : createDefaults.tags;
       this.tagsList = initialTags;
       this.tagsText = initialTags.join(", ");
       this.hadLinkedTab = Boolean(existing?.tabName);
@@ -402,7 +416,11 @@ export default class Kanban extends View {
           : Array.isArray(p.executors) && p.executors.length > 0
             ? p.executors
             : [];
-      this.aiExecutor = this.executors.find((a) => a.installed && a.key !== "shell")?.key ?? "";
+      const rememberedAi = String(shared(AI_AGENT_KEY) ?? "");
+      this.aiExecutor =
+        this.executors.find((a) => a.installed && a.key !== "shell" && a.key === rememberedAi)?.key ??
+        this.executors.find((a) => a.installed && a.key !== "shell")?.key ??
+        "";
       this.executorsLoading = this.executors.length === 0 && !checking();
 
       this.aiInput = TextareaState.new({ value: "", placeholder: tr(lang, "aiPlanPlaceholder"), rows: 5 });
@@ -439,6 +457,8 @@ export default class Kanban extends View {
       this.lastAgentOrderKey = null;
       this.tailCache = new Map();
       this.lastOpenFolderReq = shared(OPEN_FOLDER_REQ_KEY) ?? 0;
+      this.lastSelectTaskRev = shared(SELECT_TASK_KEY)?.rev ?? 0;
+      this.lastToggleSelectRev = shared(TOGGLE_SELECT_TASK_KEY)?.rev ?? 0;
       this.pickingFolder = false;
       this.boardRawWidth = 0;
       this.boardHandle = cx.focus_handle();
@@ -477,7 +497,13 @@ export default class Kanban extends View {
           if (other && other.value() !== val) other.set_value(val);
           cx.notify();
         });
-        inp.on("submit", (_e, cx) => this.submitQuickAdd(cx));
+        inp.on("submit", (e, cx) => {
+          if (e?.shift || e?.secondary) {
+            this.openQuickAddEditor(cx);
+            return;
+          }
+          this.submitQuickAdd(cx);
+        });
         inp.on("focus", (_e, cx) => { this.quickAddFocused = true; cx.notify(); });
         inp.on("blur", (_e, cx) => { this.quickAddFocused = false; cx.notify(); });
       }
@@ -612,8 +638,14 @@ export default class Kanban extends View {
         if (Array.isArray(list)) {
           this.executors = list;
           if (this.role === "ai-planner") {
+            const rememberedAi = String(shared(AI_AGENT_KEY) ?? "");
             const selected = list.find((a) => a.installed && a.key !== "shell" && a.key === this.aiExecutor);
-            if (!selected) this.aiExecutor = list.find((a) => a.installed && a.key !== "shell")?.key ?? "";
+            if (!selected) {
+              this.aiExecutor =
+                list.find((a) => a.installed && a.key !== "shell" && a.key === rememberedAi)?.key ??
+                list.find((a) => a.installed && a.key !== "shell")?.key ??
+                "";
+            }
           } else if (this.role === "handoff") {
             const selected = list.find((a) => a.installed && a.key !== "shell" && a.key === this.handoffRole);
             if (!selected) this.handoffRole = pickDefaultReviewer(list, this.handoffTask?.role)?.key ?? "";
@@ -757,6 +789,30 @@ export default class Kanban extends View {
       if (openFolderReq !== this.lastOpenFolderReq) {
         this.lastOpenFolderReq = openFolderReq;
         this.openFolderSpace(cx);
+      }
+      const selectTaskReq = shared(SELECT_TASK_KEY);
+      if (selectTaskReq?.rev && selectTaskReq.rev !== this.lastSelectTaskRev) {
+        this.lastSelectTaskRev = selectTaskReq.rev;
+        if (typeof selectTaskReq.taskId === "string" && selectTaskReq.taskId) {
+          this.selectedTaskId = selectTaskReq.taskId;
+        }
+      }
+      const toggleSelectReq = shared(TOGGLE_SELECT_TASK_KEY);
+      if (toggleSelectReq?.rev && toggleSelectReq.rev !== this.lastToggleSelectRev) {
+        this.lastToggleSelectRev = toggleSelectReq.rev;
+        const tid = typeof toggleSelectReq.taskId === "string" ? toggleSelectReq.taskId : "";
+        if (tid) {
+          this.resetBatchDeleteConfirm();
+          if (this.selectedIds.has(tid)) {
+            this.selectedIds.delete(tid);
+          } else {
+            this.selectMode = true;
+            this.selectedIds.add(tid);
+            this.selectionAnchorId = tid;
+            this.selectionAnchorCol = (this.store?.tasks ?? []).find((item) => item.id === tid)?.column ?? null;
+          }
+          this.selectedTaskId = tid;
+        }
       }
     }
     const rev = shared(REV_KEY) ?? 0;
@@ -1035,8 +1091,26 @@ export default class Kanban extends View {
     }
   }
 
+  notifyIfCreatedHidden(task) {
+    if (!task || checking()) return;
+    const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
+    const activeSpaceId = spaces().find((s) => s.active)?.id ?? "";
+    const priority = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
+    const tag = normalizeTags([shared(TAG_KEY)])[0] ?? "";
+    const query = String(shared(QUERY_KEY) ?? "");
+    const filters = { scope, activeSpaceId, priority, tag, query };
+    if (hasActiveFilters(filters) && !isTaskVisibleUnderFilters(task, filters)) {
+      const lang = getLang();
+      notify({
+        title: tr(lang, "createdHiddenTitle", { id: task.id }),
+        body: tr(lang, "createdHiddenBody"),
+        level: "info",
+      });
+    }
+  }
+
   submitQuickAdd(cx) {
-    if (this.quickAddSaving) return;
+    if (this.quickAddSaving || !this.quickAddOpen) return;
     const lang = getLang();
     const raw = String(this.activeQuickAddInput()?.value() ?? "");
     const parsed = parseQuickAddInput(raw);
@@ -1057,12 +1131,13 @@ export default class Kanban extends View {
     cx.spawn(async (cx) => {
       try {
         const meta = { kind: "create", id: "" };
+        let createdTask = null;
         const updated = await mutateStore((data) => {
           const now = Date.now();
           const id = `T-${data.nextSeq}`;
           meta.id = id;
           data.nextSeq += 1;
-          data.tasks.unshift({
+          createdTask = {
             id,
             title,
             description: "",
@@ -1078,10 +1153,15 @@ export default class Kanban extends View {
             runCount: 0,
             createdAt: now,
             updatedAt: now,
-          });
+          };
+          data.tasks.unshift(createdTask);
         }, lang, meta);
         if (updated) {
           this.clearQuickAddDraft();
+          if (createdTask) {
+            this.selectedTaskId = createdTask.id;
+            this.notifyIfCreatedHidden(createdTask);
+          }
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
           if (!this.disposed) cx.notify();
         }
@@ -1093,8 +1173,10 @@ export default class Kanban extends View {
   }
 
   openQuickAddEditor(cx) {
+    if (this.quickAddSaving || !this.quickAddOpen) return;
     const draft = String(this.activeQuickAddInput()?.value() ?? "").trim();
     const parsed = parseQuickAddInput(draft);
+    this.clearQuickAddDraft();
     this.closeQuickAdd();
     this.openEditor(null, parsed.title, null, {
       initialTags: parsed.tags,
@@ -1129,7 +1211,7 @@ export default class Kanban extends View {
     cx.notify();
   }
 
-  openCardMenu(task, live, unmet) {
+  openCardMenu(task, live, unmet, isChecked = false) {
     const cardWidth = 276;
     const padX = 8;
     const padTop = 2;
@@ -1152,6 +1234,7 @@ export default class Kanban extends View {
         task,
         live,
         unmet,
+        isChecked: Boolean(isChecked),
         allTasks: this.store.tasks,
         executors: this.executors,
       },
@@ -1220,6 +1303,13 @@ export default class Kanban extends View {
     });
   }
 
+  selectAiExecutor(key, cx) {
+    this.aiExecutor = key;
+    this.aiError = "";
+    if (!checking() && key) setShared(AI_AGENT_KEY, key);
+    cx?.notify?.();
+  }
+
   launchAiPlanner(cx) {
     if (this.aiLaunching) return;
     const lang = getLang();
@@ -1238,6 +1328,8 @@ export default class Kanban extends View {
       cx.notify();
       return;
     }
+
+    if (!checking()) setShared(AI_AGENT_KEY, agent.key);
 
     const allSpaces = spaces();
     const activeSpace = allSpaces.find((s) => s.active) ?? null;
@@ -1545,6 +1637,21 @@ export default class Kanban extends View {
     });
   }
 
+  applyPostMoveSelection(result) {
+    const nextIds = resolveBatchSelectionAfterMove(this.selectedIds, result);
+    if (nextIds.length === 0) {
+      this.clearMultiSelection();
+      return;
+    }
+    this.selectedIds = new Set(nextIds);
+    this.selectMode = true;
+    if (!this.selectedIds.has(this.selectionAnchorId)) {
+      this.selectionAnchorId = nextIds[0] ?? null;
+      this.selectionAnchorCol = null;
+    }
+    this.resetBatchDeleteConfirm();
+  }
+
   batchMoveSelected(cx, targetCol) {
     if (this.batchBusy || this.selectedIds.size === 0) return;
     const ids = [...this.selectedIds];
@@ -1571,11 +1678,51 @@ export default class Kanban extends View {
           });
         }
         if (updated && result.changed) {
-          this.clearMultiSelection();
+          this.applyPostMoveSelection(result);
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
           if (!this.disposed) cx.notify();
-        } else if (!this.disposed) {
-          cx.notify();
+        } else {
+          if (result.blockedIds.length > 0) this.applyPostMoveSelection(result);
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.batchBusy = false;
+      }
+    });
+  }
+
+  batchStepSelected(cx, delta) {
+    if (this.batchBusy || this.selectedIds.size === 0) return;
+    const ids = [...this.selectedIds];
+    this.batchBusy = true;
+    this.resetBatchDeleteConfirm();
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      try {
+        let result = { movedIds: [], blockedIds: [], boundaryIds: [], changed: false };
+        const meta = { kind: "batch_move", count: 0 };
+        const updated = await mutateStore((data) => {
+          result = batchStepTasks(data, ids, delta);
+          meta.count = result.movedIds.length;
+          return result.changed;
+        }, lang, meta);
+        if (result.blockedIds.length > 0) {
+          notify({
+            title: tr(lang, "batchBlockedTitle"),
+            body: trCount(lang, result.blockedIds.length, "batchBlockedBodyOne", "batchBlockedBody", {
+              count: result.blockedIds.length,
+              ids: result.blockedIds.join(", "),
+            }),
+            level: "warning",
+          });
+        }
+        if (updated && result.changed) {
+          this.applyPostMoveSelection(result);
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+          if (!this.disposed) cx.notify();
+        } else {
+          if (result.blockedIds.length > 0) this.applyPostMoveSelection(result);
+          if (!this.disposed) cx.notify();
         }
       } finally {
         this.batchBusy = false;
@@ -1824,6 +1971,7 @@ export default class Kanban extends View {
           return Boolean(restored);
         }, lang, { kind: "restore", id: taskId });
         if (updated && restored) {
+          if (!checking()) setShared(SELECT_TASK_KEY, { rev: Date.now() + Math.random(), taskId: restored.id });
           this.applyLoadedStore(updated, undefined, cx, {
             rev: shared(REV_KEY) ?? null,
             meta: { kind: "restore", id: taskId },
@@ -2290,6 +2438,7 @@ export default class Kanban extends View {
         };
         let saved = false;
         let blockedDeps = [];
+        let createdTask = null;
         const updated = await mutateStore((data) => {
           const now = Date.now();
           if (this.editingId) {
@@ -2330,7 +2479,7 @@ export default class Kanban extends View {
             meta.id = id;
             data.nextSeq += 1;
             const validDeps = this.dependsOn.filter((d) => data.tasks.some((x) => x.id === d));
-            data.tasks.unshift({
+            createdTask = {
               id,
               title,
               description: this.descText.trim(),
@@ -2346,7 +2495,8 @@ export default class Kanban extends View {
               runCount: 0,
               createdAt: now,
               updatedAt: now,
-            });
+            };
+            data.tasks.unshift(createdTask);
             saved = true;
           }
         }, lang, meta);
@@ -2354,6 +2504,10 @@ export default class Kanban extends View {
           this.error = tr(lang, "warnBlockedBody", { deps: blockedDeps.join(", ") });
           if (!this.disposed) cx.notify();
         } else if (updated && saved && overlayId && !this.disposed) {
+          if (createdTask) {
+            if (!checking()) setShared(SELECT_TASK_KEY, { rev: Date.now() + Math.random(), taskId: createdTask.id });
+            this.notifyIfCreatedHidden(createdTask);
+          }
           closeOverlay(overlayId);
         } else if (!this.disposed) {
           cx.notify();
@@ -2450,6 +2604,7 @@ export default class Kanban extends View {
           return Boolean(copy);
         }, lang, { kind: "duplicate", id: task.id });
         if (updated && copy && !this.disposed && overlayId) {
+          if (!checking()) setShared(SELECT_TASK_KEY, { rev: Date.now() + Math.random(), taskId: copy.id });
           closed = true;
           closeOverlay(overlayId);
         } else if (!this.disposed) {
@@ -2734,7 +2889,7 @@ export default class Kanban extends View {
           .on_mouse_down("right", (_e, cx) => {
             cx.stop_propagation();
             this.clearDragState();
-            this.openCardMenu(task, live, unmet);
+            this.openCardMenu(task, live, unmet, isChecked);
           })
           .on_mouse_move((e, cx) => {
             this.promoteArmedDrag(e, cx);
@@ -3118,7 +3273,9 @@ export default class Kanban extends View {
     const selectedUnmet = selectedTask ? unmetDepsOf(selectedTask, byId) : [];
 
     if (shift && (key === "arrowleft" || key === "h" || key === "arrowright" || key === "l")) {
-      if (selectedTask) this.stepTask(cx, selectedTask, key === "arrowleft" || key === "h" ? -1 : 1);
+      const delta = key === "arrowleft" || key === "h" ? -1 : 1;
+      if (this.selectedIds.size > 0) this.batchStepSelected(cx, delta);
+      else if (selectedTask) this.stepTask(cx, selectedTask, delta);
       cx.stop_propagation();
       return;
     }
@@ -3396,6 +3553,8 @@ export default class Kanban extends View {
         ? tr(lang, "undoDoneBody", { action: undoActionLabel(lang, ext) })
         : undoBannerLabel(lang, ext, this.undoStack.length)
       : "";
+    const showStandaloneUndoBanner = Boolean(ext) && !multiActive;
+    const showInlineBatchUndo = Boolean(ext) && multiActive && (this.undoStack.length > 0 || this.redoStack.length > 0);
 
     return v_flex()
       .id("kb-board-root")
@@ -3981,11 +4140,19 @@ export default class Kanban extends View {
                                 .border_color(this.quickAddFocused ? t.accent : t.border)
                                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                                 .on_key_down((e, cx) => {
-                                  if (e.key !== "escape") return;
-                                  this.closeQuickAdd();
-                                  this.boardHandle?.focus();
-                                  cx.stop_propagation();
-                                  cx.notify();
+                                  const key = String(e.key ?? "").toLowerCase();
+                                  if (key === "escape") {
+                                    this.closeQuickAdd();
+                                    this.boardHandle?.focus();
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                  } else if (
+                                    key === "enter" &&
+                                    (e.modifiers?.shift || e.modifiers?.control || e.modifiers?.platform)
+                                  ) {
+                                    this.openQuickAddEditor(cx);
+                                    cx.stop_propagation();
+                                  }
                                 })
                                 .child(
                                   h_flex()
@@ -4397,6 +4564,30 @@ export default class Kanban extends View {
                         ),
                     )
                     .when(tagCounts.length === 0, (el) => el.child(div().flex_1()))
+                    .when(showInlineBatchUndo && this.undoStack.length > 0, (el) =>
+                      el.child(
+                        cardPillBtn(
+                          t,
+                          "kb-batch-undo",
+                          tr(lang, "undoBtn"),
+                          `${extLabel} · ${tr(lang, "undoTip")}`,
+                          (_e, cx) => this.undoLastChange(cx),
+                          { kind: "ghost", h: 22, px: 7 },
+                        ),
+                      ),
+                    )
+                    .when(showInlineBatchUndo && this.redoStack.length > 0, (el) =>
+                      el.child(
+                        cardPillBtn(
+                          t,
+                          "kb-batch-redo",
+                          tr(lang, "redoBtn"),
+                          `${extLabel} · ${tr(lang, "redoTip")}`,
+                          (_e, cx) => this.redoLastChange(cx),
+                          { kind: "ghost", h: 22, px: 7 },
+                        ),
+                      ),
+                    )
                     .child(
                       ghostIconBtn(
                         t,
@@ -4533,6 +4724,30 @@ export default class Kanban extends View {
                         },
                       ),
                     )
+                    .when(showInlineBatchUndo && this.undoStack.length > 0, (el) =>
+                      el.child(
+                        cardPillBtn(
+                          t,
+                          "kb-batch-undo",
+                          tr(lang, "undoBtn"),
+                          `${extLabel} · ${tr(lang, "undoTip")}`,
+                          (_e, cx) => this.undoLastChange(cx),
+                          { kind: "ghost", h: 22, px: 7 },
+                        ),
+                      ),
+                    )
+                    .when(showInlineBatchUndo && this.redoStack.length > 0, (el) =>
+                      el.child(
+                        cardPillBtn(
+                          t,
+                          "kb-batch-redo",
+                          tr(lang, "redoBtn"),
+                          `${extLabel} · ${tr(lang, "redoTip")}`,
+                          (_e, cx) => this.redoLastChange(cx),
+                          { kind: "ghost", h: 22, px: 7 },
+                        ),
+                      ),
+                    )
                     .child(
                       ghostIconBtn(
                         t,
@@ -4617,14 +4832,14 @@ export default class Kanban extends View {
           .w_full()
           .flex_none()
           .overflow_hidden()
-          .h(ext ? 32 : 0)
-          .opacity(ext ? 1 : 0)
+          .h(showStandaloneUndoBanner ? 32 : 0)
+          .opacity(showStandaloneUndoBanner ? 1 : 0)
           .when(smooth, (el) =>
             el
               .spring("height", { response: 220, damping: 1 })
               .spring("opacity", { response: 160, damping: 1 }),
           )
-          .when(Boolean(ext), (inner) =>
+          .when(showStandaloneUndoBanner, (inner) =>
             inner.child(
               h_flex()
                 .id("kb-external-notice")

@@ -93,6 +93,36 @@ export function toggleTagInList(tags, tag) {
   return [...list, cleanTag];
 }
 
+export function toggleArchiveTagQuery(currentQuery, tag) {
+  const cleanTag = normalizeTags([tag])[0] ?? "";
+  if (!cleanTag) return String(currentQuery ?? "");
+  const token = `#${cleanTag}`;
+  if (String(currentQuery ?? "").trim().toLowerCase() === token.toLowerCase()) return "";
+  return token;
+}
+
+export function resolveEditorCreateDefaults({
+  scope = "all",
+  activeSpaceId = "",
+  priority = "all",
+  tag = "",
+  initialPriority = "",
+  initialTags = [],
+} = {}) {
+  const resolvedPriority = VALID_PRIORITIES.has(initialPriority)
+    ? initialPriority
+    : VALID_PRIORITIES.has(priority)
+      ? priority
+      : "medium";
+  const spaceId =
+    scope === "space" && typeof activeSpaceId === "string" && activeSpaceId.trim() ? activeSpaceId.trim() : "";
+  const tags = normalizeTags([
+    ...(typeof tag === "string" && tag.trim() ? [tag] : []),
+    ...(Array.isArray(initialTags) ? initialTags : []),
+  ]);
+  return { priority: resolvedPriority, spaceId, tags };
+}
+
 export function collectTagCounts(tasks) {
   const counts = new Map();
   for (const task of Array.isArray(tasks) ? tasks : []) {
@@ -104,6 +134,27 @@ export function collectTagCounts(tasks) {
     }
   }
   return [...counts.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+}
+
+export function orderTasksByBoardColumns(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const ordered = [];
+  for (const col of COLUMNS) {
+    for (const task of list) {
+      if (task && typeof task === "object" && task.column === col.key) ordered.push(task);
+    }
+  }
+  return ordered;
+}
+
+export function stepQuickLookTask(tasks, currentTaskId, delta = 0) {
+  const ordered = orderTasksByBoardColumns(tasks);
+  if (ordered.length === 0) return { taskId: null, index: -1, total: 0 };
+  const curIdx = ordered.findIndex((task) => task.id === currentTaskId);
+  if (curIdx === -1) return { taskId: ordered[0].id, index: 0, total: ordered.length };
+  const step = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+  const nextIdx = Math.max(0, Math.min(ordered.length - 1, curIdx + step));
+  return { taskId: ordered[nextIdx].id, index: nextIdx, total: ordered.length };
 }
 
 export function moveBoardSelection(columnsCards, currentTaskId, direction) {
@@ -418,7 +469,7 @@ export function computeCardMenuHeight({ task, live } = {}) {
       Number(task?.column === "in_progress" && live?.status === "done") +
       Number(task?.column === "in_review" && live?.status === "done");
   const operationRows =
-    5 +
+    6 +
     Number(task?.column === "in_progress" || task?.column === "in_review") +
     Number(!isDoneCol) +
     Number(Boolean(task?.tabName));
@@ -613,6 +664,59 @@ export function batchMoveTasks(data, taskIds, targetCol, now = Date.now()) {
   }
   data.tasks.push(...movedTasks);
   return { movedIds: movedTasks.map((task) => task.id), blockedIds, skippedIds, changed: true };
+}
+
+export function resolveBatchSelectionAfterMove(selectedIds, { movedIds = [], blockedIds = [] } = {}) {
+  const dedupe = (ids) => {
+    const source = ids instanceof Set ? [...ids] : Array.isArray(ids) ? ids : [];
+    const seen = new Set();
+    const result = [];
+    for (const id of source) {
+      if (typeof id !== "string" || id.length === 0 || seen.has(id)) continue;
+      seen.add(id);
+      result.push(id);
+    }
+    return result;
+  };
+  const blocked = dedupe(blockedIds);
+  if (blocked.length > 0) return blocked;
+  if (dedupe(movedIds).length > 0) return [];
+  return dedupe(selectedIds);
+}
+
+export function batchStepTasks(data, taskIds, delta, now = Date.now()) {
+  const step = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+  if (!data || !Array.isArray(data.tasks) || step === 0) {
+    return { movedIds: [], blockedIds: [], boundaryIds: [], changed: false };
+  }
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).filter((id) => typeof id === "string"));
+  if (idSet.size === 0) {
+    return { movedIds: [], blockedIds: [], boundaryIds: [], changed: false };
+  }
+  const colIndexByKey = new Map(COLUMNS.map((c, idx) => [c.key, idx]));
+  const byId = new Map(data.tasks.map((task) => [task.id, task]));
+  const moves = [];
+  const blockedIds = [];
+  const boundaryIds = [];
+  for (const task of data.tasks) {
+    if (!task || !idSet.has(task.id)) continue;
+    const curIdx = colIndexByKey.get(task.column) ?? 0;
+    const targetCol = COLUMNS[curIdx + step]?.key ?? null;
+    if (!targetCol) boundaryIds.push(task.id);
+    else if (targetCol === "in_progress" && unmetDepsOf(task, byId).length > 0) blockedIds.push(task.id);
+    else moves.push({ task, targetCol });
+  }
+  if (moves.length === 0) {
+    return { movedIds: [], blockedIds, boundaryIds, changed: false };
+  }
+  const movedIdSet = new Set(moves.map((m) => m.task.id));
+  data.tasks = data.tasks.filter((task) => !movedIdSet.has(task.id));
+  for (const { task, targetCol } of moves) {
+    task.column = targetCol;
+    task.updatedAt = now;
+  }
+  data.tasks.push(...moves.map((m) => m.task));
+  return { movedIds: moves.map((m) => m.task.id), blockedIds, boundaryIds, changed: true };
 }
 
 export function batchArchiveTasks(data, taskIds, now = Date.now()) {
@@ -855,6 +959,11 @@ export function filterTasks(tasks, { scope = "all", activeSpaceId = "", priority
     }
     return true;
   });
+}
+
+export function isTaskVisibleUnderFilters(task, filters = {}) {
+  if (!task || typeof task !== "object") return false;
+  return filterTasks([task], filters).length === 1;
 }
 
 export function archiveDoneTasks(data, now = Date.now()) {
