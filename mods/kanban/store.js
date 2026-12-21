@@ -62,7 +62,14 @@ export function normalizeTask(raw) {
   const priority = VALID_PRIORITIES.has(raw.priority) ? raw.priority : "medium";
   const role = typeof raw.role === "string" && raw.role.trim() ? raw.role.trim() : "shell";
   const dependsOn = Array.isArray(raw.dependsOn)
-    ? [...new Set(raw.dependsOn.filter((x) => typeof x === "string" && x.trim() && x.trim() !== id))]
+    ? [
+        ...new Set(
+          raw.dependsOn
+            .filter((x) => typeof x === "string")
+            .map((x) => x.trim())
+            .filter((x) => x && x !== id),
+        ),
+      ]
     : [];
   return {
     id,
@@ -92,7 +99,9 @@ export function normalizeStore(parsed) {
     const m = /^T-(\d+)$/.exec(t.id);
     if (m) maxNum = Math.max(maxNum, Number(m[1]));
   }
-  const nextSeq = Math.max(Number(parsed.nextSeq) || 1, maxNum + 1);
+  const rawSeq = Number(parsed.nextSeq);
+  const parsedSeq = Number.isFinite(rawSeq) && rawSeq >= 1 ? Math.floor(rawSeq) : 1;
+  const nextSeq = Math.max(parsedSeq, maxNum + 1);
   sanitizeDependencies(tasks);
   return { version: 2, nextSeq, tasks, archived };
 }
@@ -439,6 +448,7 @@ export function computeHeaderLayout(
   const full = {
     compactMain: false,
     compactNewTask: false,
+    hideScope: false,
     searchWidth: searchActive ? 204 : 156,
     spaceMaxWidth: hasSpaceBadge ? 230 : 168,
     gap: 8,
@@ -447,10 +457,21 @@ export function computeHeaderLayout(
     return full;
   }
   const isZh = lang === "zh";
+  if (logicalWidth < (isZh ? 850 : 780)) {
+    return {
+      compactMain: true,
+      compactNewTask: true,
+      hideScope: true,
+      searchWidth: searchActive ? 112 : 84,
+      spaceMaxWidth: hasSpaceBadge ? 124 : 98,
+      gap: 5,
+    };
+  }
   if (logicalWidth < (isZh ? 1000 : 930)) {
     return {
       compactMain: true,
       compactNewTask: true,
+      hideScope: false,
       searchWidth: searchActive ? 124 : 96,
       spaceMaxWidth: hasSpaceBadge ? 144 : 116,
       gap: 6,
@@ -460,6 +481,7 @@ export function computeHeaderLayout(
     return {
       compactMain: true,
       compactNewTask: false,
+      hideScope: false,
       searchWidth: searchActive ? 144 : 110,
       spaceMaxWidth: hasSpaceBadge ? 170 : 132,
       gap: 7,
@@ -469,6 +491,7 @@ export function computeHeaderLayout(
     return {
       compactMain: false,
       compactNewTask: false,
+      hideScope: false,
       searchWidth: searchActive ? 172 : 132,
       spaceMaxWidth: hasSpaceBadge ? 196 : 148,
       gap: 8,
@@ -509,8 +532,19 @@ export function archiveDoneTasks(data, now = Date.now()) {
   return doneList.length;
 }
 
+function sliceGraphemes(text, maxGraphemes, useSegmenter = true) {
+  const clean = String(text ?? "");
+  const limit = Math.max(0, Math.floor(Number(maxGraphemes) || 0));
+  if (!clean || limit === 0) return "";
+  const units =
+    useSegmenter && typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+      ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(clean), (seg) => seg.segment)
+      : Array.from(clean);
+  return units.slice(0, limit).join("");
+}
+
 export function buildTabName(task) {
-  const short = task.title.replace(/\s+/g, " ").trim().slice(0, 28);
+  const short = sliceGraphemes(task.title.replace(/\s+/g, " ").trim(), 28);
   return `${task.id} ${short}`;
 }
 
@@ -553,7 +587,7 @@ export function pickDefaultReviewer(executors, builderRole) {
 }
 
 export function buildReviewTabName(task) {
-  const shortTitle = String(task.title ?? "").replace(/\s+/g, " ").trim().slice(0, 22);
+  const shortTitle = sliceGraphemes(String(task.title ?? "").replace(/\s+/g, " ").trim(), 22);
   return `${task.id} [Review] ${shortTitle}`;
 }
 

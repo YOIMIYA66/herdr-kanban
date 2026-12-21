@@ -362,6 +362,8 @@ export function segmented(t, id, items, opts = {}) {
               .h(itemH)
               .rounded(thumbRadius)
               .bg(t.raised)
+              .border(1)
+              .border_color(t.border)
               .shadow_2xs()
               .opacity(activeIdx >= 0 ? 1 : 0)
               .when(smooth, (el) =>

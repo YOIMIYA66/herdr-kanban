@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay } from "herdr";
 import { tr } from "./i18n.js";
 import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, truncateGraphemes } from "./store.js";
-import { STATUS_META, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
+import { STATUS_META, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
@@ -22,7 +22,8 @@ export function renderCardMenu(view, t) {
   const padBottom = Number(p.padBottom ?? 16);
   const divider = () => div().h(1).my(3).mx(6).bg(t.border);
   const rows = [];
-  const addRow = (id, iconPath, label, onClick, color = t.muted) => rows.push({ id, iconPath, label, onClick, color });
+  const addRow = (id, iconPath, label, onClick, color = t.muted, tooltipText = "") =>
+    rows.push({ id, iconPath, label, onClick, color, tooltipText });
   const pill = (id, label, active, onClick, color = null) =>
     h_flex()
       .id(id)
@@ -76,6 +77,7 @@ export function renderCardMenu(view, t) {
       .text_size(12)
       .text_color(focused && r.color === t.muted ? t.foreground : r.color)
       .cursor_pointer()
+      .when(Boolean(r.tooltipText), (el) => el.tooltip(r.tooltipText))
       .hover((s) => s.bg(t.hover).text_color(r.color === t.muted ? t.foreground : r.color))
       .active((s) => s.bg(t.selected))
       .on_hover((hovered, cx) => {
@@ -103,9 +105,10 @@ export function renderCardMenu(view, t) {
   }
   if (!isDoneCol && live?.status === "blocked" && Boolean(live.address)) {
     addRow(`kb-menu-peek-${task.id}`, null, tr(lang, "peekTerminal"), () => {
+      view.skipBoardRefocusOnClose = true;
       run("terminal.peek", { terminal: live.address });
       closeOverlay(p.overlay);
-    }, t.blocked);
+    }, t.blocked, tr(lang, "peekTip"));
   }
   if (task.column === "in_progress" && live?.status === "done") {
     addRow(`kb-menu-review-${task.id}`, null, tr(lang, "moveToReview"), (_e, cx) => {
@@ -130,11 +133,13 @@ export function renderCardMenu(view, t) {
   }
   const runtimeCount = rows.length;
   addRow("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
+    view.skipBoardRefocusOnClose = true;
     closeOverlay(p.overlay);
     view.openQuickLook(task);
-  });
+  }, t.muted, tr(lang, "quickLookTip"));
   if (task.column === "in_progress" || task.column === "in_review") {
     addRow("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
+      view.skipBoardRefocusOnClose = true;
       closeOverlay(p.overlay);
       view.openHandoff(task);
     });
@@ -145,6 +150,7 @@ export function renderCardMenu(view, t) {
     });
   }
   addRow("kb-menu-edit", "mods/workspace-chrome/square-pen.svg", tr(lang, "editTaskMenu"), () => {
+    view.skipBoardRefocusOnClose = true;
     closeOverlay(p.overlay);
     view.openEditor(task, "", view.allTasks);
   });
@@ -285,7 +291,10 @@ export function renderCardMenu(view, t) {
                       `kb-menu-prio-${task.id}-${prio.key}`,
                       tr(lang, priorityLabelKeys[prio.key]),
                       task.priority === prio.key,
-                      (_e, cx) => view.setCardMenuPriority(cx, task, prio.key),
+                      (_e, cx) => {
+                        if (task.priority === prio.key) return;
+                        view.setCardMenuPriority(cx, task, prio.key);
+                      },
                       t[prio.token],
                     ),
                   ),
@@ -299,6 +308,7 @@ export function renderCardMenu(view, t) {
 }
 
 export function renderArchive(view, t, cx) {
+  view.syncIfStale(cx);
   const lang = getLang();
   const p = props() ?? {};
   const archived = Array.isArray(view.store.archived) ? view.store.archived : [];
@@ -480,11 +490,13 @@ export function renderHandoff(view, t, cx) {
 }
 
 export function renderQuickLook(view, t, cx) {
+  view.syncIfStale(cx);
   const lang = getLang();
   const p = props() ?? {};
   const tasks = view.store.tasks.length > 0 ? view.store.tasks : view.allTasks;
   const task = tasks.find((candidate) => candidate.id === view.qlTaskId) ?? null;
   const byId = new Map(tasks.map((candidate) => [candidate.id, candidate]));
+  const unmet = task ? unmetDepsOf(task, byId) : [];
   const live = task
     ? matchLiveTask(task, agents(), panes(), new Map(terminals().map((terminal) => [terminal.address, terminal])), spaces())
     : null;
@@ -492,8 +504,8 @@ export function renderQuickLook(view, t, cx) {
   const isDoneCol = task?.column === "done";
   const stMeta = live?.status ? STATUS_META[live.status] : null;
   const close = () => closeOverlay(p.overlay);
-  const action = (id, label, onClick, kind = "ghost") =>
-    cardPillBtn(t, id, label, label, onClick, { kind, h: 25, px: 9 });
+  const action = (id, label, onClick, kind = "ghost", tooltip = label) =>
+    cardPillBtn(t, id, label, tooltip, onClick, { kind, h: 25, px: 9 });
   const depChip = (dep) =>
     sheetPill(
       t,
@@ -519,6 +531,7 @@ export function renderQuickLook(view, t, cx) {
         close();
         cx.stop_propagation();
       } else if (key === "e" && task) {
+        view.skipBoardRefocusOnClose = true;
         close();
         view.openEditor(task, "", tasks);
         cx.stop_propagation();
@@ -526,6 +539,7 @@ export function renderQuickLook(view, t, cx) {
         run("terminal.peek", { terminal: live.address });
         cx.stop_propagation();
       } else if (key === "r") {
+        view.load?.(cx);
         cx.notify();
         cx.stop_propagation();
       }
@@ -616,7 +630,7 @@ export function renderQuickLook(view, t, cx) {
                   h_flex()
                     .items_center()
                     .child(div().flex_1().child(sheetSectionLabel(t, tr(lang, "qlLiveTerminal"))))
-                    .child(action("kb-ql-refresh", "↻", (_e, cx) => cx.notify())),
+                    .child(action("kb-ql-refresh", "↻", (_e, cx) => { view.load?.(cx); cx.notify(); }, "ghost", tr(lang, "qlRefreshTerminal"))),
                 )
                 .when(tail === null, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalDetached"))))
                 .when(Array.isArray(tail) && tail.length === 0, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalEmpty"))))
@@ -653,13 +667,13 @@ export function renderQuickLook(view, t, cx) {
             .gap(5)
             .flex_wrap()
             .items_center()
-            .child(action("kb-ql-edit", tr(lang, "editTask"), () => { close(); view.openEditor(task, "", tasks); }))
+            .child(action("kb-ql-edit", tr(lang, "editTask"), () => { view.skipBoardRefocusOnClose = true; close(); view.openEditor(task, "", tasks); }))
             .child(action("kb-ql-copy", tr(lang, "copyPrompt"), (_e, cx) => {
               cx.write_to_clipboard(task.description?.trim() ? `${task.title}\n\n${task.description}` : task.title);
               notify({ title: tr(lang, "copiedClipboard"), level: "info" });
             }))
             .when(task.column === "in_progress" || task.column === "in_review", (footer) =>
-              footer.child(action("kb-ql-handoff", tr(lang, "handoffMenu"), () => { close(); view.openHandoff(task); }, "accent")),
+              footer.child(action("kb-ql-handoff", tr(lang, "handoffMenu"), () => { view.skipBoardRefocusOnClose = true; close(); view.openHandoff(task); }, "accent")),
             )
             .when(!isDoneCol, (footer) => footer.child(action("kb-ql-worktree", tr(lang, "worktreeMenu"), (_e, cx) => view.launchInWorktree(cx, task, p.overlay))))
             .child(div().flex_1())
@@ -667,12 +681,22 @@ export function renderQuickLook(view, t, cx) {
               footer
                 .child(action("kb-ql-send-esc", tr(lang, "qlSendEsc"), () => run("terminal.send_key", { keys: "escape", terminal: live.address }), "blocked"))
                 .child(action("kb-ql-send-enter", tr(lang, "qlSendEnter"), () => run("terminal.send_key", { keys: "enter", terminal: live.address }), "blocked"))
-                .child(action("kb-ql-peek", tr(lang, "peekBtn"), () => run("terminal.peek", { terminal: live.address }), "blocked")),
+                .child(action("kb-ql-peek", tr(lang, "peekBtn"), () => run("terminal.peek", { terminal: live.address }), "blocked", tr(lang, "peekTip"))),
             )
             .when(!isDoneCol, (footer) =>
-              footer.child(action("kb-ql-run", live ? tr(lang, "focusBtn") : tr(lang, "runBtn"), (_e, cx) => {
-                view.runOrFocusTask(cx, task, live, unmetDepsOf(task, byId), p.overlay);
-              }, "primary")),
+              footer.child(action(
+                "kb-ql-run",
+                live ? tr(lang, "focusBtn") : unmet.length > 0 ? tr(lang, "waitBtn") : task.runCount > 0 ? tr(lang, "rerunBtn") : tr(lang, "runBtn"),
+                (_e, cx) => {
+                  view.runOrFocusTask(cx, task, live, unmet, p.overlay);
+                },
+                live || unmet.length === 0 ? "primary" : "dim",
+                live
+                  ? tr(lang, "focusTip")
+                  : unmet.length > 0
+                    ? tr(lang, "waitTip", { deps: unmet.join(", ") })
+                    : tr(lang, task.description ? "runTipPrompt" : "runTip", { executor: executorLabel(task.role, view.executors, lang) }),
+              )),
             ),
         ),
     );
@@ -739,6 +763,7 @@ export function renderShortcuts(view, t) {
         { keys: ["c"], labelKey: "shortcutDensity" },
         { keys: ["Ctrl/⌘ + Z"], labelKey: "shortcutUndo" },
         { keys: ["Ctrl/⌘ + Shift + Z"], labelKey: "shortcutRedo" },
+        { keys: ["Ctrl/⌘ + Enter"], labelKey: "shortcutSubmitDialog" },
         { keys: ["?"], labelKey: "shortcutOpenShortcuts" },
       ],
     },
