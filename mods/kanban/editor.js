@@ -2,8 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Textarea } from "gpui-base";
 import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList } from "./store.js";
-import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
+import { COLUMNS, PRIORITIES, MAX_TASK_TAGS, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList } from "./store.js";
+import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderEditor(view, t, cx) {
   const lang = getLang();
@@ -12,8 +12,12 @@ export function renderEditor(view, t, cx) {
   const installedAgents = view.executors.filter((a) => a.installed);
   const selectedAgent = view.executors.find((a) => a.key === view.roleValue);
   const eligibleDeps = orderEligibleDependencies(view.allTasks, view.editingId, view.dependsOn);
-  const suggestedTags = collectTagCounts(view.allTasks).slice(0, 12);
-  const selectedTagKeys = new Set((view.tagsList ?? []).map((tag) => String(tag).toLowerCase()));
+  const activeTags = Array.isArray(view.tagsList) ? view.tagsList : [];
+  const selectedTagKeys = new Set(activeTags.map((tag) => String(tag).toLowerCase()));
+  const suggestedTags = collectTagCounts(view.allTasks)
+    .filter((entry) => !selectedTagKeys.has(entry.key))
+    .slice(0, 10);
+  const atTagLimit = activeTags.length >= MAX_TASK_TAGS;
 
   const sectionLabel = (text, hint = "") => sheetSectionLabel(t, text, hint);
   const pill = (id, label, active, onClick, activeColor = null, opts = {}) =>
@@ -175,7 +179,38 @@ export function renderEditor(view, t, cx) {
             ),
           ),
         )
-        .child(sectionLabel(tr(lang, "fieldTags"), tr(lang, "fieldTagsHint")))
+        .child(
+          h_flex()
+            .pt(12)
+            .pb(5)
+            .gap(8)
+            .items_center()
+            .justify_between()
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(8)
+                .items_center()
+                .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(tr(lang, "fieldTags")))
+                .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(tr(lang, "fieldTagsHint"))),
+            )
+            .child(
+              div()
+                .id("ed-tags-count")
+                .px(6)
+                .py(1)
+                .rounded(5)
+                .bg(t.background)
+                .border(1)
+                .border_color(atTagLimit ? t.working : activeTags.length > 0 ? t.accent : t.border)
+                .text_size(10)
+                .font_medium()
+                .text_color(atTagLimit ? t.working : activeTags.length > 0 ? t.accent : t.dim)
+                .flex_none()
+                .child(tr(lang, "tagCountBadge", { n: activeTags.length, max: MAX_TASK_TAGS })),
+            ),
+        )
         .child(
           Input.new(view.tagsInput)
             .h(32)
@@ -187,29 +222,72 @@ export function renderEditor(view, t, cx) {
             .text_size(12)
             .text_color(t.foreground),
         )
+        .when(activeTags.length > 0, (el) =>
+          el.child(
+            h_flex()
+              .id("ed-active-tags")
+              .pt(6)
+              .gap(5)
+              .flex_wrap()
+              .children(
+                activeTags.map((tag) =>
+                  tagPill(t, `ed-active-tag-${tag.toLowerCase()}`, tag, {
+                    active: true,
+                    removable: true,
+                    h: 22,
+                    px: 7,
+                    maxW: 164,
+                    textSize: 11,
+                    radius: 6,
+                    tooltip: tr(lang, "editorTagRemoveTip", { tag }),
+                    onClick: (_e, cx) => {
+                      view.tagsList = toggleTagInList(view.tagsList ?? [], tag);
+                      view.tagsText = view.tagsList.join(", ");
+                      view.tagsInput?.set_value(view.tagsText);
+                      cx.notify();
+                    },
+                  }),
+                ),
+              ),
+          ),
+        )
         .when(suggestedTags.length > 0, (el) =>
           el.child(
             h_flex()
               .pt(6)
               .gap(5)
+              .items_center()
               .flex_wrap()
+              .child(
+                div()
+                  .text_size(10)
+                  .text_color(t.dim)
+                  .pr(2)
+                  .flex_none()
+                  .child(tr(lang, "editorTagSuggestLabel")),
+              )
               .children(
-                suggestedTags.map((entry) => {
-                  const active = selectedTagKeys.has(entry.key);
-                  return pill(
-                    `ed-tag-${entry.key}`,
-                    `#${entry.tag}`,
-                    active,
-                    (_e, cx) => {
+                suggestedTags.map((entry) =>
+                  tagPill(t, `ed-tag-${entry.key}`, entry.tag, {
+                    active: false,
+                    disabled: atTagLimit,
+                    count: entry.count,
+                    h: 22,
+                    px: 7,
+                    maxW: 156,
+                    textSize: 10.5,
+                    radius: 6,
+                    bg: t.background,
+                    tooltip: `#${entry.tag} (${entry.count})`,
+                    onClick: (_e, cx) => {
+                      if (atTagLimit) return;
                       view.tagsList = toggleTagInList(view.tagsList ?? [], entry.tag);
                       view.tagsText = view.tagsList.join(", ");
                       view.tagsInput?.set_value(view.tagsText);
                       cx.notify();
                     },
-                    t.accent,
-                    { maxW: 160, tooltip: `#${entry.tag} (${entry.count})` },
-                  );
-                }),
+                  }),
+                ),
               ),
           ),
         )

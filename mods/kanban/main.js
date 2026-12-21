@@ -75,13 +75,21 @@ import {
   computeCardMenuHeight,
   normalizeTags,
   parseTagsInput,
+  parseQuickAddInput,
   collectTagCounts,
   isColumnSortedByPriority,
   sortColumnByPriority,
   computeRangeSelection,
+  computeColumnSelectionState,
   batchMoveTasks,
+  batchSetPriority,
+  batchAddTag,
+  batchRemoveTag,
   batchArchiveTasks,
   batchDeleteTasks,
+  shouldShowFilterStrip,
+  normalizeHeaderWidth,
+  computeBatchBarLayout,
 } from "./store.js";
 import {
   REV_KEY,
@@ -128,6 +136,7 @@ import {
   mutateStore,
   ghostIconBtn,
   cardPillBtn,
+  tagPill,
 } from "./ui.js";
 import { renderHeader, renderSpacePicker, renderTerminalsBar, renderPaneHeader } from "./chrome.js";
 import { renderEditor, renderAiPlanner } from "./editor.js";
@@ -163,6 +172,7 @@ export default class Kanban extends View {
     this.confirmDeleteTimer = null;
     this.confirmClearArchiveTimer = null;
     this.confirmBatchDeleteTimer = null;
+    this.batchTagFocusTimer = null;
     this.focusBoardTimer = null;
     this.focusSearchTimer = null;
     this.clearSearchTimer = null;
@@ -235,6 +245,7 @@ export default class Kanban extends View {
       this.handoffRole = pickDefaultReviewer(this.executors, this.handoffTask?.role)?.key ?? "";
       this.handoffOpenChanges = true;
       this.handoffNote = "";
+      this.handoffFocused = false;
       this.handoffBusy = false;
       this.handoffInput = InputState.new({ value: "", placeholder: tr(lang, "handoffNotePlaceholder") });
       this.handoffInput.on("change", (_e, cx) => {
@@ -242,8 +253,12 @@ export default class Kanban extends View {
         cx.notify();
       });
       this.handoffInput.on("submit", (_e, cx) => this.startHandoff(cx));
+      this.handoffInput.on("focus", (_e, cx) => { this.handoffFocused = true; cx.notify(); });
+      this.handoffInput.on("blur", (_e, cx) => { this.handoffFocused = false; cx.notify(); });
       this.handle = cx.focus_handle();
-      cx.timer.after(80, () => this.handoffInput?.focus());
+      cx.timer.after(80, () => {
+        if (!this.disposed) this.handoffInput?.focus();
+      });
       if (!checking() && this.executors.filter((a) => a.installed && a.key !== "shell").length === 0) {
         this.refreshExecutors(cx, activeMachine);
       }
@@ -253,6 +268,7 @@ export default class Kanban extends View {
     if (this.role === "archive") {
       const lang = getLang();
       this.archiveQuery = "";
+      this.archiveSearchFocused = false;
       this.archiveBusy = false;
       this.confirmClearArchive = false;
       this.archiveSearchInput = InputState.new({ value: "", placeholder: tr(lang, "archiveSearchPlaceholder") });
@@ -260,6 +276,8 @@ export default class Kanban extends View {
         this.archiveQuery = this.archiveSearchInput.value();
         cx.notify();
       });
+      this.archiveSearchInput.on("focus", (_e, cx) => { this.archiveSearchFocused = true; cx.notify(); });
+      this.archiveSearchInput.on("blur", (_e, cx) => { this.archiveSearchFocused = false; cx.notify(); });
       this.handle = cx.focus_handle();
       this.handle.focus();
       if (!checking()) this.load(cx);
@@ -296,11 +314,15 @@ export default class Kanban extends View {
       this.titleText = existing?.title ?? String(p.initialTitle ?? "");
       this.descText = existing?.description ?? "";
       this.colValue = existing?.column ?? "todo";
-      this.prioValue = existing?.priority ?? "medium";
+      const validInitPrio = ["high", "medium", "low"].includes(p.initialPriority) ? p.initialPriority : null;
+      this.prioValue = existing?.priority ?? validInitPrio ?? "medium";
       this.roleValue = existing?.role ?? installedDefault;
       this.spaceIdValue = existing?.spaceId ?? "";
       this.dependsOn = Array.isArray(existing?.dependsOn) ? [...existing.dependsOn] : [];
-      const initialTags = existing ? normalizeTags(existing.tags) : normalizeTags([shared(TAG_KEY)]);
+      const seededTags = Array.isArray(p.initialTags) ? p.initialTags : [];
+      const initialTags = existing
+        ? normalizeTags(existing.tags)
+        : normalizeTags([shared(TAG_KEY), ...seededTags]);
       this.tagsList = initialTags;
       this.tagsText = initialTags.join(", ");
       this.hadLinkedTab = Boolean(existing?.tabName);
@@ -341,13 +363,20 @@ export default class Kanban extends View {
         this.tagsList = parseTagsInput(this.tagsText);
         cx.notify();
       });
-      this.tagsInput.on("submit", (_e, cx) => this.saveEditor(cx));
+      this.tagsInput.on("submit", (_e, cx) => {
+        this.tagsList = parseTagsInput(this.tagsInput.value());
+        this.tagsText = this.tagsList.join(", ");
+        this.tagsInput?.set_value(this.tagsText);
+        cx.notify();
+      });
       this.tagsInput.on("focus", (_e, cx) => { this.tagsFocused = true; cx.notify(); });
       this.tagsInput.on("blur", (_e, cx) => { this.tagsFocused = false; cx.notify(); });
 
       this.handle = cx.focus_handle();
       this.titleInput.focus();
-      cx.timer.after(100, () => this.titleInput?.focus());
+      cx.timer.after(100, () => {
+        if (!this.disposed) this.titleInput?.focus();
+      });
       if (!checking()) this.refreshExecutors(cx, activeMachine);
       return;
     }
@@ -386,7 +415,9 @@ export default class Kanban extends View {
       this.aiInput.on("blur", (_e, cx) => { this.aiFocused = false; cx.notify(); });
 
       this.handle = cx.focus_handle();
-      cx.timer.after(100, () => this.aiInput?.focus());
+      cx.timer.after(100, () => {
+        if (!this.disposed) this.aiInput?.focus();
+      });
       if (!checking()) this.refreshExecutors(cx, null);
       return;
     }
@@ -409,6 +440,7 @@ export default class Kanban extends View {
       this.tailCache = new Map();
       this.lastOpenFolderReq = shared(OPEN_FOLDER_REQ_KEY) ?? 0;
       this.pickingFolder = false;
+      this.boardRawWidth = 0;
       this.boardHandle = cx.focus_handle();
       this.selectedTaskId = null;
       this.hoveredCardId = null;
@@ -419,6 +451,9 @@ export default class Kanban extends View {
       this.sortBusy = false;
       this.batchBusy = false;
       this.confirmBatchDelete = false;
+      this.batchTagOpen = false;
+      this.batchTagFocused = false;
+      this.batchTagInputs = null;
       this.colScrollHandles = checking()
         ? null
         : Object.fromEntries(COLUMNS.map((c) => [c.key, ScrollHandle.new()]));
@@ -445,6 +480,22 @@ export default class Kanban extends View {
         inp.on("submit", (_e, cx) => this.submitQuickAdd(cx));
         inp.on("focus", (_e, cx) => { this.quickAddFocused = true; cx.notify(); });
         inp.on("blur", (_e, cx) => { this.quickAddFocused = false; cx.notify(); });
+      }
+      this.batchTagInputs = {
+        en: InputState.new({ value: "", placeholder: tr("en", "batchTagPlaceholder") }),
+        zh: InputState.new({ value: "", placeholder: tr("zh", "batchTagPlaceholder") }),
+      };
+      for (const k of ["en", "zh"]) {
+        const inp = this.batchTagInputs[k];
+        inp.on("change", (_e, cx) => {
+          const val = inp.value();
+          const other = this.batchTagInputs?.[k === "en" ? "zh" : "en"];
+          if (other && other.value() !== val) other.set_value(val);
+          cx.notify();
+        });
+        inp.on("submit", (_e, cx) => this.submitBatchTagInput(cx));
+        inp.on("focus", (_e, cx) => { this.batchTagFocused = true; cx.notify(); });
+        inp.on("blur", (_e, cx) => { this.batchTagFocused = false; cx.notify(); });
       }
 
       this.load(cx);
@@ -514,6 +565,10 @@ export default class Kanban extends View {
     try { this.confirmBatchDeleteTimer?.cancel?.(); } catch {}
     this.confirmBatchDeleteTimer = null;
     this.confirmBatchDelete = false;
+    try { this.batchTagFocusTimer?.cancel?.(); } catch {}
+    this.batchTagFocusTimer = null;
+    this.batchTagOpen = false;
+    this.batchTagFocused = false;
     this.selectedIds?.clear?.();
     this.selectMode = false;
     this.selectionAnchorId = null;
@@ -536,10 +591,10 @@ export default class Kanban extends View {
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
-    for (const ref of ["quickAddInputs", "searchInputs", "titleInput", "descInput", "tagsInput", "aiInput", "handoffInput", "archiveSearchInput"]) {
+    for (const ref of ["quickAddInputs", "batchTagInputs", "searchInputs", "titleInput", "descInput", "tagsInput", "aiInput", "handoffInput", "archiveSearchInput"]) {
       const holder = this[ref];
       if (!holder) continue;
-      const list = ref === "quickAddInputs" || ref === "searchInputs" ? Object.values(holder) : [holder];
+      const list = ref === "quickAddInputs" || ref === "batchTagInputs" || ref === "searchInputs" ? Object.values(holder) : [holder];
       for (const inp of list) {
         try { inp.release(); } catch {}
       }
@@ -983,14 +1038,18 @@ export default class Kanban extends View {
   submitQuickAdd(cx) {
     if (this.quickAddSaving) return;
     const lang = getLang();
-    const title = String(this.activeQuickAddInput()?.value() ?? "").replace(/\s+/g, " ").trim();
+    const raw = String(this.activeQuickAddInput()?.value() ?? "");
+    const parsed = parseQuickAddInput(raw);
+    const title = parsed.title;
     if (!title) return;
 
     const scopeIsSpace = shared(SCOPE_KEY) === "space";
     const activeSpace = scopeIsSpace ? (spaces().find((s) => s.active) ?? null) : null;
     const activePrio = shared(PRIO_KEY);
-    const priority = ["high", "medium", "low"].includes(activePrio) ? activePrio : "medium";
+    const fallbackPriority = ["high", "medium", "low"].includes(activePrio) ? activePrio : "medium";
+    const priority = parsed.priority ?? fallbackPriority;
     const activeTag = normalizeTags([shared(TAG_KEY)])[0] ?? "";
+    const tags = normalizeTags([...(activeTag ? [activeTag] : []), ...parsed.tags]);
     const role = this.executors.find((a) => a.installed)?.key ?? "shell";
     const boundFolder = activeSpace ? spaceFolderOf(activeSpace, panes()) : "";
 
@@ -1014,7 +1073,7 @@ export default class Kanban extends View {
             spaceName: activeSpace ? activeSpace.name : "",
             folder: boundFolder,
             dependsOn: [],
-            tags: activeTag ? [activeTag] : [],
+            tags,
             tabName: "",
             runCount: 0,
             createdAt: now,
@@ -1035,8 +1094,12 @@ export default class Kanban extends View {
 
   openQuickAddEditor(cx) {
     const draft = String(this.activeQuickAddInput()?.value() ?? "").trim();
+    const parsed = parseQuickAddInput(draft);
     this.closeQuickAdd();
-    this.openEditor(null, draft);
+    this.openEditor(null, parsed.title, null, {
+      initialTags: parsed.tags,
+      initialPriority: parsed.priority,
+    });
     cx.notify();
   }
 
@@ -1119,16 +1182,18 @@ export default class Kanban extends View {
     openOverlay({ mod: "kanban", kind: "dialog", width: 540, height: 470, props: { role: "archive" } });
   }
 
-  openEditor(task = null, initialTitle = "", allTasks = null) {
+  openEditor(task = null, initialTitle = "", allTasks = null, extra = null) {
     openOverlay({
       mod: "kanban",
       kind: "dialog",
       width: 540,
-      height: task ? 648 : 616,
+      height: task ? 664 : 636,
       props: {
         role: "editor",
         task,
         initialTitle,
+        initialTags: Array.isArray(extra?.initialTags) ? extra.initialTags : [],
+        initialPriority: typeof extra?.initialPriority === "string" ? extra.initialPriority : "",
         allTasks: Array.isArray(allTasks) ? allTasks : this.store.tasks,
         executors: this.executors,
       },
@@ -1150,7 +1215,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 460,
-      height: 668,
+      height: 684,
       props: { role: "shortcuts" },
     });
   }
@@ -1330,13 +1395,71 @@ export default class Kanban extends View {
     this.confirmBatchDelete = false;
   }
 
+  activeBatchTagInput() {
+    return this.batchTagInputs?.[getLang()] ?? this.batchTagInputs?.en ?? null;
+  }
+
+  clearBatchTagDraft() {
+    for (const inp of Object.values(this.batchTagInputs ?? {})) {
+      try { inp.set_value(""); } catch {}
+    }
+  }
+
+  openBatchTagMode(cx) {
+    if (this.selectedIds.size === 0) return;
+    this.resetBatchDeleteConfirm();
+    this.batchTagOpen = true;
+    cx?.notify?.();
+    if (!checking()) {
+      try { this.batchTagFocusTimer?.cancel?.(); } catch {}
+      this.batchTagFocusTimer = cx?.timer?.after?.(24, () => {
+        this.batchTagFocusTimer = null;
+        if (!this.disposed && this.batchTagOpen) this.activeBatchTagInput()?.focus();
+      }) ?? null;
+    }
+  }
+
+  closeBatchTagMode(cx = null, refocusBoard = false) {
+    try { this.batchTagFocusTimer?.cancel?.(); } catch {}
+    this.batchTagFocusTimer = null;
+    this.batchTagOpen = false;
+    this.batchTagFocused = false;
+    if (refocusBoard && !this.disposed) this.boardHandle?.focus();
+    if (cx && !this.disposed) cx.notify();
+  }
+
+  submitBatchTagInput(cx) {
+    const raw = String(this.activeBatchTagInput()?.value() ?? "").trim();
+    const clean = normalizeTags([raw])[0] ?? "";
+    if (!clean || this.selectedIds.size === 0) return;
+    this.batchAddTagSelected(cx, clean, true);
+  }
+
   clearMultiSelection(cx = null) {
     this.selectedIds?.clear?.();
     this.selectMode = false;
     this.selectionAnchorId = null;
     this.selectionAnchorCol = null;
     this.resetBatchDeleteConfirm();
+    this.closeBatchTagMode(null, false);
+    this.clearBatchTagDraft();
     if (cx && !this.disposed) cx.notify();
+  }
+
+  toggleColumnSelection(cx, colCards) {
+    const list = Array.isArray(colCards) ? colCards : [];
+    if (list.length === 0) return;
+    this.resetBatchDeleteConfirm();
+    const selState = computeColumnSelectionState(list, this.selectedIds);
+    if (selState.state === "all") {
+      for (const task of list) this.selectedIds.delete(task.id);
+    } else {
+      this.selectMode = true;
+      for (const task of list) this.selectedIds.add(task.id);
+      this.selectionAnchorId = list[0].id;
+      this.selectionAnchorCol = list[0].column;
+    }
+    cx?.notify?.();
   }
 
   toggleSelectMode(cx, seedTask = null) {
@@ -1449,6 +1572,103 @@ export default class Kanban extends View {
         }
         if (updated && result.changed) {
           this.clearMultiSelection();
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+          if (!this.disposed) cx.notify();
+        } else if (!this.disposed) {
+          cx.notify();
+        }
+      } finally {
+        this.batchBusy = false;
+      }
+    });
+  }
+
+  batchSetPrioritySelected(cx, priority) {
+    if (this.batchBusy || this.selectedIds.size === 0) return;
+    const ids = [...this.selectedIds];
+    this.batchBusy = true;
+    this.resetBatchDeleteConfirm();
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      try {
+        let result = { updatedIds: [], skippedIds: [], changed: false };
+        const meta = { kind: "batch_priority", count: 0 };
+        const updated = await mutateStore((data) => {
+          result = batchSetPriority(data, ids, priority);
+          meta.count = result.updatedIds.length;
+          return result.changed;
+        }, lang, meta);
+        if (updated && result.changed) {
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+          if (!this.disposed) cx.notify();
+        } else if (!this.disposed) {
+          cx.notify();
+        }
+      } finally {
+        this.batchBusy = false;
+      }
+    });
+  }
+
+  batchAddTagSelected(cx, rawTag, clearDraft = false) {
+    if (this.batchBusy || this.selectedIds.size === 0) return;
+    const clean = normalizeTags([rawTag])[0] ?? "";
+    if (!clean) return;
+    const ids = [...this.selectedIds];
+    this.batchBusy = true;
+    this.resetBatchDeleteConfirm();
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      try {
+        let result = { updatedIds: [], skippedIds: [], limitIds: [], tag: clean, changed: false };
+        const meta = { kind: "batch_tag", count: 0 };
+        const updated = await mutateStore((data) => {
+          result = batchAddTag(data, ids, clean);
+          meta.count = result.updatedIds.length;
+          return result.changed;
+        }, lang, meta);
+        if (result.limitIds.length > 0) {
+          notify({
+            title: tr(lang, "batchTagLimitTitle"),
+            body: trCount(lang, result.limitIds.length, "batchTagLimitBodyOne", "batchTagLimitBody", {
+              count: result.limitIds.length,
+              ids: result.limitIds.join(", "),
+            }),
+            level: "warning",
+          });
+        }
+        if (updated && result.changed) {
+          if (clearDraft) this.clearBatchTagDraft();
+          this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
+          if (!this.disposed) cx.notify();
+        } else {
+          if (updated && clearDraft) this.clearBatchTagDraft();
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.batchBusy = false;
+      }
+    });
+  }
+
+  batchRemoveTagSelected(cx, rawTag) {
+    if (this.batchBusy || this.selectedIds.size === 0) return;
+    const clean = normalizeTags([rawTag])[0] ?? "";
+    if (!clean) return;
+    const ids = [...this.selectedIds];
+    this.batchBusy = true;
+    this.resetBatchDeleteConfirm();
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      try {
+        let result = { updatedIds: [], skippedIds: [], tag: clean, changed: false };
+        const meta = { kind: "batch_untag", count: 0 };
+        const updated = await mutateStore((data) => {
+          result = batchRemoveTag(data, ids, clean);
+          meta.count = result.updatedIds.length;
+          return result.changed;
+        }, lang, meta);
+        if (updated && result.changed) {
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
           if (!this.disposed) cx.notify();
         } else if (!this.disposed) {
@@ -1659,13 +1879,6 @@ export default class Kanban extends View {
     }
     try { this.confirmClearArchiveTimer?.cancel?.(); } catch {}
     this.confirmClearArchiveTimer = null;
-    try { this.confirmBatchDeleteTimer?.cancel?.(); } catch {}
-    this.confirmBatchDeleteTimer = null;
-    this.confirmBatchDelete = false;
-    this.selectedIds?.clear?.();
-    this.selectMode = false;
-    this.selectionAnchorId = null;
-    this.selectionAnchorCol = null;
     this.archiveBusy = true;
     this.confirmClearArchive = false;
     const lang = getLang();
@@ -2429,9 +2642,27 @@ export default class Kanban extends View {
           .px(compact ? 10 : 12)
           .py(compact ? 7 : 10)
           .gap(compact ? 4 : 7)
-          .bg(isChecked || isFocused || (isSelected && live?.status !== "blocked") ? t.raised : t.surface)
+          .bg(
+            isChecked
+              ? t.selected
+              : isFocused || (isSelected && live?.status !== "blocked")
+                ? t.raised
+                : t.surface,
+          )
           .border(1)
-          .border_color(live?.status === "blocked" ? t.blocked : cardHighlighted ? t.accent : t.border)
+          .border_color(
+            live?.status === "blocked"
+              ? t.blocked
+              : isChecked
+                ? t.accent
+                : isSelected
+                  ? multiActive
+                    ? t.foreground
+                    : t.accent
+                  : isFocused
+                    ? t.accent
+                    : t.border,
+          )
           .when(multiActive, (el) => el.cursor_pointer())
           .when(!multiActive, (el) => el.cursor_grab())
           .when(smooth, (el) => el.spring("opacity", { response: 160, damping: 1 }))
@@ -2440,7 +2671,19 @@ export default class Kanban extends View {
           .when(cardHighlighted, (el) => el.shadow_xs())
           .when(!cardHighlighted && isHovered, (el) => el.shadow_2xs())
           .hover((s) =>
-            s.border_color(live?.status === "blocked" ? t.blocked : cardHighlighted ? t.accent : t.muted).bg(t.raised),
+            s
+              .border_color(
+                live?.status === "blocked"
+                  ? t.blocked
+                  : isChecked || isFocused
+                    ? t.accent
+                    : isSelected && multiActive
+                      ? t.foreground
+                      : cardHighlighted
+                        ? t.accent
+                        : t.muted,
+              )
+              .bg(isChecked ? t.selected : t.raised),
           )
           .on_hover((hovered, cx) => {
             const next = hovered ? task.id : this.hoveredCardId === task.id ? null : this.hoveredCardId;
@@ -2527,7 +2770,9 @@ export default class Kanban extends View {
                     .justify_center()
                     .bg(isChecked ? t.accent : t.background)
                     .border(1)
-                    .border_color(isChecked ? t.accent : t.muted)
+                    .border_color(isChecked || isSelected ? t.accent : t.muted)
+                    .hover((s) => s.border_color(t.accent))
+                    .active((s) => s.opacity(0.75))
                     .when(isChecked, (box) =>
                       box.child(svg("mods/workspace-chrome/check.svg").size(10).text_color(t.solid_foreground)),
                     ),
@@ -2589,46 +2834,38 @@ export default class Kanban extends View {
                   .child(task.title),
               ),
           )
-          // Row 2.5: Quiet clickable local tag pills (zero space when untagged)
+          // Row 2.5: Quiet single-line local tag pills (zero space when untagged)
           .when(tags.length > 0, (el) =>
             el.child(
               h_flex()
                 .gap(4)
                 .items_center()
-                .flex_wrap()
+                .overflow_hidden()
                 .children(
                   tags.slice(0, maxVisibleTags).map((tag) => {
                     const tagKey = tag.toLowerCase();
                     const isActiveTag = Boolean(activeTagKey && tagKey === activeTagKey);
-                    return h_flex()
-                      .id(`kb-card-tag-${task.id}-${tagKey}`)
-                      .h(compact ? 16 : 18)
-                      .px(5)
-                      .max_w(compact ? 76 : 96)
-                      .items_center()
-                      .rounded(4)
-                      .bg(isActiveTag ? t.raised : t.chrome)
-                      .border(1)
-                      .border_color(isActiveTag ? t.accent : t.border)
-                      .text_size(compact ? 9.5 : 10)
-                      .font_medium()
-                      .text_color(isActiveTag ? t.accent : t.muted)
-                      .cursor_pointer()
-                      .tooltip(tr(lang, "tagFilterTip", { tag }))
-                      .hover((s) => s.border_color(t.accent).text_color(t.foreground))
-                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                      .on_click((_e, cx) => {
+                    return tagPill(t, `kb-card-tag-${task.id}-${tagKey}`, tag, {
+                      active: isActiveTag,
+                      h: compact ? 16 : 18,
+                      px: 5,
+                      maxW: compact ? 74 : 88,
+                      textSize: compact ? 9.5 : 10,
+                      radius: 4,
+                      tooltip: tr(lang, "tagFilterTip", { tag }),
+                      onClick: (_e, cx) => {
                         cx.stop_propagation();
                         setShared(TAG_KEY, isActiveTag ? "" : tag);
                         cx.notify();
-                      })
-                      .child(div().min_w(0).truncate().child(`#${tag}`));
+                      },
+                    });
                   }),
                 )
                 .when(tags.length > maxVisibleTags, (more) =>
                   more.child(
                     div()
-                      .px(4)
+                      .px(3)
+                      .flex_none()
                       .text_size(compact ? 9.5 : 10)
                       .text_color(t.dim)
                       .tooltip(tags.map((tg) => `#${tg}`).join(", "))
@@ -2711,7 +2948,7 @@ export default class Kanban extends View {
                   .gap(1)
                   .flex_none()
                   .items_center()
-                  .opacity(isHovered || isSelected ? 1 : 0.52)
+                  .opacity(isHovered || isSelected ? 1 : 0.68)
                   .when(smooth, (el) => el.spring("opacity", { response: 150, damping: 1 }))
                   .when(colIdx > 0 && !isDoneCol, (el) =>
                     el.child(
@@ -2848,7 +3085,7 @@ export default class Kanban extends View {
   }
 
   handleBoardKeyDown(e, cx, filtered, liveByTaskId, byId) {
-    if (this.quickAddOpen && this.quickAddFocused) return;
+    if ((this.quickAddOpen && this.quickAddFocused) || (this.batchTagOpen && this.batchTagFocused)) return;
 
     const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
     const shift = Boolean(e.modifiers?.shift);
@@ -2882,6 +3119,28 @@ export default class Kanban extends View {
 
     if (shift && (key === "arrowleft" || key === "h" || key === "arrowright" || key === "l")) {
       if (selectedTask) this.stepTask(cx, selectedTask, key === "arrowleft" || key === "h" ? -1 : 1);
+      cx.stop_propagation();
+      return;
+    }
+
+    if (shift && (key === "arrowdown" || key === "j" || key === "arrowup" || key === "k")) {
+      const columnsCards = COLUMNS.map((col) => filtered.filter((task) => task.column === col.key));
+      const target = moveBoardSelection(columnsCards, this.selectedTaskId, key === "arrowdown" || key === "j" ? "down" : "up");
+      if (target) {
+        const colKey = COLUMNS[target.colIdx].key;
+        const colCards = columnsCards[target.colIdx];
+        if (!this.selectionAnchorId || this.selectionAnchorCol !== colKey) {
+          this.selectionAnchorId = selectedTask?.column === colKey ? selectedTask.id : target.taskId;
+          this.selectionAnchorCol = colKey;
+        }
+        const rangeIds = computeRangeSelection(colCards, this.selectionAnchorId, target.taskId);
+        this.resetBatchDeleteConfirm();
+        this.selectMode = true;
+        for (const id of rangeIds) this.selectedIds.add(id);
+        this.selectedTaskId = target.taskId;
+        this.colScrollHandles?.[colKey]?.scroll_to_item(target.rowIdx);
+        cx.notify();
+      }
       cx.stop_propagation();
       return;
     }
@@ -2974,7 +3233,23 @@ export default class Kanban extends View {
       cx.stop_propagation();
       return;
     }
+    if ((key === "delete" || key === "backspace") && this.selectedIds.size > 0) {
+      this.batchDeleteSelected(cx);
+      cx.stop_propagation();
+      return;
+    }
     if (key === "escape") {
+      if (this.batchTagOpen) {
+        this.closeBatchTagMode(cx, true);
+        cx.stop_propagation();
+        return;
+      }
+      if (this.confirmBatchDelete) {
+        this.resetBatchDeleteConfirm();
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
       if (this.selectMode || this.selectedIds.size > 0) {
         this.clearMultiSelection(cx);
         cx.stop_propagation();
@@ -3012,7 +3287,19 @@ export default class Kanban extends View {
     const byId = new Map(allTasks.map((x) => [x.id, x]));
     const scopedTasks = filterTasks(allTasks, { scope, activeSpaceId, priority: "all", tag: "", query: "" });
     const tagCounts = collectTagCounts(scopedTasks);
-    const showTagBar = tagCounts.length > 0;
+    const hasOrphanActiveTag = Boolean(activeTagKey) && !tagCounts.some((entry) => entry.key === activeTagKey);
+    const showTagBar = tagCounts.length > 0 || hasOrphanActiveTag;
+    const showFilterStrip = shouldShowFilterStrip({
+      scope,
+      activeSpaceId,
+      priority: prioFilter,
+      tag: tagFilter,
+      query,
+      showTagBar,
+    });
+    const zoom = Number(settings()?.zoom) || 1;
+    const logicalBoardWidth = normalizeHeaderWidth(this.boardRawWidth, zoom);
+    const batchLayout = computeBatchBarLayout(logicalBoardWidth, { lang });
     const filtered = filterTasks(allTasks, {
       scope,
       activeSpaceId,
@@ -3023,6 +3310,7 @@ export default class Kanban extends View {
     const activeSelectedIds = [...(this.selectedIds ?? [])].filter((id) => byId.has(id));
     const selectedCount = activeSelectedIds.length;
     const multiActive = Boolean(this.selectMode || selectedCount > 0);
+    const selectedTasks = activeSelectedIds.map((id) => byId.get(id)).filter(Boolean);
     const allVisibleSelected =
       filtered.length > 0 && filtered.every((task) => this.selectedIds?.has(task.id));
     const batchColumnKeys = {
@@ -3031,6 +3319,16 @@ export default class Kanban extends View {
       in_review: "colInReviewShort",
       done: "colDone",
     };
+    const quickAddDraft = this.quickAddOpen ? String(this.activeQuickAddInput()?.value() ?? "") : "";
+    const quickAddParsed = quickAddDraft ? parseQuickAddInput(quickAddDraft) : { title: "", tags: [], priority: null };
+    const showQuickAddPreview = Boolean(
+      this.quickAddOpen && (quickAddParsed.priority || quickAddParsed.tags.length > 0),
+    );
+    const quickAddPrioMeta = quickAddParsed.priority
+      ? PRIORITIES.find((pr) => pr.key === quickAddParsed.priority) ?? null
+      : null;
+    const batchTagDraft = this.batchTagOpen ? String(this.activeBatchTagInput()?.value() ?? "") : "";
+    const batchTagClean = batchTagDraft ? (normalizeTags([batchTagDraft])[0] ?? "") : "";
 
     const linkedAddrs = new Set();
     const liveByTaskId = new Map();
@@ -3102,6 +3400,13 @@ export default class Kanban extends View {
     return v_flex()
       .id("kb-board-root")
       .track_focus(this.boardHandle)
+      .on_size_change((size, cx) => {
+        const rawW = Number(size?.width) || 0;
+        if (rawW !== this.boardRawWidth) {
+          this.boardRawWidth = rawW;
+          cx.notify();
+        }
+      })
       .on_key_down((e, cx) => this.handleBoardKeyDown(e, cx, filtered, liveByTaskId, byId))
       .on_mouse_down("left", () => this.boardHandle?.focus())
       .size_full()
@@ -3167,6 +3472,7 @@ export default class Kanban extends View {
                         .text_color(!activeTagKey ? t.foreground : t.muted)
                         .cursor_pointer()
                         .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                        .active((s) => s.opacity(0.76))
                         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                         .on_click((_e, cx) => {
                           setShared(TAG_KEY, "");
@@ -3174,34 +3480,77 @@ export default class Kanban extends View {
                         })
                         .child(tr(lang, "tagAll")),
                     )
+                    .when(hasOrphanActiveTag, (el) =>
+                      el.child(
+                        tagPill(t, `kb-tag-filter-${activeTagKey}`, tagFilter, {
+                          active: true,
+                          removable: true,
+                          count: 0,
+                          h: 20,
+                          px: 7,
+                          maxW: 156,
+                          textSize: 10.5,
+                          radius: 5,
+                          bg: t.raised,
+                          tooltip: tr(lang, "tagFilterTip", { tag: tagFilter }),
+                          onClick: (_e, cx) => {
+                            setShared(TAG_KEY, "");
+                            cx.notify();
+                          },
+                        }),
+                      ),
+                    )
                     .children(
                       tagCounts.map((entry) => {
                         const active = entry.key === activeTagKey;
-                        return h_flex()
-                          .id(`kb-tag-filter-${entry.key}`)
-                          .h(20)
-                          .px(7)
-                          .gap(4)
-                          .flex_none()
-                          .items_center()
-                          .rounded(5)
-                          .bg(active ? t.raised : t.surface)
-                          .border(1)
-                          .border_color(active ? t.accent : t.border)
-                          .text_size(10.5)
-                          .font_medium()
-                          .text_color(active ? t.accent : t.muted)
-                          .cursor_pointer()
-                          .tooltip(tr(lang, "tagFilterTip", { tag: entry.tag }))
-                          .hover((s) => s.bg(t.hover).border_color(active ? t.accent : t.muted).text_color(active ? t.accent : t.foreground))
-                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                          .on_click((_e, cx) => {
+                        return tagPill(t, `kb-tag-filter-${entry.key}`, entry.tag, {
+                          active,
+                          removable: active,
+                          count: entry.count,
+                          h: 20,
+                          px: 7,
+                          maxW: 156,
+                          textSize: 10.5,
+                          radius: 5,
+                          bg: active ? t.raised : t.surface,
+                          tooltip: tr(lang, "tagFilterTip", { tag: entry.tag }),
+                          onClick: (_e, cx) => {
                             setShared(TAG_KEY, active ? "" : entry.tag);
                             cx.notify();
-                          })
-                          .child(div().max_w(130).truncate().child(`#${entry.tag}`))
-                          .child(div().text_size(9.5).text_color(active ? t.accent : t.dim).child(String(entry.count)));
+                          },
+                        });
                       }),
+                    ),
+                )
+                .when(Boolean(activeTagKey) && !showFilterStrip, (el) =>
+                  el
+                    .child(
+                      h_flex()
+                        .id("kb-tagbar-summary")
+                        .gap(5)
+                        .items_center()
+                        .flex_none()
+                        .child(dot(filtered.length === 0 && allTasks.length > 0 ? t.working : t.accent, 5))
+                        .child(
+                          div()
+                            .text_size(10.5)
+                            .font_medium()
+                            .text_color(filtered.length === 0 && allTasks.length > 0 ? t.working : t.muted)
+                            .child(tr(lang, "tagBarMatches", { shown: filtered.length, total: allTasks.length })),
+                        ),
+                    )
+                    .child(
+                      cardPillBtn(
+                        t,
+                        "kb-tagbar-clear",
+                        tr(lang, "batchDeselectAll"),
+                        tr(lang, "clearFiltersTip"),
+                        (_e, cx) => {
+                          setShared(TAG_KEY, "");
+                          cx.notify();
+                        },
+                        { kind: "ghost", h: 20, px: 7, textSize: 10 },
+                      ),
                     ),
                 )
                 .child(
@@ -3223,14 +3572,14 @@ export default class Kanban extends View {
           .w_full()
           .flex_none()
           .overflow_hidden()
-          .h(hasFilters ? 30 : 0)
-          .opacity(hasFilters ? 1 : 0)
+          .h(showFilterStrip ? 30 : 0)
+          .opacity(showFilterStrip ? 1 : 0)
           .when(smooth, (el) =>
             el
               .spring("height", { response: 200, damping: 1 })
               .spring("opacity", { response: 150, damping: 1 }),
           )
-          .when(hasFilters, (inner) =>
+          .when(showFilterStrip, (inner) =>
             inner.child(
               h_flex()
                 .id("kb-filter-strip")
@@ -3253,27 +3602,39 @@ export default class Kanban extends View {
                 )
                 .when(scope === "space" && Boolean(activeSpace), (el) =>
                   el.child(
-                    div()
+                    h_flex()
+                      .id("kb-filter-chip-space")
+                      .h(20)
                       .px(6)
-                      .py(1)
+                      .gap(4)
+                      .items_center()
                       .rounded(5)
                       .bg(t.surface)
                       .border(1)
                       .border_color(t.border)
-                      .max_w(160)
-                      .truncate()
+                      .max_w(168)
                       .text_size(10.5)
                       .text_color(t.foreground)
+                      .cursor_pointer()
                       .flex_none()
                       .tooltip(activeSpace.name)
-                      .child(activeSpace.name),
+                      .hover((s) => s.bg(t.hover).border_color(t.muted))
+                      .active((s) => s.opacity(0.76))
+                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                      .on_click((_e, cx) => {
+                        setShared(SCOPE_KEY, "all");
+                        cx.notify();
+                      })
+                      .child(div().min_w(0).truncate().child(activeSpace.name))
+                      .child(svg("mods/workspace-chrome/x.svg").size(9).text_color(t.dim).flex_none()),
                   ),
                 )
                 .when(Boolean(prioMeta), (el) =>
                   el.child(
                     h_flex()
+                      .id("kb-filter-chip-prio")
+                      .h(20)
                       .px(6)
-                      .py(1)
                       .gap(4)
                       .items_center()
                       .rounded(5)
@@ -3282,53 +3643,65 @@ export default class Kanban extends View {
                       .border_color(t.border)
                       .text_size(10.5)
                       .text_color(t[prioMeta.token] ?? t.foreground)
+                      .cursor_pointer()
                       .flex_none()
+                      .hover((s) => s.bg(t.hover).border_color(t.muted))
+                      .active((s) => s.opacity(0.76))
+                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                      .on_click((_e, cx) => {
+                        setShared(PRIO_KEY, "all");
+                        cx.notify();
+                      })
                       .child(dot(t[prioMeta.token] ?? t.accent, 5))
-                      .child(tr(lang, prioMeta.labelKey)),
+                      .child(tr(lang, prioMeta.labelKey))
+                      .child(svg("mods/workspace-chrome/x.svg").size(9).text_color(t.dim).flex_none()),
                   ),
                 )
                 .when(Boolean(tagFilter), (el) =>
                   el.child(
+                    tagPill(t, "kb-filter-chip-tag", tagFilter, {
+                      active: true,
+                      removable: true,
+                      h: 20,
+                      px: 6,
+                      maxW: 164,
+                      textSize: 10.5,
+                      radius: 5,
+                      bg: t.surface,
+                      tooltip: tr(lang, "tagFilterTip", { tag: tagFilter }),
+                      onClick: (_e, cx) => {
+                        setShared(TAG_KEY, "");
+                        cx.notify();
+                      },
+                    }),
+                  ),
+                )
+                .when(Boolean(trimmedQuery), (el) =>
+                  el.child(
                     h_flex()
-                      .id("kb-filter-chip-tag")
+                      .id("kb-filter-chip-query")
+                      .h(20)
                       .px(6)
-                      .py(1)
                       .gap(4)
                       .items_center()
                       .rounded(5)
                       .bg(t.surface)
                       .border(1)
-                      .border_color(t.accent)
-                      .max_w(160)
-                      .text_size(10.5)
-                      .text_color(t.accent)
-                      .cursor_pointer()
-                      .flex_none()
-                      .tooltip(tr(lang, "tagFilterTip", { tag: tagFilter }))
-                      .hover((s) => s.bg(t.hover))
-                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                      .on_click((_e, cx) => {
-                        setShared(TAG_KEY, "");
-                        cx.notify();
-                      })
-                      .child(div().min_w(0).truncate().child(`#${tagFilter}`)),
-                  ),
-                )
-                .when(Boolean(trimmedQuery), (el) =>
-                  el.child(
-                    div()
-                      .px(6)
-                      .py(1)
-                      .rounded(5)
-                      .bg(t.surface)
-                      .border(1)
                       .border_color(t.border)
-                      .max_w(180)
-                      .truncate()
+                      .max_w(188)
                       .text_size(10.5)
                       .text_color(t.foreground)
+                      .cursor_pointer()
                       .tooltip(trimmedQuery)
-                      .child(`"${trimmedQuery}"`),
+                      .hover((s) => s.bg(t.hover).border_color(t.muted))
+                      .active((s) => s.opacity(0.76))
+                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                      .on_click((_e, cx) => {
+                        setShared(QUERY_KEY, "");
+                        cx.notify();
+                      })
+                      .child(div().min_w(0).truncate().child(`"${trimmedQuery}"`))
+                      .child(svg("mods/workspace-chrome/x.svg").size(9).text_color(t.dim).flex_none()),
                   ),
                 )
                 .child(div().flex_1())
@@ -3361,7 +3734,9 @@ export default class Kanban extends View {
           .children(
             COLUMNS.map((col) => {
               const cards = filtered.filter((x) => x.column === col.key);
+              const colTotalCount = allTasks.filter((x) => x.column === col.key).length;
               const colAlreadySorted = isColumnSortedByPriority(allTasks, col.key);
+              const colSel = multiActive ? computeColumnSelectionState(cards, this.selectedIds) : null;
               const colColor = t[col.token] ?? t.dim;
               const colLabel = tr(lang, col.labelKey);
               const isDropTarget = Boolean(
@@ -3425,23 +3800,62 @@ export default class Kanban extends View {
                     .items_center()
                     .gap(7)
                     .px(3)
+                    .when(multiActive && cards.length > 0, (el) =>
+                      el.child(
+                        h_flex()
+                          .id(`kb-col-check-${col.key}`)
+                          .size(15)
+                          .rounded(4)
+                          .flex_none()
+                          .items_center()
+                          .justify_center()
+                          .bg(colSel?.state === "all" ? t.accent : colSel?.state === "partial" ? t.raised : t.background)
+                          .border(1)
+                          .border_color(colSel?.state === "none" ? t.muted : t.accent)
+                          .cursor_pointer()
+                          .tooltip(
+                            tr(lang, colSel?.state === "all" ? "colDeselectAllTip" : "colSelectAllTip", {
+                              col: colLabel,
+                            }),
+                          )
+                          .hover((s) => s.border_color(t.accent))
+                          .active((s) => s.opacity(0.75))
+                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                          .on_click((_e, cx) => {
+                            cx.stop_propagation();
+                            this.toggleColumnSelection(cx, cards);
+                          })
+                          .when(colSel?.state === "all", (box) =>
+                            box.child(svg("mods/workspace-chrome/check.svg").size(10).text_color(t.solid_foreground)),
+                          )
+                          .when(colSel?.state === "partial", (box) =>
+                            box.child(div().w(7).h(2).rounded(1).bg(t.accent)),
+                          ),
+                      ),
+                    )
                     .child(dot(colColor, 7))
                     .child(div().text_size(12.5).font_semibold().text_color(t.foreground).truncate().child(colLabel))
                     .child(
-                      div()
+                      h_flex()
                         .px(6)
                         .py(1)
+                        .gap(1)
                         .rounded(6)
                         .bg(t.surface)
-                        .text_size(10.5)
-                        .font_medium()
-                        .text_color(colColor)
                         .min_w(20)
-                        .flex()
                         .items_center()
                         .justify_center()
                         .flex_none()
-                        .child(String(cards.length)),
+                        .child(
+                          div()
+                            .text_size(10.5)
+                            .font_medium()
+                            .text_color(colColor)
+                            .child(String(cards.length)),
+                        )
+                        .when(hasFilters && cards.length !== colTotalCount, (el) =>
+                          el.child(div().text_size(9.5).text_color(t.dim).child(`/${colTotalCount}`)),
+                        ),
                     )
                     .child(div().flex_1())
                     .when(cards.length >= 2, (el) =>
@@ -3451,11 +3865,9 @@ export default class Kanban extends View {
                           `kb-sort-${col.key}`,
                           "mods/kanban/arrow-down-wide-narrow.svg",
                           colAlreadySorted ? tr(lang, "alreadySortedTip") : tr(lang, "sortByPriorityTip"),
-                          (_e, cx) => {
-                            if (!colAlreadySorted) this.sortColumnPriority(cx, col.key);
-                          },
-                          { size: 22, iconSize: 12, color: t.dim },
-                        ).when(colAlreadySorted, (btn) => btn.opacity(0.38)),
+                          (_e, cx) => this.sortColumnPriority(cx, col.key),
+                          { size: 22, iconSize: 12, color: t.dim, hoverColor: t.accent, disabled: colAlreadySorted },
+                        ),
                       ),
                     )
                     .when(col.key === "todo", (el) =>
@@ -3546,23 +3958,23 @@ export default class Kanban extends View {
                           .w_full()
                           .flex_none()
                           .overflow_hidden()
-                          .h(this.quickAddOpen ? 38 : 0)
+                          .h(this.quickAddOpen ? (showQuickAddPreview ? 64 : 38) : 0)
                           .opacity(this.quickAddOpen ? 1 : 0)
                           .when(smooth, (el) =>
                             el
-                              .spring("height", { response: 210, damping: 1 })
+                              .spring("height", { response: 195, damping: 1 })
                               .spring("opacity", { response: 150, damping: 1 }),
                           )
                           .when(this.quickAddOpen, (inner) =>
                             inner.child(
-                              h_flex()
+                              v_flex()
                                 .id("kb-quick-add")
                                 .w_full()
-                                .h(38)
+                                .h(showQuickAddPreview ? 64 : 38)
                                 .px(8)
                                 .py(6)
                                 .gap(5)
-                                .items_center()
+                                .justify_center()
                                 .rounded(10)
                                 .bg(t.surface)
                                 .border(1)
@@ -3576,32 +3988,90 @@ export default class Kanban extends View {
                                   cx.notify();
                                 })
                                 .child(
-                                  div()
-                                    .flex_1()
-                                    .min_w(0)
-                                    .child(Input.new(this.activeQuickAddInput()).h(24).text_size(12).text_color(t.foreground)),
+                                  h_flex()
+                                    .gap(5)
+                                    .items_center()
+                                    .child(
+                                      div()
+                                        .flex_1()
+                                        .min_w(0)
+                                        .child(Input.new(this.activeQuickAddInput()).h(24).text_size(12).text_color(t.foreground)),
+                                    )
+                                    .child(
+                                      ghostIconBtn(
+                                        t,
+                                        "kb-quick-add-expand",
+                                        "mods/workspace-chrome/square-pen.svg",
+                                        tr(lang, "quickAddOpenEditorTip"),
+                                        (_e, cx) => this.openQuickAddEditor(cx),
+                                        { size: 22, iconSize: 11 },
+                                      ),
+                                    )
+                                    .child(
+                                      ghostIconBtn(
+                                        t,
+                                        "kb-quick-add-close",
+                                        "mods/workspace-chrome/x.svg",
+                                        tr(lang, "quickAddCloseTip"),
+                                        (_e, cx) => {
+                                          this.closeQuickAdd();
+                                          cx.notify();
+                                        },
+                                        { size: 22, iconSize: 10 },
+                                      ),
+                                    ),
                                 )
-                                .child(
-                                  ghostIconBtn(
-                                    t,
-                                    "kb-quick-add-expand",
-                                    "mods/workspace-chrome/square-pen.svg",
-                                    tr(lang, "quickAddOpenEditorTip"),
-                                    (_e, cx) => this.openQuickAddEditor(cx),
-                                    { size: 22, iconSize: 11 },
-                                  ),
-                                )
-                                .child(
-                                  ghostIconBtn(
-                                    t,
-                                    "kb-quick-add-close",
-                                    "mods/workspace-chrome/x.svg",
-                                    tr(lang, "quickAddCloseTip"),
-                                    (_e, cx) => {
-                                      this.closeQuickAdd();
-                                      cx.notify();
-                                    },
-                                    { size: 22, iconSize: 10 },
+                                .when(showQuickAddPreview, (box) =>
+                                  box.child(
+                                    h_flex()
+                                      .id("kb-quick-add-preview")
+                                      .h(18)
+                                      .gap(4)
+                                      .items_center()
+                                      .overflow_hidden()
+                                      .when(Boolean(quickAddPrioMeta), (row) =>
+                                        row.child(
+                                          h_flex()
+                                            .h(17)
+                                            .px(5)
+                                            .gap(3.5)
+                                            .items_center()
+                                            .rounded(4)
+                                            .bg(t.raised)
+                                            .border(1)
+                                            .border_color(t[quickAddPrioMeta.token] ?? t.border)
+                                            .flex_none()
+                                            .child(dot(t[quickAddPrioMeta.token] ?? t.accent, 5))
+                                            .child(
+                                              div()
+                                                .text_size(9.5)
+                                                .font_medium()
+                                                .text_color(t[quickAddPrioMeta.token] ?? t.foreground)
+                                                .child(tr(lang, quickAddPrioMeta.labelKey)),
+                                            ),
+                                        ),
+                                      )
+                                      .children(
+                                        quickAddParsed.tags.slice(0, 3).map((tag) =>
+                                          tagPill(t, `kb-qa-tag-${tag.toLowerCase()}`, tag, {
+                                            active: true,
+                                            h: 17,
+                                            px: 5,
+                                            maxW: 78,
+                                            textSize: 9.5,
+                                            radius: 4,
+                                          }),
+                                        ),
+                                      )
+                                      .when(quickAddParsed.tags.length > 3, (row) =>
+                                        row.child(
+                                          div()
+                                            .flex_none()
+                                            .text_size(9.5)
+                                            .text_color(t.dim)
+                                            .child(`+${quickAddParsed.tags.length - 3}`),
+                                        ),
+                                      ),
                                   ),
                                 ),
                             ),
@@ -3700,16 +4170,40 @@ export default class Kanban extends View {
                     )
                     .when(cards.length === 0 && !showWelcome, (el) =>
                       el.child(
-                        div()
+                        v_flex()
                           .px(11)
                           .py(12)
+                          .gap(8)
                           .rounded(10)
                           .border(1)
                           .border_color(t.border)
                           .bg(t.surface)
-                          .text_size(11.5)
-                          .text_color(t.dim)
-                          .child(hasFilters ? tr(lang, "emptySearch") : col.key === "todo" ? tr(lang, "emptyTodo") : tr(lang, "emptyCol")),
+                          .child(
+                            div()
+                              .text_size(11.5)
+                              .text_color(t.dim)
+                              .child(hasFilters ? tr(lang, "emptySearch") : col.key === "todo" ? tr(lang, "emptyTodo") : tr(lang, "emptyCol")),
+                          )
+                          .when(hasFilters && filtered.length === 0 && allTasks.length > 0 && col.key === "todo", (box) =>
+                            box.child(
+                              h_flex().child(
+                                cardPillBtn(
+                                  t,
+                                  "kb-empty-clear-filters",
+                                  tr(lang, "clearFiltersBtn"),
+                                  tr(lang, "clearFiltersTip"),
+                                  (_e, cx) => {
+                                    setShared(SCOPE_KEY, "all");
+                                    setShared(PRIO_KEY, "all");
+                                    setShared(TAG_KEY, "");
+                                    setShared(QUERY_KEY, "");
+                                    cx.notify();
+                                  },
+                                  { kind: "accent", h: 22, px: 9 },
+                                ),
+                              ),
+                            ),
+                          ),
                       ),
                     )
                     .children(
@@ -3800,107 +4294,262 @@ export default class Kanban extends View {
           )
           .when(multiActive, (inner) =>
             inner.child(
-              h_flex()
-                .id("kb-batch-bar")
-                .h(36)
-                .flex_none()
-                .px(14)
-                .gap(7)
-                .items_center()
-                .bg(t.chrome)
-                .border_t(1)
-                .border_color(t.accent)
-                .child(svg("mods/workspace-chrome/circle-check.svg").size(13).text_color(t.accent).flex_none())
-                .child(
-                  div()
-                    .text_size(11.5)
-                    .font_semibold()
-                    .text_color(t.foreground)
+              this.batchTagOpen && selectedCount > 0
+                ? h_flex()
+                    .id("kb-batch-bar")
+                    .h(36)
                     .flex_none()
-                    .child(trCount(lang, selectedCount, "batchSelectedOne", "batchSelected", { n: selectedCount })),
-                )
-                .when(filtered.length > 0, (el) =>
-                  el.child(
-                    cardPillBtn(
-                      t,
-                      "kb-batch-select-all",
-                      allVisibleSelected
-                        ? tr(lang, "batchDeselectAll")
-                        : tr(lang, "batchSelectAll", { n: filtered.length }),
-                      allVisibleSelected
-                        ? tr(lang, "batchDeselectAll")
-                        : tr(lang, "batchSelectAll", { n: filtered.length }),
-                      (_e, cx) => this.selectAllVisible(cx, filtered),
-                      { kind: "ghost", h: 22, px: 7 },
+                    .px(14)
+                    .gap(6)
+                    .items_center()
+                    .bg(t.chrome)
+                    .border_t(1)
+                    .border_color(t.accent)
+                    .child(
+                      ghostIconBtn(
+                        t,
+                        "kb-batch-tag-back",
+                        "mods/workspace-chrome/chevron-left.svg",
+                        tr(lang, "batchTagBackTip"),
+                        (_e, cx) => this.closeBatchTagMode(cx, true),
+                        { size: 22, iconSize: 12, color: t.muted },
+                      ),
+                    )
+                    .child(
+                      div()
+                        .text_size(11.5)
+                        .font_semibold()
+                        .text_color(t.foreground)
+                        .flex_none()
+                        .child(trCount(lang, selectedCount, "batchSelectedOne", "batchSelected", { n: selectedCount })),
+                    )
+                    .child(
+                      h_flex()
+                        .id("kb-batch-tag-input-box")
+                        .w(176)
+                        .h(24)
+                        .px(7)
+                        .gap(4)
+                        .flex_none()
+                        .items_center()
+                        .rounded(6)
+                        .bg(t.background)
+                        .border(1)
+                        .border_color(this.batchTagFocused ? t.accent : t.input)
+                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                        .on_key_down((e, cx) => {
+                          if (e.key !== "escape") return;
+                          this.closeBatchTagMode(cx, true);
+                          cx.stop_propagation();
+                        })
+                        .child(div().text_size(11).font_medium().text_color(t.dim).flex_none().child("#"))
+                        .child(
+                          div()
+                            .flex_1()
+                            .min_w(0)
+                            .child(Input.new(this.activeBatchTagInput()).h(20).text_size(11).text_color(t.foreground)),
+                        ),
+                    )
+                    .child(
+                      cardPillBtn(
+                        t,
+                        "kb-batch-tag-apply",
+                        tr(lang, "batchTagApplyBtn"),
+                        batchTagClean ? tr(lang, "batchTagAddTip", { tag: batchTagClean }) : tr(lang, "batchTagBtnTip"),
+                        (_e, cx) => this.submitBatchTagInput(cx),
+                        { kind: "accent", disabled: !batchTagClean, h: 22, px: 8 },
+                      ),
+                    )
+                    .when(tagCounts.length > 0, (el) =>
+                      el
+                        .child(div().w(1).h(14).bg(t.border).flex_none())
+                        .child(
+                          h_flex()
+                            .flex_1()
+                            .min_w(0)
+                            .gap(4)
+                            .items_center()
+                            .overflow_x_scrollbar()
+                            .children(
+                              tagCounts.slice(0, 10).map((entry) => {
+                                const allHave =
+                                  selectedTasks.length > 0 &&
+                                  selectedTasks.every((task) =>
+                                    (task.tags ?? []).some((tg) => String(tg).toLowerCase() === entry.key),
+                                  );
+                                return tagPill(t, `kb-batch-quick-tag-${entry.key}`, entry.tag, {
+                                  active: allHave,
+                                  removable: allHave,
+                                  h: 20,
+                                  px: 6,
+                                  maxW: 132,
+                                  textSize: 10,
+                                  radius: 5,
+                                  bg: allHave ? t.raised : t.surface,
+                                  tooltip: tr(lang, allHave ? "batchTagRemoveTip" : "batchTagAddTip", { tag: entry.tag }),
+                                  onClick: (_e, cx) => {
+                                    if (allHave) this.batchRemoveTagSelected(cx, entry.tag);
+                                    else this.batchAddTagSelected(cx, entry.tag);
+                                  },
+                                });
+                              }),
+                            ),
+                        ),
+                    )
+                    .when(tagCounts.length === 0, (el) => el.child(div().flex_1()))
+                    .child(
+                      ghostIconBtn(
+                        t,
+                        "kb-batch-exit",
+                        "mods/workspace-chrome/x.svg",
+                        tr(lang, "batchExitTip"),
+                        (_e, cx) => this.clearMultiSelection(cx),
+                        { size: 22, iconSize: 11 },
+                      ),
+                    )
+                : h_flex()
+                    .id("kb-batch-bar")
+                    .h(36)
+                    .flex_none()
+                    .px(14)
+                    .gap(batchLayout.gap)
+                    .items_center()
+                    .bg(t.chrome)
+                    .border_t(1)
+                    .border_color(t.accent)
+                    .child(svg("mods/workspace-chrome/circle-check.svg").size(13).text_color(t.accent).flex_none())
+                    .child(
+                      div()
+                        .text_size(11.5)
+                        .font_semibold()
+                        .text_color(t.foreground)
+                        .flex_none()
+                        .child(trCount(lang, selectedCount, "batchSelectedOne", "batchSelected", { n: selectedCount })),
+                    )
+                    .when(filtered.length > 0, (el) =>
+                      el.child(
+                        cardPillBtn(
+                          t,
+                          "kb-batch-select-all",
+                          allVisibleSelected
+                            ? tr(lang, "batchDeselectAll")
+                            : tr(lang, "batchSelectAll", { n: filtered.length }),
+                          allVisibleSelected
+                            ? tr(lang, "batchDeselectAll")
+                            : tr(lang, "batchSelectAll", { n: filtered.length }),
+                          (_e, cx) => this.selectAllVisible(cx, filtered),
+                          { kind: "ghost", h: 22, px: batchLayout.compactLabels ? 6 : 7 },
+                        ),
+                      ),
+                    )
+                    .child(div().w(1).h(14).bg(t.border).flex_none())
+                    .child(
+                      h_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .gap(batchLayout.gap)
+                        .items_center()
+                        .overflow_x_scrollbar()
+                        .when(!batchLayout.hideGroupLabels, (el) =>
+                          el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchMoveLabel"))),
+                        )
+                        .children(
+                          COLUMNS.map((col) => {
+                            const canMoveAny =
+                              selectedCount > 0 && activeSelectedIds.some((id) => byId.get(id)?.column !== col.key);
+                            return cardPillBtn(
+                              t,
+                              `kb-batch-move-${col.key}`,
+                              tr(lang, batchColumnKeys[col.key]),
+                              tr(lang, "moveTo", { col: tr(lang, col.labelKey) }),
+                              (_e, cx) => this.batchMoveSelected(cx, col.key),
+                              { kind: "ghost", disabled: !canMoveAny, h: 22, px: batchLayout.compactLabels ? 6 : 7 },
+                            );
+                          }),
+                        )
+                        .child(div().w(1).h(14).bg(t.border).flex_none())
+                        .when(!batchLayout.hideGroupLabels, (el) =>
+                          el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchPriorityLabel"))),
+                        )
+                        .children(
+                          PRIORITIES.map((pr) => {
+                            const canSetAny =
+                              selectedCount > 0 && activeSelectedIds.some((id) => byId.get(id)?.priority !== pr.key);
+                            const kind = pr.key === "high" ? "blocked" : pr.key === "medium" ? "warn" : "ghost";
+                            return cardPillBtn(
+                              t,
+                              `kb-batch-prio-${pr.key}`,
+                              tr(lang, pr.shortKey),
+                              tr(lang, "batchSetPriorityTip", { prio: tr(lang, pr.labelKey) }),
+                              (_e, cx) => this.batchSetPrioritySelected(cx, pr.key),
+                              { kind, disabled: !canSetAny, h: 22, px: 7 },
+                            );
+                          }),
+                        )
+                        .child(div().w(1).h(14).bg(t.border).flex_none())
+                        .child(
+                          cardPillBtn(
+                            t,
+                            "kb-batch-tag-open",
+                            h_flex()
+                              .gap(3)
+                              .items_center()
+                              .child(div().text_color(selectedCount > 0 ? t.accent : t.dim).child("#"))
+                              .when(!batchLayout.compactLabels, (el) => el.child(tr(lang, "batchTagBtn"))),
+                            tr(lang, "batchTagBtnTip"),
+                            (_e, cx) => this.openBatchTagMode(cx),
+                            { kind: "ghost", disabled: selectedCount === 0, h: 22, px: 7 },
+                          ),
+                        ),
+                    )
+                    .child(
+                      cardPillBtn(
+                        t,
+                        "kb-batch-archive",
+                        h_flex()
+                          .gap(4)
+                          .items_center()
+                          .child(svg("mods/workspace-chrome/archive.svg").size(11).flex_none())
+                          .when(!batchLayout.compactLabels, (el) => el.child(tr(lang, "batchArchiveBtn"))),
+                        tr(lang, "batchArchiveTip"),
+                        (_e, cx) => this.batchArchiveSelected(cx),
+                        { kind: "accent", disabled: selectedCount === 0, h: 22, px: batchLayout.compactLabels ? 7 : 8 },
+                      ),
+                    )
+                    .child(
+                      cardPillBtn(
+                        t,
+                        "kb-batch-delete",
+                        this.confirmBatchDelete
+                          ? trCount(lang, selectedCount, "batchConfirmDeleteOne", "batchConfirmDelete", { n: selectedCount })
+                          : tr(lang, "batchDeleteBtn"),
+                        tr(lang, "batchDeleteTip"),
+                        (_e, cx) => this.batchDeleteSelected(cx),
+                        {
+                          kind: this.confirmBatchDelete ? "blocked" : "warn",
+                          disabled: selectedCount === 0,
+                          h: 22,
+                          px: batchLayout.compactLabels ? 7 : 8,
+                        },
+                      ),
+                    )
+                    .child(
+                      ghostIconBtn(
+                        t,
+                        "kb-batch-exit",
+                        "mods/workspace-chrome/x.svg",
+                        tr(lang, "batchExitTip"),
+                        (_e, cx) => this.clearMultiSelection(cx),
+                        { size: 22, iconSize: 11 },
+                      ),
                     ),
-                  ),
-                )
-                .child(div().w(1).h(14).bg(t.border).flex_none())
-                .child(div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchMoveLabel")))
-                .children(
-                  COLUMNS.map((col) => {
-                    const canMoveAny =
-                      selectedCount > 0 && activeSelectedIds.some((id) => byId.get(id)?.column !== col.key);
-                    return cardPillBtn(
-                      t,
-                      `kb-batch-move-${col.key}`,
-                      tr(lang, batchColumnKeys[col.key]),
-                      tr(lang, "moveTo", { col: tr(lang, col.labelKey) }),
-                      (_e, cx) => {
-                        if (canMoveAny) this.batchMoveSelected(cx, col.key);
-                      },
-                      { kind: canMoveAny ? "ghost" : "dim", h: 22, px: 7 },
-                    );
-                  }),
-                )
-                .child(div().flex_1())
-                .child(
-                  cardPillBtn(
-                    t,
-                    "kb-batch-archive",
-                    h_flex()
-                      .gap(4)
-                      .items_center()
-                      .child(svg("mods/workspace-chrome/archive.svg").size(11).flex_none())
-                      .child(tr(lang, "batchArchiveBtn")),
-                    tr(lang, "batchArchiveTip"),
-                    (_e, cx) => {
-                      if (selectedCount > 0) this.batchArchiveSelected(cx);
-                    },
-                    { kind: selectedCount > 0 ? "accent" : "dim", h: 22, px: 8 },
-                  ),
-                )
-                .child(
-                  cardPillBtn(
-                    t,
-                    "kb-batch-delete",
-                    this.confirmBatchDelete
-                      ? trCount(lang, selectedCount, "batchConfirmDeleteOne", "batchConfirmDelete", { n: selectedCount })
-                      : tr(lang, "batchDeleteBtn"),
-                    tr(lang, "batchDeleteTip"),
-                    (_e, cx) => {
-                      if (selectedCount > 0) this.batchDeleteSelected(cx);
-                    },
-                    { kind: selectedCount === 0 ? "dim" : this.confirmBatchDelete ? "blocked" : "warn", h: 22, px: 8 },
-                  ),
-                )
-                .child(
-                  ghostIconBtn(
-                    t,
-                    "kb-batch-exit",
-                    "mods/workspace-chrome/x.svg",
-                    tr(lang, "batchExitTip"),
-                    (_e, cx) => this.clearMultiSelection(cx),
-                    { size: 22, iconSize: 11 },
-                  ),
-                ),
             ),
           ),
       )
       .child(
         (() => {
           const starterCount = allTasks.filter((task) => task?.starter === true).length;
-          const showStarterStrip = starterCount > 0 && !this.starterStripDismissed;
+          const showStarterStrip = starterCount > 0 && !this.starterStripDismissed && !multiActive;
           return div()
             .id("kb-starter-strip-shell")
             .w_full()

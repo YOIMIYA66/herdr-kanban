@@ -76,7 +76,19 @@ export function undoActionLabel(lang, entry) {
     const count = Number(entry?.count) || 0;
     if (
       count > 0 &&
-      ["archive", "archive_clear", "starter", "clear_starter", "sort_priority", "batch_move", "batch_archive", "batch_delete"].includes(entry?.kind)
+      [
+        "archive",
+        "archive_clear",
+        "starter",
+        "clear_starter",
+        "sort_priority",
+        "batch_move",
+        "batch_priority",
+        "batch_tag",
+        "batch_untag",
+        "batch_archive",
+        "batch_delete",
+      ].includes(entry?.kind)
     ) {
       return tr(lang, "undoWithCount", { action, count });
     }
@@ -465,6 +477,7 @@ export function headerBtn(t, id, iconPath, label, tooltipText, onClick, opts = {
 
 export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
   const stop = (_e, cx) => cx.stop_propagation();
+  const disabled = Boolean(opts.disabled);
   return h_flex()
     .id(id)
     .size(opts.size ?? 24)
@@ -473,22 +486,27 @@ export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
     .justify_center()
     .rounded(6)
     .text_color(opts.color ?? t.dim)
-    .cursor_pointer()
     .tooltip(tooltipText)
-    .hover((s) => s.bg(t.hover).text_color(opts.hoverColor ?? t.foreground))
-    .active((s) => s.opacity(0.76))
+    .when(disabled, (el) => el.opacity(opts.disabledOpacity ?? 0.34))
+    .when(!disabled, (el) =>
+      el
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(opts.hoverColor ?? t.foreground))
+        .active((s) => s.opacity(0.76))
+        .on_click(onClick),
+    )
     .on_mouse_down("left", (e, cx) => {
       stop(e, cx);
-      opts.onMouseDown?.(e, cx);
+      if (!disabled) opts.onMouseDown?.(e, cx);
     })
-    .on_click(onClick)
     .child(svg(iconPath).size(opts.iconSize ?? 12).flex_none());
 }
 
 export function cardPillBtn(t, id, content, tooltipText, onClick, opts = {}) {
   const stop = (_e, cx) => cx.stop_propagation();
-  const kind = opts.kind ?? "ghost";
-  const elevated = kind === "primary" || kind === "accent" || kind === "done" || kind === "warn" || kind === "blocked";
+  const disabled = Boolean(opts.disabled);
+  const kind = disabled ? "dim" : (opts.kind ?? "ghost");
+  const elevated = !disabled && (kind === "primary" || kind === "accent" || kind === "done" || kind === "warn" || kind === "blocked");
   const bg = elevated ? t.raised : t.chrome;
   const border =
     kind === "primary" || kind === "accent"
@@ -524,16 +542,103 @@ export function cardPillBtn(t, id, content, tooltipText, onClick, opts = {}) {
     .border(1)
     .border_color(border)
     .bg(bg)
-    .text_size(11)
+    .text_size(opts.textSize ?? 11)
     .font_medium()
     .text_color(color)
-    .cursor_pointer()
     .tooltip(tooltipText)
-    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .active((s) => s.opacity(0.76))
+    .when(disabled, (el) => el.opacity(opts.disabledOpacity ?? 0.52))
+    .when(!disabled, (el) =>
+      el
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .active((s) => s.opacity(0.76))
+        .on_click(onClick),
+    )
     .on_mouse_down("left", stop)
-    .on_click(onClick)
     .child(content);
+}
+
+// Cohesive two-tone local #tag pill used across tag bar, cards, editor, quick look, and archive.
+export function tagPill(t, id, tag, opts = {}) {
+  const {
+    active = false,
+    removable = false,
+    disabled = false,
+    count = null,
+    h = 18,
+    px = 5,
+    maxW = 92,
+    textSize = 10,
+    radius = 4,
+    bg = null,
+    tooltip = `#${tag}`,
+    onClick = null,
+  } = opts;
+  const stop = (_e, cx) => cx.stop_propagation();
+  const hasTrailing = (count !== null && count !== undefined) || removable;
+  return h_flex()
+    .id(id)
+    .h(h)
+    .px(px)
+    .gap(hasTrailing ? 3.5 : 0)
+    .max_w(maxW)
+    .flex_none()
+    .items_center()
+    .rounded(radius)
+    .bg(bg ?? (active ? t.raised : t.chrome))
+    .border(1)
+    .border_color(active ? t.accent : t.border)
+    .tooltip(tooltip)
+    .when(disabled, (el) => el.opacity(0.42))
+    .when(Boolean(onClick) && !disabled, (el) =>
+      el
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).border_color(active ? t.accent : t.muted))
+        .active((s) => s.opacity(0.76))
+        .on_mouse_down("left", stop)
+        .on_click(onClick),
+    )
+    .when(Boolean(onClick) && disabled, (el) => el.on_mouse_down("left", stop))
+    .child(
+      h_flex()
+        .min_w(0)
+        .items_center()
+        .child(
+          div()
+            .flex_none()
+            .text_size(textSize)
+            .font_medium()
+            .text_color(active ? t.accent : t.dim)
+            .when(active, (hash) => hash.opacity(0.72))
+            .child("#"),
+        )
+        .child(
+          div()
+            .min_w(0)
+            .truncate()
+            .text_size(textSize)
+            .font_medium()
+            .text_color(active ? t.accent : t.muted)
+            .child(tag),
+        ),
+    )
+    .when(count !== null && count !== undefined, (el) =>
+      el.child(
+        div()
+          .flex_none()
+          .text_size(Math.max(9, textSize - 1))
+          .text_color(active ? t.accent : t.dim)
+          .child(String(count)),
+      ),
+    )
+    .when(removable, (el) =>
+      el.child(
+        svg("mods/workspace-chrome/x.svg")
+          .size(Math.max(8.5, textSize - 1.5))
+          .text_color(active ? t.accent : t.dim)
+          .flex_none(),
+      ),
+    );
 }
 
 export function winBtn(t, id, content, onClick) {

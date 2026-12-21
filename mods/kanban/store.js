@@ -44,6 +44,44 @@ export function parseTagsInput(text) {
   return normalizeTags(String(text ?? "").split(/[,，、;；\r\n]+/));
 }
 
+const QUICK_ADD_PRIORITY_TOKENS = new Map([
+  ["!high", "high"],
+  ["!p1", "high"],
+  ["!medium", "medium"],
+  ["!med", "medium"],
+  ["!p2", "medium"],
+  ["!low", "low"],
+  ["!p3", "low"],
+]);
+
+export function parseQuickAddInput(rawText) {
+  const source = String(rawText ?? "");
+  const tokens = source.split(/\s+/).filter(Boolean);
+  const keptTokens = [];
+  const extractedTags = [];
+  let priority = null;
+  for (const token of tokens) {
+    const mapped = QUICK_ADD_PRIORITY_TOKENS.get(token.toLowerCase());
+    if (mapped) {
+      priority = mapped;
+      continue;
+    }
+    if (token.startsWith("#")) {
+      const cleaned = token.replace(/^#+/, "").replace(/[,，、;；]+$/, "");
+      if (/\p{L}/u.test(cleaned)) {
+        extractedTags.push(cleaned);
+        continue;
+      }
+    }
+    keptTokens.push(token);
+  }
+  const title = keptTokens.join(" ").replace(/\s+/g, " ").trim();
+  if (!title) {
+    return { title: source.replace(/\s+/g, " ").trim(), tags: [], priority: null };
+  }
+  return { title, tags: normalizeTags(extractedTags), priority };
+}
+
 export function toggleTagInList(tags, tag) {
   const list = normalizeTags(tags);
   const cleanTag = normalizeTags([tag])[0];
@@ -537,6 +575,19 @@ export function computeRangeSelection(columnTasks, anchorId, targetId) {
   return list.slice(start, end + 1).map((task) => task.id);
 }
 
+export function computeColumnSelectionState(columnTasks, selectedIds) {
+  const list = Array.isArray(columnTasks) ? columnTasks : [];
+  const selectedSet =
+    selectedIds instanceof Set ? selectedIds : new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const total = list.length;
+  let selected = 0;
+  for (const task of list) {
+    if (selectedSet.has(task?.id)) selected += 1;
+  }
+  const state = total === 0 || selected === 0 ? "none" : selected === total ? "all" : "partial";
+  return { total, selected, state };
+}
+
 export function batchMoveTasks(data, taskIds, targetCol, now = Date.now()) {
   if (!data || !Array.isArray(data.tasks) || !VALID_COLUMNS.has(targetCol)) {
     return { movedIds: [], blockedIds: [], skippedIds: [], changed: false };
@@ -608,6 +659,74 @@ export function batchDeleteTasks(data, taskIds) {
   return { removedTasks, count: removedTasks.length, changed: true };
 }
 
+export function batchSetPriority(data, taskIds, priority, now = Date.now()) {
+  if (!data || !Array.isArray(data.tasks) || !VALID_PRIORITIES.has(priority)) {
+    return { updatedIds: [], skippedIds: [], changed: false };
+  }
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).filter((id) => typeof id === "string"));
+  if (idSet.size === 0) return { updatedIds: [], skippedIds: [], changed: false };
+  const updatedIds = [];
+  const skippedIds = [];
+  for (const task of data.tasks) {
+    if (!task || !idSet.has(task.id)) continue;
+    if (task.priority === priority) skippedIds.push(task.id);
+    else {
+      task.priority = priority;
+      task.updatedAt = now;
+      updatedIds.push(task.id);
+    }
+  }
+  return { updatedIds, skippedIds, changed: updatedIds.length > 0 };
+}
+
+export function batchAddTag(data, taskIds, rawTag, now = Date.now()) {
+  const tag = normalizeTags([rawTag])[0] ?? "";
+  if (!data || !Array.isArray(data.tasks) || !tag) {
+    return { updatedIds: [], skippedIds: [], limitIds: [], tag: "", changed: false };
+  }
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).filter((id) => typeof id === "string"));
+  if (idSet.size === 0) return { updatedIds: [], skippedIds: [], limitIds: [], tag, changed: false };
+  const updatedIds = [];
+  const skippedIds = [];
+  const limitIds = [];
+  const tagKey = tag.toLowerCase();
+  for (const task of data.tasks) {
+    if (!task || !idSet.has(task.id)) continue;
+    const current = normalizeTags(task.tags);
+    if (current.some((item) => item.toLowerCase() === tagKey)) skippedIds.push(task.id);
+    else if (current.length >= MAX_TASK_TAGS) limitIds.push(task.id);
+    else {
+      task.tags = [...current, tag];
+      task.updatedAt = now;
+      updatedIds.push(task.id);
+    }
+  }
+  return { updatedIds, skippedIds, limitIds, tag, changed: updatedIds.length > 0 };
+}
+
+export function batchRemoveTag(data, taskIds, rawTag, now = Date.now()) {
+  const tag = normalizeTags([rawTag])[0] ?? "";
+  if (!data || !Array.isArray(data.tasks) || !tag) {
+    return { updatedIds: [], skippedIds: [], tag: "", changed: false };
+  }
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).filter((id) => typeof id === "string"));
+  if (idSet.size === 0) return { updatedIds: [], skippedIds: [], tag, changed: false };
+  const key = tag.toLowerCase();
+  const updatedIds = [];
+  const skippedIds = [];
+  for (const task of data.tasks) {
+    if (!task || !idSet.has(task.id)) continue;
+    const current = normalizeTags(task.tags);
+    const next = current.filter((item) => item.toLowerCase() !== key);
+    if (next.length < current.length) {
+      task.tags = next;
+      task.updatedAt = now;
+      updatedIds.push(task.id);
+    } else skippedIds.push(task.id);
+  }
+  return { updatedIds, skippedIds, tag, changed: updatedIds.length > 0 };
+}
+
 export function hasActiveFilters({ scope = "all", activeSpaceId = "", priority = "all", tag = "", query = "" } = {}) {
   return (
     priority !== "all" ||
@@ -615,6 +734,23 @@ export function hasActiveFilters({ scope = "all", activeSpaceId = "", priority =
     Boolean(String(query ?? "").trim()) ||
     (scope === "space" && Boolean(activeSpaceId))
   );
+}
+
+export function shouldShowFilterStrip({
+  scope = "all",
+  activeSpaceId = "",
+  priority = "all",
+  tag = "",
+  query = "",
+  showTagBar = false,
+} = {}) {
+  if (!hasActiveFilters({ scope, activeSpaceId, priority, tag, query })) return false;
+  const hasNonTagFilter =
+    priority !== "all" ||
+    Boolean(String(query ?? "").trim()) ||
+    (scope === "space" && Boolean(activeSpaceId));
+  if (showTagBar && !hasNonTagFilter) return false;
+  return true;
 }
 
 export function computeHeaderLayout(
@@ -674,6 +810,20 @@ export function computeHeaderLayout(
     };
   }
   return full;
+}
+
+export function computeBatchBarLayout(logicalWidth, { lang = "en" } = {}) {
+  if (typeof logicalWidth !== "number" || !Number.isFinite(logicalWidth) || logicalWidth <= 0) {
+    return { compactLabels: false, hideGroupLabels: false, gap: 7 };
+  }
+  const isZh = lang === "zh";
+  if (logicalWidth < (isZh ? 960 : 940)) {
+    return { compactLabels: true, hideGroupLabels: true, gap: 4 };
+  }
+  if (logicalWidth < (isZh ? 1120 : 1080)) {
+    return { compactLabels: false, hideGroupLabels: true, gap: 5 };
+  }
+  return { compactLabels: false, hideGroupLabels: false, gap: 7 };
 }
 
 export function hasPendingHerdrUpdate(updateInfo) {
