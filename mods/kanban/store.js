@@ -56,7 +56,7 @@ export function emptyStore() {
 export function normalizeTask(raw) {
   if (!raw || typeof raw !== "object") return null;
   const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : null;
-  const title = typeof raw.title === "string" ? raw.title.trim() : "";
+  const title = typeof raw.title === "string" ? raw.title.replace(/\s+/g, " ").trim() : "";
   if (!id || !title) return null;
   const column = VALID_COLUMNS.has(raw.column) ? raw.column : "todo";
   const priority = VALID_PRIORITIES.has(raw.priority) ? raw.priority : "medium";
@@ -882,6 +882,18 @@ export function formatSpaceMark(name, useSegmenter = true) {
     mark = trimmed.match(LEADING_EMOJI_CLUSTER_RE)?.[0] ?? Array.from(trimmed)[0] ?? "";
   }
   return String(mark || "?").toUpperCase();
+}
+
+export function truncateGraphemes(text, maxGraphemes, useSegmenter = true) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  const limit = Math.max(1, Math.floor(Number(maxGraphemes) || 1));
+  if (!clean) return "";
+  const units =
+    useSegmenter && typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+      ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(clean), (seg) => seg.segment)
+      : Array.from(clean);
+  if (units.length <= limit) return clean;
+  return `${units.slice(0, Math.max(1, limit - 1)).join("").trimEnd()}…`;
 }
 
 export function computeProgramInkColors(baseTheme, programBg) {

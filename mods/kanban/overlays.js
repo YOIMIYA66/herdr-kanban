@@ -2,8 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks } from "./store.js";
-import { STATUS_META, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetPill, sheetFooterBtn } from "./ui.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, truncateGraphemes } from "./store.js";
+import { STATUS_META, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
@@ -15,7 +15,7 @@ export function renderCardMenu(view, t) {
   const isDoneCol = task.column === "done";
   const smooth = isSmoothMotion();
   const revealed = Boolean(view.popupRevealed) || !smooth;
-  const cardWidth = Number(p.cardWidth) || 256;
+  const cardWidth = Number(p.cardWidth) || 276;
   const cardHeight = Number(p.cardHeight) || 162;
   const padX = Number(p.padX ?? 8);
   const padTop = Number(p.padTop ?? 2);
@@ -59,7 +59,7 @@ export function renderCardMenu(view, t) {
     done: "colDone",
   };
   const priorityLabelKeys = { high: "prioHigh", medium: "prioMediumMenu", low: "prioLow" };
-  const shortTitle = task.title.length > 24 ? `${task.title.slice(0, 24)}…` : task.title;
+  const shortTitle = truncateGraphemes(task.title, 26);
 
   const row = (idx) => {
     const r = rows[idx];
@@ -243,6 +243,7 @@ export function renderCardMenu(view, t) {
                 .text_color(t.dim)
                 .truncate()
                 .flex_none()
+                .tooltip(`${task.id} · ${task.title}`)
                 .child(`${task.id} · ${shortTitle}`),
             )
             .children(rows.slice(0, runtimeCount).map((_r, idx) => row(idx)))
@@ -323,7 +324,7 @@ export function renderArchive(view, t, cx) {
         .child(div().text_size(15.5).font_semibold().child(tr(lang, "archiveTitle")))
         .child(div().px(6).py(1).rounded(5).bg(t.raised).text_size(10.5).text_color(t.muted).child(String(archived.length)))
         .child(div().flex_1())
-        .child(div().text_size(11).text_color(t.dim).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Esc")),
+        .child(sheetEscBtn(t, "kb-archive-esc", () => closeOverlay(p.overlay))),
     )
     .child(
       Input.new(view.archiveSearchInput)
@@ -363,9 +364,18 @@ export function renderArchive(view, t, cx) {
                 .child(div().w(3).h(14).rounded(2).bg(t[PRIORITIES.find((prio) => prio.key === task.priority)?.token] ?? t.dim).flex_none())
                 .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(task.id))
                 .child(div().px(5).py(1).rounded(4).bg(t.chrome).text_size(9.5).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, view.executors, lang)))
-                .child(div().flex_1().min_w(0).text_size(12).font_semibold().truncate().child(task.title)),
+                .child(div().flex_1().min_w(0).text_size(12).font_semibold().truncate().tooltip(task.title).child(task.title)),
             )
-            .when(Boolean(task.description), (el) => el.child(div().text_size(10.5).text_color(t.dim).truncate().child(task.description.replace(/\s+/g, " "))))
+            .when(Boolean(task.description), (el) =>
+              el.child(
+                div()
+                  .text_size(10.5)
+                  .text_color(t.dim)
+                  .truncate()
+                  .tooltip(task.description)
+                  .child(task.description.replace(/\s+/g, " ")),
+              ),
+            )
             .child(
               h_flex()
                 .gap(6)
@@ -379,6 +389,9 @@ export function renderArchive(view, t, cx) {
       el.child(
         h_flex()
           .flex_none()
+          .pt(10)
+          .border_t(1)
+          .border_color(t.border)
           .child(div().flex_1())
           .child(sheetFooterBtn(t, "kb-archive-clear", tr(lang, view.confirmClearArchive ? "archiveClearConfirm" : "archiveClearAll"), "danger", (_e, cx) => view.clearArchive(cx))),
       ),
@@ -409,7 +422,7 @@ export function renderHandoff(view, t, cx) {
         .items_center()
         .pb(6)
         .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "handoffTitle")))
-        .child(div().text_size(11).text_color(t.dim).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Esc")),
+        .child(sheetEscBtn(t, "kb-handoff-esc", () => closeOverlay(p.overlay))),
     )
     .child(
       v_flex()
@@ -455,7 +468,10 @@ export function renderHandoff(view, t, cx) {
     )
     .child(
       h_flex()
-        .pt(14)
+        .mt(4)
+        .pt(12)
+        .border_t(1)
+        .border_color(t.border)
         .gap(8)
         .child(div().flex_1())
         .child(sheetFooterBtn(t, "kb-handoff-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
@@ -479,11 +495,19 @@ export function renderQuickLook(view, t, cx) {
   const action = (id, label, onClick, kind = "ghost") =>
     cardPillBtn(t, id, label, label, onClick, { kind, h: 25, px: 9 });
   const depChip = (dep) =>
-    sheetPill(t, `kb-ql-dep-${view.qlTaskId}-${dep.id}`, `${dep.id} ${dep.title}`, false, (_e, cx) => {
-      view.qlHistory.push(view.qlTaskId);
-      view.qlTaskId = dep.id;
-      cx.notify();
-    }, t.accent);
+    sheetPill(
+      t,
+      `kb-ql-dep-${view.qlTaskId}-${dep.id}`,
+      `${dep.id} ${dep.title}`,
+      false,
+      (_e, cx) => {
+        view.qlHistory.push(view.qlTaskId);
+        view.qlTaskId = dep.id;
+        cx.notify();
+      },
+      t.accent,
+      { maxW: 240, tooltip: `${dep.id} · ${dep.title}` },
+    );
 
   return v_flex()
     .id("kanban-quick-look")
@@ -540,7 +564,7 @@ export function renderQuickLook(view, t, cx) {
               .child(div().text_size(10.5).font_medium().text_color(t[stMeta.token] ?? t.muted).child(tr(lang, stMeta.labelKey))),
           ),
         )
-        .child(div().id("kb-ql-close").px(5).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(close).child("Esc")),
+        .child(sheetEscBtn(t, "kb-ql-close", close)),
     )
     .when(!task, (el) => el.child(div().flex_1().items_center().justify_center().text_size(12).text_color(t.dim).child(tr(lang, "qlTaskMissing"))))
     .when(Boolean(task), (el) =>
@@ -623,6 +647,9 @@ export function renderQuickLook(view, t, cx) {
         .child(
           h_flex()
             .flex_none()
+            .pt(10)
+            .border_t(1)
+            .border_color(t.border)
             .gap(5)
             .flex_wrap()
             .items_center()
@@ -736,15 +763,7 @@ export function renderShortcuts(view, t) {
         .items_center()
         .pb(10)
         .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "shortcutsTitle")))
-        .child(
-          div()
-            .text_size(11)
-            .text_color(t.dim)
-            .cursor_pointer()
-            .hover((s) => s.text_color(t.foreground))
-            .on_mouse_down("left", () => closeOverlay(p.overlay))
-            .child("Esc"),
-        ),
+        .child(sheetEscBtn(t, "kb-shortcuts-esc", () => closeOverlay(p.overlay))),
     )
     .child(
       v_flex()

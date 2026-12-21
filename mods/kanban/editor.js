@@ -2,8 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Textarea } from "gpui-base";
 import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, orderEligibleDependencies, AI_PLAN_MODES, normalizeAiPlanMode } from "./store.js";
-import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, sheetSectionLabel, sheetPill, sheetFooterBtn } from "./ui.js";
+import { COLUMNS, PRIORITIES, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode } from "./store.js";
+import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderEditor(view, t, cx) {
   const lang = getLang();
@@ -14,10 +14,15 @@ export function renderEditor(view, t, cx) {
   const eligibleDeps = orderEligibleDependencies(view.allTasks, view.editingId, view.dependsOn);
 
   const sectionLabel = (text, hint = "") => sheetSectionLabel(t, text, hint);
-  const pill = (id, label, active, onClick, activeColor = null) =>
-    sheetPill(t, id, label, active, onClick, activeColor);
+  const pill = (id, label, active, onClick, activeColor = null, opts = {}) =>
+    sheetPill(t, id, label, active, onClick, activeColor, opts);
   const footerBtn = (id, label, kind, onClick, tooltipText = "") =>
     sheetFooterBtn(t, id, label, kind, onClick, tooltipText);
+  const colSegW = {
+    en: { todo: 52, in_progress: 82, in_review: 74, done: 52 },
+    zh: { todo: 50, in_progress: 60, in_review: 60, done: 60 },
+  }[lang === "zh" ? "zh" : "en"];
+  const prioSegW = lang === "zh" ? { high: 48, medium: 48, low: 48 } : { high: 56, medium: 70, low: 52 };
 
   const executorHint =
     view.roleValue === "shell"
@@ -55,19 +60,7 @@ export function renderEditor(view, t, cx) {
             .font_semibold()
             .child(view.editingId ? tr(lang, "editorEditTitle", { id: view.editingId }) : tr(lang, "editorNewTitle")),
         )
-        .child(
-          div()
-            .id("ed-esc")
-            .px(5)
-            .py(2)
-            .rounded(5)
-            .text_size(11)
-            .text_color(t.dim)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_click(() => closeOverlay(p.overlay))
-            .child("Esc"),
-        ),
+        .child(sheetEscBtn(t, "ed-esc", () => closeOverlay(p.overlay))),
     )
     .child(
       v_flex()
@@ -75,6 +68,7 @@ export function renderEditor(view, t, cx) {
         .min_h(0)
         .overflow_y_scrollbar()
         .pr(4)
+        .pb(8)
         .child(sectionLabel(tr(lang, "fieldTitle")))
         .child(
           Input.new(view.titleInput)
@@ -139,39 +133,43 @@ export function renderEditor(view, t, cx) {
           el
             .child(sectionLabel(tr(lang, "fieldColumn")))
             .child(
-              segmented(
-                t,
-                "ed-seg-col",
-                COLUMNS.map((c) => ({
-                  id: `ed-col-${c.key}`,
-                  label: tr(lang, c.labelKey),
-                  px: 10,
-                  active: view.colValue === c.key,
-                  color: c.key === "todo" ? t.foreground : t[c.token],
-                  onClick: (_e, cx) => {
-                    view.colValue = c.key;
-                    cx.notify();
-                  },
-                })),
+              h_flex().child(
+                segmented(
+                  t,
+                  "ed-seg-col",
+                  COLUMNS.map((c) => ({
+                    id: `ed-col-${c.key}`,
+                    label: tr(lang, c.labelKey),
+                    w: colSegW[c.key] ?? 64,
+                    active: view.colValue === c.key,
+                    color: c.key === "todo" ? t.foreground : t[c.token],
+                    onClick: (_e, cx) => {
+                      view.colValue = c.key;
+                      cx.notify();
+                    },
+                  })),
+                ),
               ),
             ),
         )
         .child(sectionLabel(tr(lang, "fieldPriority")))
         .child(
-          segmented(
-            t,
-            "ed-seg-prio",
-            PRIORITIES.map((pr) => ({
-              id: `ed-prio-${pr.key}`,
-              label: tr(lang, pr.labelKey),
-              px: 12,
-              active: view.prioValue === pr.key,
-              color: t[pr.token],
-              onClick: (_e, cx) => {
-                view.prioValue = pr.key;
-                cx.notify();
-              },
-            })),
+          h_flex().child(
+            segmented(
+              t,
+              "ed-seg-prio",
+              PRIORITIES.map((pr) => ({
+                id: `ed-prio-${pr.key}`,
+                label: tr(lang, pr.labelKey),
+                w: prioSegW[pr.key] ?? 56,
+                active: view.prioValue === pr.key,
+                color: t[pr.token],
+                onClick: (_e, cx) => {
+                  view.prioValue = pr.key;
+                  cx.notify();
+                },
+              })),
+            ),
           ),
         )
         .child(sectionLabel(tr(lang, "fieldExecutor"), executorHint))
@@ -237,7 +235,7 @@ export function renderEditor(view, t, cx) {
                 .children(
                   eligibleDeps.map((dep) => {
                     const active = view.dependsOn.includes(dep.id);
-                    const short = dep.title.length > 18 ? `${dep.title.slice(0, 18)}…` : dep.title;
+                    const short = truncateGraphemes(dep.title, 18);
                     return pill(
                       `ed-dep-${dep.id}`,
                       `${dep.id} ${short}`,
@@ -248,6 +246,7 @@ export function renderEditor(view, t, cx) {
                         cx.notify();
                       },
                       t.working,
+                      { maxW: 230, tooltip: `${dep.id} · ${dep.title}` },
                     );
                   }),
                 ),
@@ -275,7 +274,10 @@ export function renderEditor(view, t, cx) {
     )
     .child(
       h_flex()
-        .pt(14)
+        .mt(4)
+        .pt(12)
+        .border_t(1)
+        .border_color(t.border)
         .gap(8)
         .items_center()
         .when(Boolean(view.editingId), (el) => {
@@ -354,19 +356,7 @@ export function renderAiPlanner(view, t, cx) {
             .child(svg("mods/kanban/sparkle.svg").size(15).text_color(t.accent).flex_none())
             .child(div().text_size(15.5).font_semibold().child(tr(lang, "aiPlannerTitle"))),
         )
-        .child(
-          div()
-            .id("ai-esc")
-            .px(5)
-            .py(2)
-            .rounded(5)
-            .text_size(11)
-            .text_color(t.dim)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_click(() => closeOverlay(p.overlay))
-            .child("Esc"),
-        ),
+        .child(sheetEscBtn(t, "ai-esc", () => closeOverlay(p.overlay))),
     )
     .child(
       v_flex()
@@ -374,6 +364,7 @@ export function renderAiPlanner(view, t, cx) {
         .min_h(0)
         .overflow_y_scrollbar()
         .pr(4)
+        .pb(8)
         .child(sheetSectionLabel(t, tr(lang, "aiFieldMode")))
         .child(
           h_flex().child(
@@ -447,7 +438,10 @@ export function renderAiPlanner(view, t, cx) {
     )
     .child(
       h_flex()
-        .pt(14)
+        .mt(4)
+        .pt(12)
+        .border_t(1)
+        .border_color(t.border)
         .gap(8)
         .items_center()
         .child(div().flex_1())
