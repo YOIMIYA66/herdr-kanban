@@ -38,7 +38,7 @@ export async function loadKanbanModule(runtimeKey) {
   const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
   const herdrExports = [
     "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
-    "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
+    "settings", "keys", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
     "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
     "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows", "updates",
   ];
@@ -55,7 +55,7 @@ export async function loadKanbanModule(runtimeKey) {
   const moduleUrls = new Map([
     ["herdr", dataUrl(herdrSource)],
     ["gpui-kit", dataUrl(`${gpuiElementSource} export class View {}; export const div = createElement; export const svg = createElement; export const image = createElement;`)],
-    ["gpui-base", dataUrl(`${gpuiElementSource} const createTextState = (opts = {}) => { let v = String(opts?.value ?? ""); const listeners = new Map(); return { value: () => v, set_value: (n) => { v = String(n ?? ""); }, focus: () => {}, on: (ev, fn) => { listeners.set(ev, fn); }, emit: (ev, payload, cx) => listeners.get(ev)?.(payload, cx), release: () => {} }; }; export const h_flex = createElement; export const v_flex = createElement; export class InputState { static new(opts) { return createTextState(opts); } }; export const Input = { new: createElement }; export class TextareaState { static new(opts) { return createTextState(opts); } }; export const Textarea = { new: createElement }; export class ScrollHandle { static new() { return { scroll_to_item: () => {}, release: () => {} }; } }; export const TextView = { new: createElement, markdown: createElement };`)],
+    ["gpui-base", dataUrl(`${gpuiElementSource} const createTextState = (opts = {}) => { let v = String(opts?.value ?? ""); const listeners = new Map(); return { value: () => v, set_value: (n) => { v = String(n ?? ""); }, focus: () => {}, on: (ev, fn) => { listeners.set(ev, fn); }, emit: (ev, payload, cx) => listeners.get(ev)?.(payload, cx), release: () => {} }; }; export const h_flex = createElement; export const v_flex = createElement; export class InputState { static new(opts) { return createTextState(opts); } }; export const Input = { new: createElement }; export class TextareaState { static new(opts) { return createTextState(opts); } }; export const Textarea = { new: createElement }; export class ScrollHandle { static new() { return { scroll_to_item: () => {}, release: () => {} }; } }; export const Scrollbar = { new: createElement, vertical: createElement, horizontal: createElement }; export const TextView = { new: createElement, markdown: createElement };`)],
   ]);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {

@@ -57,7 +57,7 @@ Pure logic belongs in `mods/kanban/store.js`, which has no runtime imports and i
 Run all of the following locally and make sure they pass:
 
 ```sh
-# Run the full zero-dependency gate (mirrors CI: 133 tests across tests/*.test.mjs, JSON, security, #hex, SVG, installer parity & shell LF, doc links)
+# Run the full zero-dependency gate (mirrors CI: 137 tests across tests/*.test.mjs, JSON, security, #hex, SVG, installer parity & shell LF, doc links)
 node scripts/verify.mjs
 
 # Same gate plus native Herdr static/runtime mod check

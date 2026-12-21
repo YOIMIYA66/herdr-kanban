@@ -23,7 +23,7 @@ test("Kanban renderer and controller modules are acyclic and export their public
   assert.doesNotMatch(sources.actions, /from\s+["']\.\/(?:card|board-bars|board|chrome|editor|overlays|batch)\.js["']/);
   const renderers = {
     board: ["renderBoard"],
-    chrome: ["renderHeader", "renderSpacePicker", "renderTerminalsBar", "renderPaneHeader"],
+    chrome: ["renderHeader", "renderSpacePicker", "renderNewMenu", "renderTerminalsBar", "renderPaneHeader"],
     editor: ["renderEditor", "renderAiPlanner"],
     overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts"],
   };
@@ -72,6 +72,10 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
     window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
     layout: () => ({}),
     settings: () => ({ zoom: 1, wsl: "" }),
+    keys: () => [
+      { section: "global", action: "tab.new", keys: "secondary-shift-t" },
+      { section: "global", action: "space.new", keys: "secondary-shift-n" },
+    ],
     shared: () => undefined,
     setShared: () => {},
     checking: () => false,
@@ -90,7 +94,7 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
 
   try {
     const { renderBoard } = await importModule("board");
-    const { renderHeader, renderSpacePicker, renderTerminalsBar, renderPaneHeader } = await importModule("chrome");
+    const { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } = await importModule("chrome");
     const { renderEditor, renderAiPlanner } = await importModule("editor");
     const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } = await importModule("overlays");
     const t = {
@@ -120,6 +124,9 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
       searchInputs: { en: { focus: () => {}, set_value: () => {} }, zh: { focus: () => {}, set_value: () => {} } },
       popupRevealed: true,
       spaceCursor: 0,
+      newMenuCursor: 0,
+      executorsFailed: false,
+      executorsLoading: false,
       cardMenuCursor: 0,
       paneHovered: false,
       tabsScroll: {},
@@ -172,6 +179,7 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
     assert.doesNotThrow(() => renderBoard(view, t, cx));
     assert.doesNotThrow(() => renderHeader(view, t, cx));
     assert.doesNotThrow(() => renderSpacePicker(view, t));
+    assert.doesNotThrow(() => renderNewMenu(view, t));
     assert.doesNotThrow(() => renderTerminalsBar(view, t));
     assert.doesNotThrow(() => renderPaneHeader(view, t));
     assert.doesNotThrow(() => renderEditor(view, t, cx));

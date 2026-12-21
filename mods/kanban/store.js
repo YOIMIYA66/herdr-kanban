@@ -1246,20 +1246,303 @@ export function normalizeHeaderWidth(width, zoom = 1) {
   return Math.max(0, Math.round((width ?? 0) / safeZoom));
 }
 
-export function computeDockMenuAnchor(bounds, { zoom = 1, menuWidth = 250, menuHeight = 512, gapY = 6 } = {}) {
-  if (
-    !bounds ||
-    !Number.isFinite(bounds.x) ||
-    !Number.isFinite(bounds.y) ||
-    !Number.isFinite(bounds.width) ||
-    !Number.isFinite(bounds.height)
-  ) {
-    return null;
-  }
-  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+export function buildNewMenuChoices(executors, failed = false) {
+  const list = Array.isArray(executors) ? executors.filter((a) => a && typeof a === "object" && a.key !== "shell") : [];
+  const installed = list.filter((a) => Boolean(a.installed));
+  const uninstalled = failed ? [] : list.filter((a) => !a.installed).slice(0, 2);
+  return { installed, choices: [...installed, ...uninstalled] };
+}
+
+export function formatHerdrShortcut(rawKeys, isMac = false) {
+  const labels = isMac
+    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
+    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+  const modifier = new Map([
+    ["ctrl", "control"],
+    ["alt", "alt"],
+    ["shift", "shift"],
+    ["fn", "function"],
+    ["cmd", "platform"],
+    ["super", "platform"],
+    ["win", "platform"],
+    ["secondary", isMac ? "platform" : "control"],
+  ]);
+  const keyLabels = new Map([
+    ...Object.entries(labels),
+    ["escape", "Esc"],
+    ["pageup", "Page Up"],
+    ["pagedown", "Page Down"],
+  ]);
+  return String(rawKeys ?? "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((stroke) => {
+      const parts = stroke.split("-");
+      const held = new Set();
+      let key;
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
+        const lower = part.toLowerCase();
+        const mod = modifier.get(lower);
+        if (mod) {
+          held.add(mod);
+        } else if (i === parts.length - 1) {
+          if (/^[A-Z]$/.test(part)) held.add("shift");
+          key = lower;
+        } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
+          key = "-";
+          break;
+        } else if (parts[i + 1]?.length > 1 && parts[i + 1].startsWith(">")) {
+          key = part;
+          i += 1;
+        } else {
+          return stroke;
+        }
+      }
+      if (key === undefined) {
+        key = ["shift", "control", "alt", "platform", "function"].find((m) => held.has(m));
+        if (key === undefined) return stroke;
+        held.delete(key);
+      }
+      const first = [...key][0] ?? "";
+      const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
+      return [
+        ...Object.keys(labels)
+          .filter((m) => held.has(m))
+          .map((m) => labels[m]),
+        label,
+      ].join(isMac ? "" : " ");
+    })
+    .join(", ");
+}
+
+export const NEW_MENU_MAX_UNSCROLLED_AGENTS = 6;
+export const NEW_MENU_FIXED_CHROME_HEIGHT = 191;
+export const NEW_MENU_VIEWPORT_CHROME_OFFSET = 187;
+export const NEW_MENU_ROW_HEIGHT = 32;
+export const NEW_MENU_ROW_GAP = 3;
+
+export function isNewMenuScrollable(choiceCount, failed, cardHeight) {
+  const totalRows = Math.max(1, Math.floor(Number(choiceCount) || 0) + (failed ? 1 : 0));
+  const fullListHeight = totalRows * NEW_MENU_ROW_HEIGHT + Math.max(0, totalRows - 1) * NEW_MENU_ROW_GAP;
+  return Number(cardHeight) < NEW_MENU_FIXED_CHROME_HEIGHT + fullListHeight;
+}
+
+export function computeSmoothScrollMetrics({
+  contentHeight = 0,
+  viewportHeight = 0,
+  scrollY = 0,
+  trackPadding = 6,
+  minThumbHeight = 28,
+} = {}) {
+  const safeViewport = Math.max(0, Number(viewportHeight) || 0);
+  const safeContent = Math.max(0, Number(contentHeight) || 0);
+  const maxScroll = Math.max(0, Math.round(safeContent - safeViewport));
+  const clampedY = Math.max(0, Math.min(maxScroll, Number(scrollY) || 0));
+  const scrollable = maxScroll > 1;
+  const trackHeight = Math.max(0, Math.round(safeViewport - trackPadding * 2));
+  const thumbHeight =
+    scrollable && trackHeight > 0 && safeContent > 0
+      ? Math.min(trackHeight, Math.max(minThumbHeight, Math.round((safeViewport / safeContent) * trackHeight)))
+      : 0;
+  const thumbTravel = Math.max(0, trackHeight - thumbHeight);
+  const thumbTop = scrollable && maxScroll > 0 ? Math.round((clampedY / maxScroll) * thumbTravel) : 0;
   return {
-    x: Math.max(0, Math.round(bounds.x + bounds.width - menuWidth * safeZoom)),
-    y: Math.max(0, Math.round(bounds.y - (menuHeight + gapY) * safeZoom)),
+    maxScroll,
+    scrollY: clampedY,
+    scrollable,
+    trackHeight,
+    thumbHeight,
+    thumbTop,
+    thumbTravel,
+    canScrollUp: clampedY > 1,
+    canScrollDown: clampedY < maxScroll - 1,
+  };
+}
+
+export function applySmoothWheelDelta({
+  scrollY = 0,
+  maxScroll = 0,
+  deltaY = 0,
+  deltaLinesY = null,
+  now = 0,
+  lastWheelAt = 0,
+  lastWheelDir = 0,
+  streak = 0,
+} = {}) {
+  const safeMax = Math.max(0, Number(maxScroll) || 0);
+  const current = Math.max(0, Math.min(safeMax, Number(scrollY) || 0));
+  if (safeMax <= 0) {
+    return { scrollY: 0, changed: false, inputKind: "wheel", lastWheelAt: now, lastWheelDir: 0, streak: 0 };
+  }
+  const hasLines = typeof deltaLinesY === "number" && Number.isFinite(deltaLinesY) && deltaLinesY !== 0;
+  if (hasLines) {
+    const dir = deltaLinesY < 0 ? 1 : -1;
+    const rapid = lastWheelDir === dir && now > lastWheelAt && now - lastWheelAt < 140;
+    const nextStreak = rapid ? Math.min(4, (Number(streak) || 0) + 1) : 0;
+    const boost = 1 + nextStreak * 0.18;
+    const base = Math.min(72, Math.abs(deltaLinesY) * 18);
+    const next = Math.max(0, Math.min(safeMax, Math.round(current + dir * base * boost)));
+    return {
+      scrollY: next,
+      changed: next !== current,
+      inputKind: "wheel",
+      lastWheelAt: now,
+      lastWheelDir: dir,
+      streak: nextStreak,
+    };
+  }
+  const safeDelta = typeof deltaY === "number" && Number.isFinite(deltaY) ? deltaY : 0;
+  if (safeDelta === 0) {
+    return { scrollY: current, changed: false, inputKind: "touch", lastWheelAt, lastWheelDir, streak };
+  }
+  const dir = safeDelta < 0 ? 1 : -1;
+  const next = Math.max(0, Math.min(safeMax, Math.round((current - safeDelta) * 10) / 10));
+  return {
+    scrollY: next,
+    changed: Math.abs(next - current) >= 0.1,
+    inputKind: "touch",
+    lastWheelAt: now,
+    lastWheelDir: dir,
+    streak: 0,
+  };
+}
+
+export function computeRowRevealScrollY({
+  scrollY = 0,
+  maxScroll = 0,
+  rowIndex = 0,
+  rowHeight = NEW_MENU_ROW_HEIGHT,
+  rowGap = NEW_MENU_ROW_GAP,
+  topPad = 2,
+  viewportHeight = 0,
+  edgeMargin = 6,
+} = {}) {
+  const safeMax = Math.max(0, Number(maxScroll) || 0);
+  const current = Math.max(0, Math.min(safeMax, Number(scrollY) || 0));
+  const safeViewport = Math.max(0, Number(viewportHeight) || 0);
+  if (safeMax <= 0 || safeViewport <= 0) return 0;
+  const idx = Math.max(0, Math.floor(Number(rowIndex) || 0));
+  const rowTop = topPad + idx * (rowHeight + rowGap);
+  const rowBottom = rowTop + rowHeight;
+  let next = current;
+  if (rowTop - edgeMargin < current) next = rowTop - edgeMargin;
+  else if (rowBottom + edgeMargin > current + safeViewport) next = rowBottom + edgeMargin - safeViewport;
+  return Math.max(0, Math.min(safeMax, Math.round(next)));
+}
+
+export function computeNewMenuLayout({
+  choiceCount = 0,
+  failed = false,
+  bounds = null,
+  zoom = 1,
+  mode = "split",
+  boardWeight = null,
+  workspaceWeight = null,
+} = {}) {
+  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const cardWidth = 276;
+  const padX = 8;
+  const gapY = 6;
+  const headerHeight = 52;
+  const topMargin = 10;
+  const bottomMargin = 10;
+  const rowHeight = NEW_MENU_ROW_HEIGHT;
+  const rowGap = NEW_MENU_ROW_GAP;
+  // border(2) + padding(16) + terminal(32) + heading(24) + divider(11) + footer 3 rows(94) + 4 outer gaps(8) + cushion(2)
+  const fixedChromeHeight = NEW_MENU_FIXED_CHROME_HEIGHT;
+  // When overflowing past the cap, show 6 full spacious rows + a 16px peek of the 7th row as a native scroll cue.
+  const scrolledListHeight = 6 * rowHeight + 5 * rowGap + 16;
+  const minCardHeight = fixedChromeHeight + rowHeight;
+
+  const totalRows = Math.max(1, Math.floor(Number(choiceCount) || 0) + (failed ? 1 : 0));
+  const fullListHeight = totalRows * rowHeight + Math.max(0, totalRows - 1) * rowGap;
+  const desiredListHeight = totalRows <= NEW_MENU_MAX_UNSCROLLED_AGENTS ? fullListHeight : scrolledListHeight;
+  const desiredCardHeight = fixedChromeHeight + desiredListHeight;
+
+  const hasBounds =
+    Boolean(bounds) &&
+    typeof bounds.x === "number" &&
+    Number.isFinite(bounds.x) &&
+    typeof bounds.y === "number" &&
+    Number.isFinite(bounds.y) &&
+    typeof bounds.width === "number" &&
+    Number.isFinite(bounds.width) &&
+    typeof bounds.height === "number" &&
+    Number.isFinite(bounds.height);
+
+  if (!hasBounds) {
+    const padTop = 12;
+    const padBottom = 6;
+    return {
+      at: null,
+      placement: "above",
+      scrollable: totalRows > NEW_MENU_MAX_UNSCROLLED_AGENTS,
+      cardWidth,
+      cardHeight: desiredCardHeight,
+      padLeft: padX,
+      padRight: padX,
+      padTop,
+      padBottom,
+      overlayWidth: cardWidth + padX * 2,
+      overlayHeight: desiredCardHeight + padTop + padBottom,
+    };
+  }
+
+  const triggerTop = bounds.y / safeZoom;
+  const triggerBottom = (bounds.y + bounds.height) / safeZoom;
+  const triggerRight = (bounds.x + bounds.width) / safeZoom;
+  const availableAbove = Math.max(0, triggerTop - headerHeight - topMargin - gapY);
+
+  let availableBelow = 0;
+  if (mode !== "board") {
+    const boardLogicalH = Math.max(120, triggerTop - headerHeight - 8);
+    const wBoard = typeof boardWeight === "number" && Number.isFinite(boardWeight) && boardWeight > 0
+      ? boardWeight
+      : mode === "terminal"
+        ? 28
+        : 58;
+    const wWork = typeof workspaceWeight === "number" && Number.isFinite(workspaceWeight) && workspaceWeight > 0
+      ? workspaceWeight
+      : mode === "terminal"
+        ? 72
+        : 42;
+    const estimatedWorkspaceH = boardLogicalH * (wWork / wBoard);
+    availableBelow = Math.max(0, estimatedWorkspaceH - 38 - gapY - bottomMargin);
+  }
+
+  const placement =
+    mode !== "board" && availableAbove < desiredCardHeight && availableBelow > availableAbove ? "below" : "above";
+  const chosenSpace = placement === "below" ? availableBelow : availableAbove;
+  const cardHeight = Math.max(minCardHeight, Math.min(desiredCardHeight, Math.floor(chosenSpace)));
+  const scrollable = isNewMenuScrollable(choiceCount, failed, cardHeight);
+
+  const padTop = placement === "above" ? 12 : 4;
+  const padBottom = placement === "above" ? 6 : 16;
+
+  const cardLeftLogical = triggerRight - cardWidth;
+  const desiredOverlayX = (cardLeftLogical - padX) * safeZoom;
+  const overlayX = Math.max(0, Math.round(desiredOverlayX));
+  const padLeft = Math.max(0, Math.round((cardLeftLogical * safeZoom - overlayX) / safeZoom));
+  const padRight = padX;
+
+  const cardTopLogical = placement === "above" ? triggerTop - gapY - cardHeight : triggerBottom + gapY;
+  const desiredOverlayY = (cardTopLogical - padTop) * safeZoom;
+  const overlayY = Math.max(0, Math.round(desiredOverlayY));
+  const actualPadTop = Math.max(0, Math.round((cardTopLogical * safeZoom - overlayY) / safeZoom));
+
+  return {
+    at: { x: overlayX, y: overlayY },
+    placement,
+    scrollable,
+    cardWidth,
+    cardHeight,
+    padLeft,
+    padRight,
+    padTop: actualPadTop,
+    padBottom,
+    overlayWidth: cardWidth + padLeft + padRight,
+    overlayHeight: cardHeight + actualPadTop + padBottom,
   };
 }
 

@@ -233,8 +233,8 @@ export function renderCardMenu(view, t) {
         .relative()
         .w(cardWidth)
         .h(cardHeight)
-        .top(revealed ? 0 : -6)
-        .opacity(revealed ? 1 : 0.01)
+        .top(revealed ? 0 : -5)
+        .opacity(revealed ? 1 : 0.15)
         .rounded(10)
         .bg(t.popover)
         .border(1)
@@ -243,8 +243,8 @@ export function renderCardMenu(view, t) {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .when(smooth, (el) =>
           el
-            .spring("top", { response: 165, damping: 0.92 })
-            .spring("opacity", { response: 120, damping: 1 }),
+            .spring("top", { response: 135, damping: 1 })
+            .transition("opacity", { duration: 130, easing: "ease-out" }),
         )
         .child(
           v_flex()

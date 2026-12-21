@@ -48,7 +48,13 @@ import {
   normalizeMotionMode,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
-  computeDockMenuAnchor,
+  NEW_MENU_MAX_UNSCROLLED_AGENTS,
+  buildNewMenuChoices,
+  formatHerdrShortcut,
+  computeNewMenuLayout,
+  computeSmoothScrollMetrics,
+  applySmoothWheelDelta,
+  computeRowRevealScrollY,
   countOpenTasksBySpace,
   computeSpacePickerLayout,
   computeCompletionProgress,
@@ -960,23 +966,204 @@ test("computeSpacePickerLayout anchors flush under trigger bounds and scales acr
   assert.equal(nearLeftEdge.padLeft, 3);
 });
 
-test("computeDockMenuAnchor right-aligns the new-menu above the dock + button and clamps at zero", () => {
-  const bounds = { x: 1000, y: 740, width: 28, height: 28 };
-  assert.deepEqual(computeDockMenuAnchor(bounds), { x: 778, y: 222 });
-  // 250 * 1.25 = 312.5 -> 715.5 rounds to 716; (512 + 6) * 1.25 = 647.5 -> 92.5 rounds to 93
-  assert.deepEqual(computeDockMenuAnchor(bounds, { zoom: 1.25 }), { x: 716, y: 93 });
-  assert.deepEqual(computeDockMenuAnchor(bounds, { zoom: 0 }), { x: 778, y: 222 });
-  assert.deepEqual(computeDockMenuAnchor({ x: 10, y: 100, width: 20, height: 20 }), { x: 0, y: 0 });
-  assert.deepEqual(
-    computeDockMenuAnchor({ x: 400, y: 600, width: 20, height: 20 }, { menuWidth: 200, menuHeight: 100, gapY: 10 }),
-    { x: 220, y: 490 },
+test("buildNewMenuChoices filters shell, keeps installed agents, and caps uninstalled preview", () => {
+  const executors = [
+    { key: "shell", name: "Shell", installed: true, run: ["pwsh"] },
+    { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
+    { key: "codex", name: "Codex", installed: true, run: ["codex"] },
+    { key: "aider", name: "Aider", installed: false, run: ["aider"] },
+    { key: "kiro", name: "Kiro", installed: false, run: ["kiro"] },
+    { key: "goose", name: "Goose", installed: false, run: ["goose"] },
+  ];
+  const normal = buildNewMenuChoices(executors, false);
+  assert.deepEqual(normal.installed.map((a) => a.key), ["claude", "codex"]);
+  assert.deepEqual(normal.choices.map((a) => a.key), ["claude", "codex", "aider", "kiro"]);
+
+  const failed = buildNewMenuChoices(executors, true);
+  assert.deepEqual(failed.installed.map((a) => a.key), ["claude", "codex"]);
+  assert.deepEqual(failed.choices.map((a) => a.key), ["claude", "codex"]);
+
+  assert.deepEqual(buildNewMenuChoices(null), { installed: [], choices: [] });
+});
+
+test("formatHerdrShortcut formats Herdr keybindings for Windows/Linux and macOS", () => {
+  assert.equal(formatHerdrShortcut("secondary-shift-t", false), "Ctrl ⇧ T");
+  assert.equal(formatHerdrShortcut("secondary-shift-t", true), "⇧⌘T");
+  assert.equal(formatHerdrShortcut("secondary-shift-n", false), "Ctrl ⇧ N");
+  assert.equal(formatHerdrShortcut("secondary-shift-n", true), "⇧⌘N");
+  assert.equal(formatHerdrShortcut("ctrl-alt-K", false), "Ctrl Alt ⇧ K");
+  assert.equal(formatHerdrShortcut("ctrl--", false), "Ctrl -");
+  assert.equal(formatHerdrShortcut("escape", false), "Esc");
+  assert.equal(formatHerdrShortcut("", false), "");
+  assert.equal(formatHerdrShortcut(null, true), "");
+});
+
+test("computeNewMenuLayout switches to scroll past threshold, clears header in Split, and flips below in Term", () => {
+  // Few models (<= 6) shrink tightly above the dock + button without scrolling
+  const three = computeNewMenuLayout({
+    choiceCount: 3,
+    bounds: { x: 990, y: 513, width: 24, height: 24 },
+    zoom: 1,
+    mode: "split",
+  });
+  assert.equal(three.placement, "above");
+  assert.equal(three.scrollable, false);
+  assert.equal(three.cardWidth, 276);
+  assert.equal(three.cardHeight, 293);
+  assert.equal(three.at.x + three.padLeft + three.cardWidth, 1014);
+  assert.equal(three.at.y + three.padTop + three.cardHeight, 507);
+
+  // At exact threshold (6 models), all 6 show without scrollbar
+  const six = computeNewMenuLayout({
+    choiceCount: NEW_MENU_MAX_UNSCROLLED_AGENTS,
+    bounds: { x: 990, y: 513, width: 24, height: 24 },
+    zoom: 1,
+    mode: "split",
+  });
+  assert.equal(six.placement, "above");
+  assert.equal(six.scrollable, false);
+  assert.equal(six.cardHeight, 398);
+
+  // 10+ models cap at scrolled height (414px) and stay well below the 52px header in Split mode
+  const ten = computeNewMenuLayout({
+    choiceCount: 10,
+    bounds: { x: 990, y: 513, width: 24, height: 24 },
+    zoom: 1,
+    mode: "split",
+  });
+  assert.equal(ten.placement, "above");
+  assert.equal(ten.scrollable, true);
+  assert.equal(ten.cardHeight, 414);
+  const tenCardTop = ten.at.y + ten.padTop;
+  assert.ok(tenCardTop >= 62, `expected card top (${tenCardTop}) to clear 52px header + 10px margin`);
+  assert.equal(tenCardTop + ten.cardHeight, 507);
+
+  // 25 models use the exact same bounded card height as 10 models
+  const twentyFive = computeNewMenuLayout({
+    choiceCount: 25,
+    bounds: { x: 990, y: 513, width: 24, height: 24 },
+    zoom: 1,
+    mode: "split",
+  });
+  assert.equal(twentyFive.cardHeight, ten.cardHeight);
+  assert.equal(twentyFive.scrollable, true);
+
+  // Term mode (dock high near y=275) flips cleanly downward into the terminal area
+  const term = computeNewMenuLayout({
+    choiceCount: 10,
+    bounds: { x: 990, y: 275, width: 24, height: 24 },
+    zoom: 1,
+    mode: "terminal",
+    boardWeight: 28,
+    workspaceWeight: 72,
+  });
+  assert.equal(term.placement, "below");
+  assert.equal(term.scrollable, true);
+  assert.equal(term.cardHeight, 414);
+  assert.equal(term.at.y + term.padTop, 305);
+
+  // Short Split window clamps cardHeight below 414px so top still clears the 52px header
+  const shortSplit = computeNewMenuLayout({
+    choiceCount: 10,
+    bounds: { x: 990, y: 400, width: 24, height: 24 },
+    zoom: 1,
+    mode: "split",
+    boardWeight: 58,
+    workspaceWeight: 42,
+  });
+  assert.equal(shortSplit.placement, "above");
+  assert.equal(shortSplit.scrollable, true);
+  assert.equal(shortSplit.cardHeight, 332);
+  assert.equal(shortSplit.at.y + shortSplit.padTop, 62);
+
+  // Board mode (dock collapsed at bottom) always opens upward
+  const board = computeNewMenuLayout({
+    choiceCount: 10,
+    bounds: { x: 990, y: 776, width: 24, height: 24 },
+    zoom: 1,
+    mode: "board",
+  });
+  assert.equal(board.placement, "above");
+  assert.equal(board.cardHeight, 414);
+
+  // Zoom scaling right-aligns the card edge accurately and clamps near left edge
+  const zoomed = computeNewMenuLayout({
+    choiceCount: 10,
+    bounds: { x: 990, y: 640, width: 24, height: 24 },
+    zoom: 1.25,
+    mode: "split",
+  });
+  assert.equal(zoomed.at.x + (zoomed.padLeft + zoomed.cardWidth) * 1.25, 1014);
+  assert.equal(zoomed.placement, "above");
+
+  const nearLeft = computeNewMenuLayout({
+    choiceCount: 3,
+    bounds: { x: 10, y: 513, width: 24, height: 24 },
+    zoom: 1,
+    mode: "split",
+  });
+  assert.equal(nearLeft.at.x, 0);
+  assert.equal(nearLeft.padLeft, 0);
+
+  // Missing or invalid bounds fall back cleanly with at: null
+  const noBounds = computeNewMenuLayout({ choiceCount: 10, bounds: null, zoom: 0 });
+  assert.equal(noBounds.at, null);
+  assert.equal(noBounds.placement, "above");
+  assert.equal(noBounds.scrollable, true);
+  assert.equal(noBounds.cardHeight, 414);
+  assert.equal(computeNewMenuLayout({ choiceCount: 2, bounds: { x: NaN, y: 2, width: 20, height: 20 } }).at, null);
+});
+
+test("computeSmoothScrollMetrics, applySmoothWheelDelta, and computeRowRevealScrollY compute iOS-style scroll geometry", () => {
+  // Non-scrollable content produces zero travel and hides scrollbar
+  const fits = computeSmoothScrollMetrics({ contentHeight: 180, viewportHeight: 223, scrollY: 40 });
+  assert.equal(fits.scrollable, false);
+  assert.equal(fits.maxScroll, 0);
+  assert.equal(fits.scrollY, 0);
+  assert.equal(fits.thumbHeight, 0);
+
+  // 10 agents (351px) in 223px viewport -> maxScroll 128px, proportional pill thumb inside padded track
+  const mid = computeSmoothScrollMetrics({ contentHeight: 351, viewportHeight: 223, scrollY: 64, trackPadding: 6, minThumbHeight: 30 });
+  assert.equal(mid.scrollable, true);
+  assert.equal(mid.maxScroll, 128);
+  assert.equal(mid.trackHeight, 211);
+  assert.equal(mid.thumbHeight, Math.round((223 / 351) * 211));
+  assert.equal(mid.canScrollUp, true);
+  assert.equal(mid.canScrollDown, true);
+  assert.equal(mid.thumbTop, Math.round(0.5 * mid.thumbTravel));
+
+  // Discrete mouse wheel notches accelerate smoothly on rapid consecutive flicks and clamp at bounds
+  const notch1 = applySmoothWheelDelta({ scrollY: 0, maxScroll: 300, deltaLinesY: -3, now: 1000 });
+  assert.equal(notch1.inputKind, "wheel");
+  assert.equal(notch1.scrollY, 54);
+  assert.equal(notch1.streak, 0);
+
+  const notch2 = applySmoothWheelDelta({
+    scrollY: notch1.scrollY,
+    maxScroll: 300,
+    deltaLinesY: -3,
+    now: 1060,
+    lastWheelAt: notch1.lastWheelAt,
+    lastWheelDir: notch1.lastWheelDir,
+    streak: notch1.streak,
+  });
+  assert.equal(notch2.streak, 1);
+  assert.ok(notch2.scrollY - notch1.scrollY > 54, "rapid second flick in same direction should gently accelerate");
+
+  // Precision touchpad delta tracks directly with touch inputKind
+  const touch = applySmoothWheelDelta({ scrollY: 40, maxScroll: 300, deltaY: -12.5, now: 2000 });
+  assert.equal(touch.inputKind, "touch");
+  assert.equal(touch.scrollY, 52.5);
+
+  // Keyboard reveal brings off-screen rows into view with breathing margin
+  assert.equal(
+    computeRowRevealScrollY({ scrollY: 0, maxScroll: 128, rowIndex: 8, viewportHeight: 223 }),
+    97,
   );
-  assert.equal(computeDockMenuAnchor(null), null);
-  assert.equal(computeDockMenuAnchor(undefined), null);
-  assert.equal(computeDockMenuAnchor({}), null);
-  assert.equal(computeDockMenuAnchor({ x: 1, y: 2, width: 20 }), null);
-  assert.equal(computeDockMenuAnchor({ x: "1", y: 2, width: 20, height: 20 }), null);
-  assert.equal(computeDockMenuAnchor({ x: NaN, y: 2, width: 20, height: 20 }), null);
+  assert.equal(
+    computeRowRevealScrollY({ scrollY: 120, maxScroll: 128, rowIndex: 0, viewportHeight: 223 }),
+    0,
+  );
 });
 
 test("countOpenTasksBySpace aggregates open tasks per space and skips done or unscoped tasks", () => {
