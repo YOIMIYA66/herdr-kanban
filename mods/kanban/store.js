@@ -314,7 +314,8 @@ export function computeCardMenuHeight({ task, live } = {}) {
     ? Number(Boolean(live)) + 1
     : 1 +
       Number(live?.status === "blocked" && Boolean(live.address)) +
-      Number(task?.column === "in_progress" && live?.status === "done");
+      Number(task?.column === "in_progress" && live?.status === "done") +
+      Number(task?.column === "in_review" && live?.status === "done");
   const operationRows =
     5 +
     Number(task?.column === "in_progress" || task?.column === "in_review") +
@@ -421,6 +422,65 @@ export function moveOrReorderTask(data, taskId, targetCol, beforeTaskId = null, 
   }
   data.tasks.push(item);
   return { changed: true, blocked: [] };
+}
+
+export function hasActiveFilters({ scope = "all", activeSpaceId = "", priority = "all", query = "" } = {}) {
+  return (
+    priority !== "all" ||
+    Boolean(String(query ?? "").trim()) ||
+    (scope === "space" && Boolean(activeSpaceId))
+  );
+}
+
+export function computeHeaderLayout(
+  logicalWidth,
+  { lang = "en", hasSpaceBadge = false, searchActive = false } = {},
+) {
+  const full = {
+    compactMain: false,
+    compactNewTask: false,
+    searchWidth: searchActive ? 204 : 156,
+    spaceMaxWidth: hasSpaceBadge ? 230 : 168,
+    gap: 8,
+  };
+  if (typeof logicalWidth !== "number" || !Number.isFinite(logicalWidth) || logicalWidth <= 0) {
+    return full;
+  }
+  const isZh = lang === "zh";
+  if (logicalWidth < (isZh ? 1000 : 930)) {
+    return {
+      compactMain: true,
+      compactNewTask: true,
+      searchWidth: searchActive ? 124 : 96,
+      spaceMaxWidth: hasSpaceBadge ? 144 : 116,
+      gap: 6,
+    };
+  }
+  if (logicalWidth < (isZh ? 1100 : 1020)) {
+    return {
+      compactMain: true,
+      compactNewTask: false,
+      searchWidth: searchActive ? 144 : 110,
+      spaceMaxWidth: hasSpaceBadge ? 170 : 132,
+      gap: 7,
+    };
+  }
+  if (logicalWidth < (isZh ? 1220 : 1140)) {
+    return {
+      compactMain: false,
+      compactNewTask: false,
+      searchWidth: searchActive ? 172 : 132,
+      spaceMaxWidth: hasSpaceBadge ? 196 : 148,
+      gap: 8,
+    };
+  }
+  return full;
+}
+
+export function hasPendingHerdrUpdate(updateInfo) {
+  const app = updateInfo?.app;
+  if (!app || typeof app !== "object") return false;
+  return Boolean(app.ready || (app.available && !(updateInfo?.mode === "auto" && app.downloading)));
 }
 
 export function filterTasks(tasks, { scope = "all", activeSpaceId = "", priority = "all", query = "" } = {}) {

@@ -112,6 +112,11 @@ export function renderCardMenu(view, t) {
       view.moveTask(cx, task.id, "in_review", null, p.overlay);
     }, t.accent);
   }
+  if (task.column === "in_review" && live?.status === "done") {
+    addRow(`kb-menu-done-${task.id}`, null, tr(lang, "moveToDone"), (_e, cx) => {
+      view.moveTask(cx, task.id, "done", null, p.overlay);
+    }, t.ansi2);
+  }
   if (isDoneCol && Boolean(live)) {
     addRow(`kb-menu-close-term-${task.id}`, null, tr(lang, "closeLinkedTerm"), () => {
       closeLinkedTerminal(task);
