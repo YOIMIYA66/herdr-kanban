@@ -337,7 +337,7 @@ herdr-kanban/
 │   ├── board-bars.js            # 统一标签筛选栏、筛选状态条、未绑定 Agent 条、示例清理条、批量操作栏与撤销条
 │   ├── card.js                  # 任务卡片渲染（优先级、标签、实时状态、耗时、阻塞预览与拖拽交互）
 │   ├── ui.js                    # 共享状态键、Herdr 运行时辅助函数与实体质感 GPUI 基础组件
-│   ├── chrome.js                # 顶栏、空间切换下拉、融合终端停靠栏与窗格头视图
+│   ├── chrome.js                # 顶栏、空间切换下拉、可滚动停靠栏启动菜单、融合终端停靠栏与窗格头视图
 │   ├── editor.js                # 任务编辑弹窗与 AI 规划与整理弹窗视图
 │   ├── overlays.js              # 卡片右键菜单、归档浏览、评审交接、快速查看与快捷键面板
 │   ├── store.js                 # 纯业务逻辑（数据规范化、标签、多词搜索、优先级排序、批量操作、快速添加解析、DAG、撤销栈与 AI 提示词）
@@ -348,7 +348,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # 纯单色上箭头图标（空间切换器展开态）
 │   └── preview.svg              # Settings -> Look 预览缩略图
 ├── scripts/                     # 安全安装/卸载脚本与统一 verify.mjs 门禁
-├── tests/                       # 133 项零依赖 Node.js 单元测试（store、batch-tags、renderers、controller、helpers）
+├── tests/                       # 137 项零依赖 Node.js 单元测试（store、batch-tags、renderers、controller、helpers）
 └── .github/                     # CI 工作流、Issue 表单与 PR 模板
 ```
 

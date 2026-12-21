@@ -338,7 +338,7 @@ herdr-kanban/
 │   ├── board-bars.js            # Unified Tag Bar, Active Filter Strip, unlinked agents, starter strip, Batch Action Toolbar, and Undo strip
 │   ├── card.js                  # Task card renderer (priority, tags, live status, elapsed age, whisper preview, drag hooks)
 │   ├── ui.js                    # Shared state keys, Herdr runtime helpers, and solid GPUI UI primitives
-│   ├── chrome.js                # Header bar, Space switcher dropdown, stacked terminal dock, and pane header
+│   ├── chrome.js                # Header bar, Space switcher, scrollable dock new-menu, stacked terminal dock, and pane header
 │   ├── editor.js                # Task editor modal and AI Plan & Organize launcher
 │   ├── overlays.js              # Card context menu, Archive browser, Reviewer handoff, Quick-Look, and Shortcuts
 │   ├── store.js                 # Pure domain logic (schema, tags, multi-token search, priority sort, batch ops, quick-add parser, DAG, undo stack, AI prompts)
@@ -349,7 +349,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install/uninstall scripts + unified verify.mjs gate
-├── tests/                       # 133 zero-dependency Node.js tests (store, batch-tags, renderers, controller, helpers)
+├── tests/                       # 137 zero-dependency Node.js tests (store, batch-tags, renderers, controller, helpers)
 └── .github/                     # CI workflow, Issue forms, and PR template
 ```
 

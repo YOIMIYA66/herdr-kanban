@@ -4,6 +4,20 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-21
+
+Native scrollable dock launcher with GPU-spring smooth scrolling, multi-token AND search, modular codebase split, and cross-platform script/test hardening. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 130 to 137 checks.
+
+### Added
+
+- **Kanban-owned dock `+` launcher (`role: "new-menu"`) with native GPU-spring smooth scrolling** — replaced the fixed-height (`491px`) built-in `new-menu` delegation with a bilingual (`EN` / `简体中文`) native GPUI popup that fits up to 6 agents snugly and switches to a bounded (`276×414`) internal scrollable list beyond 6 agents while keeping `Terminal` and `New space / Worktree` actions pinned; dynamically clamps upward height to clear the `52px` header bar in Split mode and flips downward into the terminal area in Term mode; converts discrete Windows mouse-wheel notches into fluid critically-damped native GPUI spring scrolling (`spring("top", ...)`) with rapid-flick acceleration, finger-glued touchpad tracking, a slim `4px → 5px` floating pill scrollbar in a dedicated `18px` right breathing gutter (with click/drag and top scroll hairline), keyboard `↑/↓/j/k/Enter/Esc` + `1–9` quick-launch, toggle-on-reclick, and automatic dock expansion from Board mode (#32).
+- **Multi-token AND search** — added `tokenizeSearchQuery` and `matchesTaskSearch` across both Board and Archive search so space-separated queries such as `auth #bug codex` match all terms in any order (#31).
+
+### Changed
+
+- **Popup motion & hover-scroll polish** — unified origin-aware critically-damped entrance springs (`±5px`, `response: 135, damping: 1`) + `130ms ease-out` opacity (`0.15 → 1`) + press feedback across `new-menu`, `space-picker`, and `card-menu`; removed per-row `.on_hover(... cx.notify())` JS rebuilds and noisy short-label tooltips from `renderNewMenu` and `renderSpacePicker`, and added a decoupled `Scrollbar.vertical` breathing gutter to `renderSpacePicker` (#32).
+- **Modular architecture & cross-platform verification hardening** — split `board.js` into `board.js`, `card.js`, and `board-bars.js`; split `main.js` into `main.js`, `batch.js`, and `actions.js`; split the monolithic test file into `tests/store.test.mjs`, `tests/batch-tags.test.mjs`, `tests/renderers.test.mjs`, `tests/controller.test.mjs`, and `tests/helpers.mjs` with auto-discovery in `scripts/verify.mjs`; enforced LF line endings on `scripts/*.sh` via `.gitattributes` and automated installer/untracked-file parity checks across all 17 tracked mod files (#30, #31).
+
 ## [1.3.1] - 2026-12-21
 
 Micro-interaction polish, full keyboard-flow continuity, modular board renderer extraction, and refreshed sanitized `v1.3` showcase screenshots. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 117 to 130 checks.
