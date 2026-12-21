@@ -463,7 +463,7 @@ export function unmetDepsOf(task, byId) {
 export function computeCardMenuHeight({ task, live } = {}) {
   const isDoneCol = task?.column === "done";
   const runtimeRows = isDoneCol
-    ? Number(Boolean(live)) + 1
+    ? Number(Boolean(live)) + 2
     : 1 +
       Number(live?.status === "blocked" && Boolean(live.address)) +
       Number(task?.column === "in_progress" && live?.status === "done") +
@@ -741,6 +741,12 @@ export function batchArchiveTasks(data, taskIds, now = Date.now()) {
   data.archived.unshift(...archivedTasks);
   if (data.archived.length > 200) data.archived = data.archived.slice(0, 200);
   return { archivedTasks, count: archivedTasks.length, changed: true };
+}
+
+export function archiveSingleTask(data, taskId, now = Date.now()) {
+  if (!data || !Array.isArray(data.tasks) || typeof taskId !== "string" || !taskId) return null;
+  const res = batchArchiveTasks(data, [taskId], now);
+  return res.archivedTasks[0] ?? null;
 }
 
 export function batchDeleteTasks(data, taskIds) {

@@ -519,7 +519,7 @@ export function renderAiPlanner(view, t, cx) {
           ),
         )
         .child(
-          Textarea.new(view.aiInput)
+          Textarea.new(typeof view.activeAiInput === "function" ? view.activeAiInput() : view.aiInput)
             .h(108)
             .p(8)
             .rounded(8)

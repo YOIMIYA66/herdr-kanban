@@ -39,6 +39,7 @@ import {
   filterTasks,
   isTaskVisibleUnderFilters,
   archiveDoneTasks,
+  archiveSingleTask,
   formatElapsedAge,
   resolveLiveElapsedSince,
   normalizeWorkspaceMode,
@@ -141,7 +142,7 @@ async function loadKanbanModule(runtimeKey) {
 }
 
 test("Kanban renderer modules are acyclic and export their public renderers", () => {
-  const files = ["ui", "chrome", "editor", "overlays", "main"];
+  const files = ["ui", "board", "chrome", "editor", "overlays", "main"];
   const sources = Object.fromEntries(files.map((name) => [
     name,
     readFileSync(new URL(`../mods/kanban/${name}.js`, import.meta.url), "utf8"),
@@ -149,11 +150,13 @@ test("Kanban renderer modules are acyclic and export their public renderers", ()
   for (const name of files.slice(0, -1)) {
     assert.doesNotMatch(sources[name], /from\s+["']\.\/main\.js["']/);
   }
-  assert.doesNotMatch(sources.ui, /from\s+["']\.\/(?:chrome|editor|overlays)\.js["']/);
-  assert.doesNotMatch(sources.chrome, /from\s+["']\.\/(?:editor|overlays)\.js["']/);
-  assert.doesNotMatch(sources.editor, /from\s+["']\.\/(?:chrome|overlays)\.js["']/);
-  assert.doesNotMatch(sources.overlays, /from\s+["']\.\/(?:chrome|editor)\.js["']/);
+  assert.doesNotMatch(sources.ui, /from\s+["']\.\/(?:board|chrome|editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.board, /from\s+["']\.\/(?:chrome|editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.chrome, /from\s+["']\.\/(?:board|editor|overlays)\.js["']/);
+  assert.doesNotMatch(sources.editor, /from\s+["']\.\/(?:board|chrome|overlays)\.js["']/);
+  assert.doesNotMatch(sources.overlays, /from\s+["']\.\/(?:board|chrome|editor)\.js["']/);
   const renderers = {
+    board: ["renderBoard"],
     chrome: ["renderHeader", "renderSpacePicker", "renderTerminalsBar", "renderPaneHeader"],
     editor: ["renderEditor", "renderAiPlanner"],
     overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts"],
@@ -163,10 +166,11 @@ test("Kanban renderer modules are acyclic and export their public renderers", ()
       assert.match(sources[name], new RegExp(`export function ${exported}\\(view,`));
     }
   }
+  assert.match(sources.board, /export function renderCard\(\s*view,/);
   assert.match(sources.main, /export default class Kanban extends View/);
 });
 
-test("all extracted chrome, editor, and overlay renderers execute cleanly", async () => {
+test("all extracted board, chrome, editor, and overlay renderers execute cleanly", async () => {
   const runtimeKey = "__kanbanAllRenderersSmokeTest";
   const task = {
     id: "T-1",
@@ -203,6 +207,9 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
     notify: () => {},
     closeOverlay: () => {},
     pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
     layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
     home: () => "/home/user",
     terminalRows: () => ({ total: 0, rows: [] }),
@@ -211,22 +218,32 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
   const { importModule, deregister } = await loadKanbanModule(runtimeKey);
 
   try {
+    const { renderBoard } = await importModule("board");
     const { renderHeader, renderSpacePicker, renderTerminalsBar, renderPaneHeader } = await importModule("chrome");
     const { renderEditor, renderAiPlanner } = await importModule("editor");
     const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } = await importModule("overlays");
     const t = {
-      background: "bg", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
+      background: "bg", canvas: "canvas", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
       border: "border", input: "input", hover: "hover", selected: "selected", foreground: "fg",
       muted: "muted", dim: "dim", accent: "accent", solid: "solid", solid_foreground: "sfg",
       working: "working", blocked: "blocked", idle: "idle", ansi2: "ansi2",
     };
-    const cx = { notify: () => {}, spawn: () => {}, stop_propagation: () => {} };
+    const cx = { notify: () => {}, spawn: () => {}, stop_propagation: () => {}, timer: { after: () => ({ cancel() {} }) } };
     const view = {
       handle: {},
+      boardHandle: {},
       store: { tasks: [task], archived: [{ ...task, id: "T-2", column: "done", archivedAt: 10 }] },
       allTasks: [task],
       executors: [{ key: "codex", name: "Codex", installed: true, run: ["codex"] }],
       headerRawWidth: 1200,
+      boardRawWidth: 1200,
+      selectedIds: new Set(),
+      selectMode: false,
+      undoStack: [],
+      redoStack: [],
+      undoBanner: null,
+      quickAddOpen: false,
+      batchTagOpen: false,
       lastSearchFocus: 0,
       searchFocused: false,
       searchInputs: { en: { focus: () => {}, set_value: () => {} }, zh: { focus: () => {}, set_value: () => {} } },
@@ -281,6 +298,7 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
       isDockCollapsed: () => false,
     };
 
+    assert.doesNotThrow(() => renderBoard(view, t, cx));
     assert.doesNotThrow(() => renderHeader(view, t, cx));
     assert.doesNotThrow(() => renderSpacePicker(view, t));
     assert.doesNotThrow(() => renderTerminalsBar(view, t));
@@ -1933,9 +1951,9 @@ test("computeCardMenuHeight accounts for every runtime and operation row", () =>
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 418);
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 450);
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 450);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 354);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 386);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 386);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 418);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 450);
   assert.equal(computeCardMenuHeight(), 386);
 });
 
@@ -4360,6 +4378,123 @@ test("quick-add Shift+Enter / Ctrl+Enter promotes to editor exactly once without
     board.quickAddInputs.en.set_value("In-flight");
     board.openQuickAddEditor(cx);
     assert.equal(openedOverlays.length, 2);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("archiveSingleTask and Done card-menu archive remove one task, clean deps, close linked terminal, and record undo", async () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Finished work", column: "done", tabName: "T-1 Finished work", updatedAt: 1 },
+      { id: "T-2", title: "Follow-up", column: "todo", dependsOn: ["T-1"], updatedAt: 2 },
+    ],
+    archived: [],
+  });
+  const archived = archiveSingleTask(data, "T-1", 500);
+  assert.equal(archived?.id, "T-1");
+  assert.equal(archived?.updatedAt, 500);
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2"]);
+  assert.deepEqual(data.tasks[0].dependsOn, []);
+  assert.deepEqual(data.archived.map((t) => t.id), ["T-1"]);
+  assert.equal(archiveSingleTask(data, "T-404"), null);
+  assert.equal(archiveSingleTask(null, "T-2"), null);
+
+  const runtimeKey = "__kanbanDoneSingleArchiveTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const closedOverlays = [];
+    const notices = [];
+    const runCalls = [];
+    const initial = {
+      version: 2,
+      nextSeq: 3,
+      tasks: [
+        { id: "T-1", title: "Done item", column: "done", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "sp-1", spaceName: "App", folder: "", tabName: "T-1 Done item", runCount: 1, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Keep item", column: "done", priority: "low", dependsOn: [], tags: [], role: "shell", spaceId: "sp-1", spaceName: "App", folder: "", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+      ],
+      archived: [],
+    };
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => ({ role: "card-menu", overlay: "ov-cm", lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "sp-1", name: "App", active: true, tabs: [{ id: "tab-1", name: "T-1 Done item" }, { id: "tab-2", name: "Shell" }] }],
+      panes: () => [{ pane: "p-1", tab: "tab-1", terminal: "term-1", program: { name: "Shell" } }],
+      agents: () => [],
+      terminals: () => [{ address: "term-1", status: "idle" }],
+      run: (cmd, args) => runCalls.push({ cmd, args }),
+      closeOverlay: (id) => closedOverlays.push(id),
+      notify: (msg) => notices.push(msg),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const menu = new Kanban();
+    menu.role = "card-menu";
+    menu.disposed = false;
+    menu.menuBusy = false;
+
+    menu.archiveCardMenuTask(cx, initial.tasks[0]);
+    for (const job of jobs.splice(0)) await job(cx);
+    const saved = JSON.parse(runtime.raw);
+    assert.deepEqual(saved.tasks.map((t) => t.id), ["T-2"]);
+    assert.deepEqual(saved.archived.map((t) => t.id), ["T-1"]);
+    assert.ok(runCalls.some((c) => c.cmd === "tab.close" && c.args.id === "tab-1"));
+    assert.deepEqual(closedOverlays, ["ov-cm"]);
+    assert.equal(sharedValues["kanban.lastMutation"]?.kind, "archive_task");
+    assert.equal(sharedValues["kanban.lastMutation"]?.id, "T-1");
+    assert.ok(notices.some((n) => n.title.includes("T-1")));
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("AI Planner switches mode-specific placeholders while syncing draft text across modes", async () => {
+  const runtimeKey = "__kanbanAiModePlaceholdersTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const runtime = {
+      props: () => ({ role: "ai-planner", lang: "zh", initialMode: "plan", executors: [{ key: "claude", name: "Claude Code", installed: true, run: ["claude"] }] }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => true,
+      spaces: () => [],
+      knownAgents: async () => [],
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const cx = {
+      notify: () => {},
+      focus_handle: () => ({ focus: () => {} }),
+      timer: { after: () => ({ cancel() {} }) },
+    };
+
+    const ai = new Kanban();
+    ai.init({}, cx);
+    assert.ok(ai.aiInputs.plan && ai.aiInputs.organize && ai.aiInputs.repo);
+    assert.equal(ai.activeAiInput(), ai.aiInputs.plan);
+
+    ai.aiInputs.plan.set_value("梳理认证模块边界");
+    ai.aiInputs.plan.emit("change", {}, cx);
+    assert.equal(ai.aiText, "梳理认证模块边界");
+    assert.equal(ai.aiInputs.organize.value(), "梳理认证模块边界");
+    assert.equal(ai.aiInputs.repo.value(), "梳理认证模块边界");
+
+    ai.aiMode = "organize";
+    assert.equal(ai.activeAiInput(), ai.aiInputs.organize);
+    ai.aiMode = "repo";
+    assert.equal(ai.activeAiInput(), ai.aiInputs.repo);
   } finally {
     deregister();
     delete globalThis[runtimeKey];

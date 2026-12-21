@@ -74,7 +74,7 @@ export function undoActionLabel(lang, entry) {
   if (entry?.kind !== "external") {
     const action = tr(lang, entry?.kind || "change");
     const id = String(entry?.id ?? "").trim();
-    const idKinds = ["move", "create", "edit", "delete", "duplicate", "unlink", "restore", "archive_delete", "handoff", "worktree", "run"];
+    const idKinds = ["move", "create", "edit", "delete", "duplicate", "unlink", "archive_task", "restore", "archive_delete", "handoff", "worktree", "run"];
     if (id && idKinds.includes(entry?.kind)) return tr(lang, "undoWithId", { action, id });
     const count = Number(entry?.count) || 0;
     if (

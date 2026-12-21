@@ -130,6 +130,9 @@ export function renderCardMenu(view, t) {
     addRow(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
       view.moveTask(cx, task.id, "todo", null, p.overlay);
     });
+    addRow(`kb-menu-archive-${task.id}`, null, tr(lang, "archiveTaskMenu"), (_e, cx) => {
+      view.archiveCardMenuTask(cx, task);
+    }, t.accent);
   }
   const runtimeCount = rows.length;
   addRow("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
