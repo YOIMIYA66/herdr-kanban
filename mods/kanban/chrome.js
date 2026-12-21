@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, props, run, window, settings, closeOverlay, shared, setShared, home } from "herdr";
 import { tr } from "./i18n.js";
-import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout } from "./store.js";
+import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, filterTasks, formatTerminalTabLabel } from "./store.js";
 import { STATUS_META, SCOPE_KEY, PRIO_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn } from "./ui.js";
 
 export function renderHeader(view, t, cx) {
@@ -19,10 +19,13 @@ export function renderHeader(view, t, cx) {
   const spaceMarkMode = readLayoutOptions().space_marks === "letter" ? "letter" : "color";
   const smooth = isSmoothMotion();
   const zoom = Number(settings()?.zoom) || 1;
-  const progress = computeCompletionProgress(view.store.tasks, normalizeHeaderWidth(view.headerRawWidth, zoom));
   const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
   const prio = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
   const query = String(shared(QUERY_KEY) ?? "");
+  const progress = computeCompletionProgress(
+    filterTasks(view.store.tasks, { scope, activeSpaceId: active?.id ?? "", priority: "all", query: "" }),
+    normalizeHeaderWidth(view.headerRawWidth, zoom),
+  );
 
   const activeSearch = view.searchInputs?.[lang] ?? view.searchInputs?.en;
   const focusReq = shared(FOCUS_SEARCH_KEY) ?? 0;
@@ -623,7 +626,7 @@ export function renderTerminalsBar(view, t) {
             const { status, lead } = tabStatusOf(tb, paneList, termByAddr);
             const stMeta = status ? STATUS_META[status] : null;
             const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.dim;
-            const label = tb.named ? tb.name : lead?.program?.name ?? tb.name;
+            const label = formatTerminalTabLabel(tb, lead);
             const isSelected = Boolean(tb.active);
 
             return h_flex()

@@ -71,6 +71,7 @@ import {
   shouldShowWelcomeCard,
   clearStarterTasks,
   appendDroppedPathsToPrompt,
+  computeCardMenuHeight,
 } from "./store.js";
 import {
   REV_KEY,
@@ -90,6 +91,7 @@ import {
   SPACE_PICKER_CLOSED_AT_KEY,
   SPACE_TRIGGER_BOUNDS_KEY,
   WELCOME_SEEN_KEY,
+  OPEN_FOLDER_REQ_KEY,
   STATUS_META,
   dot,
   breathingDot,
@@ -365,6 +367,8 @@ export default class Kanban extends View {
       this.watchingChange = false;
       this.lastWindowTitle = null;
       this.lastBadgeText = undefined;
+      this.lastOpenFolderReq = shared(OPEN_FOLDER_REQ_KEY) ?? 0;
+      this.pickingFolder = false;
       this.boardHandle = cx.focus_handle();
       this.selectedTaskId = null;
       this.hoveredCardId = null;
@@ -604,11 +608,32 @@ export default class Kanban extends View {
       this.lastBoardFocus = focusReq;
       this.boardHandle?.focus();
     }
+    if (this.role === "board") {
+      const openFolderReq = shared(OPEN_FOLDER_REQ_KEY) ?? 0;
+      if (openFolderReq !== this.lastOpenFolderReq) {
+        this.lastOpenFolderReq = openFolderReq;
+        this.openFolderSpace(cx);
+      }
+    }
     const rev = shared(REV_KEY) ?? 0;
     if (rev !== this.lastRev && !this.loading) {
       this.lastRev = rev;
       this.load(cx);
     }
+  }
+
+  openFolderSpace(cx) {
+    if (this.pickingFolder || checking() || this.disposed) return;
+    this.pickingFolder = true;
+    cx.spawn(async () => {
+      try {
+        const folder = await pickFolder({ prompt: tr(getLang(), "pickFolderPrompt") });
+        if (folder && !this.disposed) run("space.new", { folder, machine: "" });
+      } catch {
+      } finally {
+        this.pickingFolder = false;
+      }
+    });
   }
 
   startFolderWatch(cx) {
@@ -949,23 +974,11 @@ export default class Kanban extends View {
   }
 
   openCardMenu(task, live, unmet) {
-    const isDoneCol = task.column === "done";
-    const runtimeRows =
-      Number(!isDoneCol) +
-      Number(!isDoneCol && live?.status === "blocked" && Boolean(live.address)) +
-      Number(task.column === "in_progress" && live?.status === "done") +
-      Number(isDoneCol && Boolean(live)) +
-      Number(isDoneCol);
-    const operationRows =
-      4 +
-      Number(task.column === "in_progress" || task.column === "in_review") +
-      Number(!isDoneCol) +
-      Number(Boolean(task.tabName));
     const cardWidth = 256;
     const padX = 8;
     const padTop = 2;
     const padBottom = 16;
-    const cardHeight = 164 + (runtimeRows + operationRows) * 32;
+    const cardHeight = computeCardMenuHeight({ task, live });
     openOverlay({
       mod: "kanban",
       kind: "popup",
@@ -1159,9 +1172,7 @@ export default class Kanban extends View {
     if (entry.kind === "space") {
       run("space.select", { id: entry.space.id });
     } else if (entry.kind === "open_folder") {
-      pickFolder({ prompt: tr(lang, "pickFolderPrompt") }).then((folder) => {
-        if (folder) run("space.new", { folder });
-      });
+      if (!checking()) setShared(OPEN_FOLDER_REQ_KEY, Date.now() + Math.random());
     } else if (entry.kind === "new_space") {
       run("space.new");
     }
@@ -1172,28 +1183,40 @@ export default class Kanban extends View {
     openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512, ...(at ? { at } : {}) });
   }
 
-  moveTask(cx, taskId, targetCol, beforeTaskId = null) {
+  moveTask(cx, taskId, targetCol, beforeTaskId = null, overlayId = null) {
+    if (overlayId) {
+      if (this.menuBusy) return;
+      this.menuBusy = true;
+    }
     const lang = getLang();
     cx.spawn(async (cx) => {
-      let blocked = [];
-      const updated = await mutateStore((data) => {
-        const res = moveOrReorderTask(data, taskId, targetCol, beforeTaskId);
-        blocked = res.blocked;
-        return res.changed;
-      }, lang, { kind: "move", id: taskId });
-      if (blocked.length > 0) {
-        notify({
-          title: tr(lang, "warnBlockedTitle", { id: taskId }),
-          body: tr(lang, "warnBlockedBody", { deps: blocked.join(", ") }),
-          level: "warning",
-        });
-      }
-      if (updated) {
-        this.applyLoadedStore(updated, undefined, cx, {
-          rev: shared(REV_KEY) ?? null,
-          meta: { kind: "move", id: taskId },
-        });
-        if (!this.disposed) cx.notify();
+      try {
+        let blocked = [];
+        const updated = await mutateStore((data) => {
+          const res = moveOrReorderTask(data, taskId, targetCol, beforeTaskId);
+          blocked = res.blocked;
+          return res.changed;
+        }, lang, { kind: "move", id: taskId });
+        if (blocked.length > 0) {
+          notify({
+            title: tr(lang, "warnBlockedTitle", { id: taskId }),
+            body: tr(lang, "warnBlockedBody", { deps: blocked.join(", ") }),
+            level: "warning",
+          });
+        }
+        if (updated) {
+          this.applyLoadedStore(updated, undefined, cx, {
+            rev: shared(REV_KEY) ?? null,
+            meta: { kind: "move", id: taskId },
+          });
+          if (!this.disposed) cx.notify();
+        }
+        if (overlayId && !this.disposed) {
+          if (updated || blocked.length > 0) closeOverlay(overlayId);
+          else if (updated === null) cx.notify();
+        }
+      } finally {
+        if (overlayId) this.menuBusy = false;
       }
     });
   }
@@ -1431,7 +1454,12 @@ export default class Kanban extends View {
 
       let chosenFolder = targetSpace ? spaceFolderOf(targetSpace, allPanes) : task.folder;
       if (!targetSpace && !chosenFolder) {
-        const picked = await pickFolder({ prompt: tr(lang, "pickTaskFolderPrompt", { id: task.id }) });
+        let picked = null;
+        try {
+          picked = await pickFolder({ prompt: tr(lang, "pickTaskFolderPrompt", { id: task.id }) });
+        } catch {
+          return;
+        }
         if (!picked) return;
         chosenFolder = picked;
       }
@@ -1448,7 +1476,7 @@ export default class Kanban extends View {
         if (promptMsg) args.task = promptMsg;
         run("tab.new", args);
       } else {
-        const args = { folder: chosenFolder, tab: tabName };
+        const args = { folder: chosenFolder, tab: tabName, machine: "" };
         if (resolved.argv) args.argv = resolved.argv;
         if (promptMsg) args.task = promptMsg;
         run("space.new", args);

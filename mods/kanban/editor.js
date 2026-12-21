@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, Textarea } from "gpui-base";
 import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, wouldCycle, AI_PLAN_MODES, normalizeAiPlanMode } from "./store.js";
+import { COLUMNS, PRIORITIES, orderEligibleDependencies, AI_PLAN_MODES, normalizeAiPlanMode } from "./store.js";
 import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, sheetSectionLabel, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderEditor(view, t, cx) {
@@ -11,9 +11,7 @@ export function renderEditor(view, t, cx) {
   const allSpaces = spaces();
   const installedAgents = view.executors.filter((a) => a.installed);
   const selectedAgent = view.executors.find((a) => a.key === view.roleValue);
-  const eligibleDeps = view.allTasks.filter(
-    (other) => other.id !== view.editingId && !wouldCycle(view.allTasks, view.editingId, other.id),
-  );
+  const eligibleDeps = orderEligibleDependencies(view.allTasks, view.editingId, view.dependsOn);
 
   const sectionLabel = (text, hint = "") => sheetSectionLabel(t, text, hint);
   const pill = (id, label, active, onClick, activeColor = null) =>
@@ -220,7 +218,7 @@ export function renderEditor(view, t, cx) {
                 .gap(6)
                 .flex_wrap()
                 .children(
-                  eligibleDeps.slice(0, 12).map((dep) => {
+                  eligibleDeps.map((dep) => {
                     const active = view.dependsOn.includes(dep.id);
                     const short = dep.title.length > 18 ? `${dep.title.slice(0, 18)}…` : dep.title;
                     return pill(
