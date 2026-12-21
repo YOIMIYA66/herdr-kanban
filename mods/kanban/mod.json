@@ -57,6 +57,12 @@
       "words": "compact comfortable density"
     },
     {
+      "title": "Kanban: Toggle Multi-Select",
+      "command": "kanban.select_mode",
+      "group": "Kanban",
+      "words": "select multi batch bulk move archive delete"
+    },
+    {
       "title": "Kanban: Browse Archived Tasks",
       "command": "kanban.archive",
       "group": "Kanban",

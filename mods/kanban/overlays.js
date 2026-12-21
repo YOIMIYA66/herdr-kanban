@@ -1,9 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
-import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay } from "herdr";
+import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, truncateGraphemes } from "./store.js";
-import { STATUS_META, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, cardPillBtn, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, truncateGraphemes } from "./store.js";
+import { STATUS_META, TAG_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
@@ -337,15 +337,53 @@ export function renderArchive(view, t, cx) {
         .child(sheetEscBtn(t, "kb-archive-esc", () => closeOverlay(p.overlay))),
     )
     .child(
-      Input.new(view.archiveSearchInput)
+      h_flex()
         .h(34)
         .px(10)
+        .gap(6)
+        .items_center()
         .rounded(8)
-        .border_1()
-        .border_color(t.input)
+        .border(1)
+        .border_color(view.archiveSearchFocused ? t.accent : t.input)
         .bg(t.background)
-        .text_size(12)
-        .text_color(t.foreground),
+        .child(
+          svg("mods/workspace-chrome/search.svg")
+            .size(12)
+            .text_color(view.archiveSearchFocused || Boolean(view.archiveQuery.trim()) ? t.accent : t.dim)
+            .flex_none(),
+        )
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .child(Input.new(view.archiveSearchInput).h(24).text_size(12).text_color(t.foreground)),
+        )
+        .when(Boolean(view.archiveQuery.trim()) && archived.length > 0, (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .text_size(10)
+              .font_medium()
+              .text_color(filtered.length === 0 ? t.working : t.dim)
+              .child(`${filtered.length}/${archived.length}`),
+          ),
+        )
+        .when(Boolean(view.archiveQuery), (el) =>
+          el.child(
+            ghostIconBtn(
+              t,
+              "kb-archive-search-clear",
+              "mods/workspace-chrome/x.svg",
+              tr(lang, "clearSearch"),
+              (_e, cx) => {
+                view.archiveQuery = "";
+                view.archiveSearchInput?.set_value("");
+                cx.notify();
+              },
+              { size: 18, iconSize: 10 },
+            ),
+          ),
+        ),
     )
     .child(
       v_flex()
@@ -388,7 +426,31 @@ export function renderArchive(view, t, cx) {
             )
             .child(
               h_flex()
-                .gap(6)
+                .gap(5)
+                .items_center()
+                .when(Array.isArray(task.tags) && task.tags.length > 0, (row) =>
+                  row
+                    .children(
+                      task.tags.slice(0, 3).map((tag) =>
+                        tagPill(t, `kb-archive-tag-${task.id}-${tag.toLowerCase()}`, tag, {
+                          h: 18,
+                          px: 5,
+                          maxW: 96,
+                          textSize: 9.5,
+                          radius: 4,
+                        }),
+                      ),
+                    )
+                    .when(task.tags.length > 3, (more) =>
+                      more.child(
+                        div()
+                          .text_size(9.5)
+                          .text_color(t.dim)
+                          .tooltip(task.tags.map((tg) => `#${tg}`).join(", "))
+                          .child(`+${task.tags.length - 3}`),
+                      ),
+                    ),
+                )
                 .child(div().flex_1())
                 .child(cardPillBtn(t, `kb-archive-restore-${task.id}`, tr(lang, "archiveRestore"), tr(lang, "archiveRestore"), (_e, cx) => view.restoreArchiveTask(cx, task.id), { kind: "accent", h: 23, px: 9 }))
                 .child(cardPillBtn(t, `kb-archive-delete-${task.id}`, "×", tr(lang, "archiveDeleteTip", { id: task.id }), (_e, cx) => view.deleteArchiveTask(cx, task.id), { kind: "blocked", h: 23, px: 8 })),
@@ -470,7 +532,7 @@ export function renderHandoff(view, t, cx) {
             .px(10)
             .rounded(8)
             .border_1()
-            .border_color(t.input)
+            .border_color(view.handoffFocused ? t.accent : t.input)
             .bg(t.background)
             .text_size(12)
             .text_color(t.foreground),
@@ -584,6 +646,35 @@ export function renderQuickLook(view, t, cx) {
     .when(Boolean(task), (el) =>
       el
         .child(div().flex_none().text_size(16).font_semibold().text_color(t.foreground).child(task.title))
+        .when(Array.isArray(task.tags) && task.tags.length > 0, (section) => {
+          const activeTagKey = (normalizeTags([shared(TAG_KEY)])[0] ?? "").toLowerCase();
+          return section.child(
+            h_flex()
+              .flex_none()
+              .gap(5)
+              .flex_wrap()
+              .children(
+                task.tags.map((tag) => {
+                  const isActive = Boolean(activeTagKey && tag.toLowerCase() === activeTagKey);
+                  return tagPill(t, `kb-ql-tag-${task.id}-${tag.toLowerCase()}`, tag, {
+                    active: isActive,
+                    removable: isActive,
+                    h: 22,
+                    px: 7,
+                    maxW: 164,
+                    textSize: 11,
+                    radius: 6,
+                    bg: isActive ? t.raised : t.background,
+                    tooltip: tr(lang, "tagFilterTip", { tag }),
+                    onClick: () => {
+                      setShared(TAG_KEY, isActive ? "" : tag);
+                      close();
+                    },
+                  });
+                }),
+              ),
+          );
+        })
         .child(
           v_flex()
             .flex_1()
@@ -722,7 +813,7 @@ export function renderShortcuts(view, t) {
       .child(label);
   const row = (keys, labelKey) =>
     h_flex()
-      .min_h(24)
+      .min_h(22)
       .gap(8)
       .items_center()
       .child(h_flex().w(132).flex_none().gap(4).flex_wrap().children(keys.map((key) => keycap(key))))
@@ -730,8 +821,8 @@ export function renderShortcuts(view, t) {
   const group = (titleKey, rows) =>
     v_flex()
       .flex_none()
-      .gap(3)
-      .child(div().h(18).text_size(10.5).font_semibold().text_color(t.dim).child(tr(lang, titleKey)))
+      .gap(2.5)
+      .child(div().h(17).text_size(10.5).font_semibold().text_color(t.dim).child(tr(lang, titleKey)))
       .children(rows.map((item) => row(item.keys, item.labelKey)));
 
   const groups = [
@@ -740,6 +831,10 @@ export function renderShortcuts(view, t) {
       rows: [
         { keys: ["↑ ↓ ← →", "h j k l"], labelKey: "shortcutSelectCard" },
         { keys: ["Shift + ← / →"], labelKey: "shortcutMoveCard" },
+        { keys: ["Shift + ↑ / ↓"], labelKey: "shortcutRangeMulti" },
+        { keys: ["x"], labelKey: "shortcutToggleMulti" },
+        { keys: ["Ctrl/⌘ + A"], labelKey: "shortcutSelectAllVisible" },
+        { keys: ["Del / ⌫"], labelKey: "shortcutBatchDelete" },
         { keys: ["Esc"], labelKey: "shortcutClearSelection" },
       ],
     },
@@ -796,7 +891,7 @@ export function renderShortcuts(view, t) {
         .min_h(0)
         .overflow_y_scrollbar()
         .pr(4)
-        .gap(10)
+        .gap(8)
         .children(groups.map((item) => group(item.titleKey, item.rows))),
     );
 }

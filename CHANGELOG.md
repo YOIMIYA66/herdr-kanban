@@ -4,7 +4,20 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-21
+
+Large-scale board triage, pure-local tags, per-column priority sorting, batch operations, smart quick-add capture, and visual craft polish. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 82 to 117 checks.
+
+### Added
+
+- **Local tags & unified tag filtering** — added optional `tags` (up to 8 normalized, grapheme-safe labels per task, max 24 graphemes each) stored strictly in local `kanban-tasks.json`; surfaced a zero-overhead Tag Filter Bar (hidden when no tags exist) that unifies single-tag filtering with inline `shown / total` counts, 1-click clear, and orphaned `#tag 0 ×` recovery without stacking a redundant filter strip; added clickable two-tone `#tag` chips across cards, Quick Look, and Archive, `#tag` search matching across board and archive, and Task Editor tag management with a live `N / 8` counter, removable active `#tag ×` pills, deduplicated `Quick add` board-tag suggestions, and `Enter` in-place normalization (#28).
+- **1-click per-column priority sorting** — added a monochrome `arrow-down-wide-narrow.svg` column header sort button (`High → Medium → Low`) that stably preserves manual tie order without disturbing other columns, enters an honest non-interactive disabled state when already sorted, and integrates with the 10-step Undo/Redo stack (#28).
+- **Multi-select & responsive batch triage toolbar** — added `Ctrl/⌘ + Click`, `Shift + Click` inclusive column range selection, `Shift + ↑ / ↓` (and `Shift + j / k`) keyboard range multi-select, hover `Select` card checkboxes, tri-state per-column Select-All checkboxes (`none` / `partial` / `all`), `x`, `Ctrl/⌘ + A`, `Del / ⌫` 2-step batch delete, 4-layer `Esc` unwinding, and the `kanban.select_mode` Command Palette command (14 commands total). The spring-animated bottom Batch Action Toolbar supports atomic batch **Move** (with DAG dependency guardrails), batch **Priority (`H` / `M` / `L`)**, inline **Batch Tag** add/remove mode (with live tag-limit warnings and selection preservation), batch **Archive**, and 2-step `3.5s` confirmed **Delete** (closing linked terminals, stripping dangling `dependsOn`, and integrating with Undo/Redo), with responsive narrow/zoomed compaction (`computeBatchBarLayout`) and automatic hiding of the non-urgent Starter Strip while batch actions are active (#28).
+- **Smart Quick-Add inline capture** — `n` / `+` Quick-Add now parses inline `#tag` labels and priority shorthands (`!high`, `!med`/`!medium`, `!low`, `!p1`/`!p2`/`!p3`) with live preview chips, preserves pure numeric references like `#123`, merges active tag and priority filters, and forwards parsed title, tags, and priority cleanly when expanding to the full Task Editor (#28).
+
+### Changed
+
+- **Visual craft, contrast & empty-state polish** — introduced unified two-tone `tagPill` chips (`#` muted, label crisp) with single-line card tag discipline under long/CJK tags; raised resting card footer icon contrast (`0.52 → 0.68`) for Light theme (`paper`) legibility; established 3 distinct visual states for checked, keyboard-focused, and live-selected cards; added live `shown/total` match counts inside Header and Archive search bars, per-chip `×` dismissal in the multi-filter strip, and a direct 1-click **Clear filters** CTA on empty filtered boards; aligned focus rings across all overlays, added honest disabled button styling in `ghostIconBtn` / `cardPillBtn`, guarded startup focus timers against disposal, and calibrated the 21-row Shortcuts dialog (`684px`) so every row fits cleanly without clipping (#28).
 
 ## [1.2.2] - 2026-12-21
 

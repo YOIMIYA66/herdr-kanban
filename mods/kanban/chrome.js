@@ -2,8 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, props, run, window, settings, closeOverlay, shared, setShared, home, updates } from "herdr";
 import { tr } from "./i18n.js";
-import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, formatTerminalTabLabel } from "./store.js";
-import { STATUS_META, SCOPE_KEY, PRIO_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn } from "./ui.js";
+import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, normalizeTags, formatTerminalTabLabel } from "./store.js";
+import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn } from "./ui.js";
 
 export function renderHeader(view, t, cx) {
   view.syncIfStale(cx);
@@ -21,12 +21,24 @@ export function renderHeader(view, t, cx) {
   const zoom = Number(settings()?.zoom) || 1;
   const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
   const prio = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
+  const tagFilter = normalizeTags([shared(TAG_KEY)])[0] ?? "";
   const query = String(shared(QUERY_KEY) ?? "");
+  const trimmedQuery = query.trim();
   const logicalWidth = normalizeHeaderWidth(view.headerRawWidth, zoom);
   const progress = computeCompletionProgress(
     filterTasks(view.store.tasks, { scope, activeSpaceId: active?.id ?? "", priority: "all", query: "" }),
     logicalWidth,
   );
+  const totalTasksCount = view.store.tasks.length;
+  const searchMatchCount = trimmedQuery
+    ? filterTasks(view.store.tasks, {
+        scope,
+        activeSpaceId: active?.id ?? "",
+        priority: prio,
+        tag: tagFilter,
+        query,
+      }).length
+    : totalTasksCount;
   const headerLayout = computeHeaderLayout(logicalWidth, {
     lang,
     hasSpaceBadge,
@@ -226,12 +238,29 @@ export function renderHeader(view, t, cx) {
           cx.stop_propagation();
           cx.notify();
         })
-        .child(svg("mods/workspace-chrome/search.svg").size(12).text_color(t.dim).flex_none())
+        .child(
+          svg("mods/workspace-chrome/search.svg")
+            .size(12)
+            .text_color(view.searchFocused || Boolean(trimmedQuery) ? t.accent : t.dim)
+            .flex_none(),
+        )
         .child(
           div()
             .flex_1()
             .min_w(0)
             .child(Input.new(activeSearch).h(22).text_size(11.5).text_color(t.foreground)),
+        )
+        .when(Boolean(trimmedQuery) && headerLayout.searchWidth >= 140 && totalTasksCount > 0, (el) =>
+          el.child(
+            div()
+              .id("kb-search-count")
+              .flex_none()
+              .text_size(10)
+              .font_medium()
+              .text_color(searchMatchCount === 0 ? t.working : t.dim)
+              .tooltip(tr(lang, "searchMatchTip", { shown: searchMatchCount, total: totalTasksCount }))
+              .child(headerLayout.searchWidth >= 165 ? `${searchMatchCount}/${totalTasksCount}` : String(searchMatchCount)),
+          ),
         )
         .when(Boolean(query), (el) =>
           el.child(

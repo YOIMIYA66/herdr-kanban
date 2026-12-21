@@ -4,7 +4,28 @@ import { registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import {
   normalizeStore,
+  normalizeTask,
   MAX_UNDO_STEPS,
+  MAX_TASK_TAGS,
+  MAX_TAG_LENGTH,
+  normalizeTags,
+  parseTagsInput,
+  parseQuickAddInput,
+  batchSetPriority,
+  batchAddTag,
+  batchRemoveTag,
+  shouldShowFilterStrip,
+  computeColumnSelectionState,
+  computeBatchBarLayout,
+  toggleTagInList,
+  collectTagCounts,
+  PRIORITY_RANK,
+  isColumnSortedByPriority,
+  sortColumnByPriority,
+  computeRangeSelection,
+  batchMoveTasks,
+  batchArchiveTasks,
+  batchDeleteTasks,
   cloneStoreSnapshot,
   hasStoreContentChanged,
   pushUndoEntry,
@@ -149,6 +170,7 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
     role: "shell",
     spaceId: "s-1",
     dependsOn: [],
+    tags: ["auth", "ui"],
     runCount: 0,
     tabName: "",
     createdAt: 1,
@@ -210,10 +232,14 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
       editingTask: task,
       titleInput: {},
       descInput: {},
+      tagsInput: {},
       titleFocused: false,
       descFocused: false,
+      tagsFocused: false,
       titleText: task.title,
       descText: task.description,
+      tagsList: ["auth"],
+      tagsText: "auth",
       colValue: "todo",
       prioValue: "medium",
       roleValue: "shell",
@@ -1597,6 +1623,7 @@ test("kanban manifest registers the complete native command palette", () => {
       "kanban.shortcuts",
       "kanban.toggle_dock",
       "kanban.toggle_density",
+      "kanban.select_mode",
       "kanban.archive",
       "kanban.undo",
       "kanban.redo",
@@ -2600,4 +2627,1227 @@ test("syncIfStale and renderHeader defer focus and input mutations out of render
     deregister();
     delete globalThis[runtimeKey];
   }
+});
+
+test("normalizeTags normalizes, strips hashes, collapses whitespace, dedupes case-insensitively, and caps limits", () => {
+  assert.equal(MAX_TASK_TAGS, 8);
+  assert.equal(MAX_TAG_LENGTH, 24);
+  assert.deepEqual(normalizeTags(null), []);
+  assert.deepEqual(normalizeTags("auth"), []);
+  assert.deepEqual(normalizeTags([42, null, "", "   ", "###"]), []);
+  assert.deepEqual(normalizeTags(["  #Auth  ", "auth", "AUTH", "ui    kit", "auth", "\t#Frontend\t"]), [
+    "Auth",
+    "ui kit",
+    "Frontend",
+  ]);
+
+  const family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+  const longTag = `${"a".repeat(23)}${family}tail`;
+  const capped = normalizeTags([longTag]);
+  assert.deepEqual(capped, [`${"a".repeat(23)}${family}`]);
+  assert.equal(/[\uD800-\uDFFF]/u.test(Array.from(capped[0]).join("")), false);
+  assert.equal(normalizeTags(["权限审查任务标题测试".repeat(4)])[0], "权限审查任务标题测试权限审查任务标题测试权限审查");
+  assert.deepEqual(normalizeTags([`${"a".repeat(23)} b`]), ["a".repeat(23)]);
+
+  const many = Array.from({ length: 12 }, (_, index) => `tag-${index}`);
+  assert.deepEqual(normalizeTags(many), many.slice(0, MAX_TASK_TAGS));
+});
+
+test("parseTagsInput splits on Chinese and ASCII separators and delegates to normalizeTags", () => {
+  const parsed = parseTagsInput(" auth, ui，api、docs;ops；中文\r\nfrontend,,#Auth ");
+  assert.deepEqual(parsed, ["auth", "ui", "api", "docs", "ops", "中文", "frontend"]);
+  assert.deepEqual(parseTagsInput(null), []);
+  assert.deepEqual(parseTagsInput(undefined), []);
+  assert.deepEqual(parseTagsInput("###"), []);
+});
+
+test("toggleTagInList adds, removes case-insensitively, ignores blanks, and respects the max cap", () => {
+  assert.deepEqual(toggleTagInList(["Auth"], "UI"), ["Auth", "UI"]);
+  assert.deepEqual(toggleTagInList(["Auth", "UI"], "auth"), ["UI"]);
+  assert.deepEqual(toggleTagInList(["Auth"], "  #  "), ["Auth"]);
+  assert.deepEqual(toggleTagInList(["  #Auth ", "AUTH"], ""), ["Auth"]);
+
+  const full = Array.from({ length: MAX_TASK_TAGS }, (_, index) => `t${index}`);
+  assert.deepEqual(toggleTagInList(full, "extra"), full);
+  assert.deepEqual(toggleTagInList(full, "T0"), full.slice(1));
+});
+
+test("collectTagCounts aggregates case-insensitively, keeps first casing, and sorts by count then key", () => {
+  const tasks = [
+    { id: "T-1", tags: ["Auth"] },
+    { id: "T-2", tags: ["auth", "UI"] },
+    { id: "T-3", tags: ["ui", "AUTH", "docs"] },
+    { id: "T-4", tags: null },
+    null,
+  ];
+  assert.deepEqual(collectTagCounts(tasks), [
+    { key: "auth", tag: "Auth", count: 3 },
+    { key: "ui", tag: "UI", count: 2 },
+    { key: "docs", tag: "docs", count: 1 },
+  ]);
+  assert.deepEqual(collectTagCounts(null), []);
+  assert.deepEqual(collectTagCounts([]), []);
+});
+
+test("task tags default cleanly, survive duplication, and are detected by store diffs", () => {
+  assert.deepEqual(normalizeTask({ id: "T-1", title: "Legacy" }).tags, []);
+  const store = normalizeStore({
+    version: 1,
+    tasks: [{ id: "T-1", title: "Legacy" }],
+    archived: [{ id: "T-2", title: "Old", column: "done" }],
+  });
+  assert.deepEqual(store.tasks[0].tags, []);
+  assert.deepEqual(store.archived[0].tags, []);
+
+  const tagged = normalizeStore({
+    nextSeq: 3,
+    tasks: [{ id: "T-1", title: "Tagged", tags: [" #Auth ", "auth", "ui"] }],
+  });
+  assert.deepEqual(tagged.tasks[0].tags, ["Auth", "ui"]);
+  const copy = duplicateTaskInStore(tagged, "T-1", 1234);
+  const original = tagged.tasks.find((task) => task.id === "T-1");
+  assert.deepEqual(copy.tags, ["Auth", "ui"]);
+  assert.notEqual(copy.tags, original.tags);
+  copy.tags.push("extra");
+  assert.deepEqual(original.tags, ["Auth", "ui"]);
+
+  const base = { id: "T-1", title: "One", description: "", column: "todo", priority: "medium", role: "shell", spaceId: "", dependsOn: [], tags: [] };
+  assert.deepEqual(
+    summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base, tags: ["auth"] }] }),
+    { added: 0, removed: 0, updated: 1, reordered: false },
+  );
+  assert.deepEqual(
+    summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base }] }),
+    { added: 0, removed: 0, updated: 0, reordered: false },
+  );
+});
+
+test("tag filtering works across active tasks, active filter detection, and archived search", () => {
+  const tasks = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Fix auth token", description: "rotation", tags: ["Auth", "Backend"] },
+      { id: "T-2", title: "Polish docs", description: "readme", tags: ["docs"] },
+    ],
+  }).tasks;
+  assert.deepEqual(filterTasks(tasks, { tag: "#AUTH" }).map((t) => t.id), ["T-1"]);
+  assert.deepEqual(filterTasks(tasks, { tag: "  " }).map((t) => t.id), ["T-1", "T-2"]);
+  assert.deepEqual(filterTasks(tasks, { query: "#backend" }).map((t) => t.id), ["T-1"]);
+  assert.deepEqual(filterTasks(tasks, { query: "backend" }).map((t) => t.id), ["T-1"]);
+  assert.deepEqual(filterTasks(tasks, { query: "#docs" }).map((t) => t.id), ["T-2"]);
+  assert.deepEqual(filterTasks(tasks, { tag: "docs", query: "auth" }), []);
+
+  assert.equal(hasActiveFilters({ tag: "auth" }), true);
+  assert.equal(hasActiveFilters({ tag: "#" }), false);
+  assert.equal(hasActiveFilters({ tag: "   " }), false);
+
+  const archived = [
+    { id: "T-3", title: "Old", description: "", spaceName: "", role: "shell", tags: ["Legacy"] },
+    { id: "T-4", title: "Other", description: "", spaceName: "", role: "shell", tags: [] },
+  ];
+  assert.deepEqual(filterArchivedTasks(archived, "legacy").map((t) => t.id), ["T-3"]);
+  assert.deepEqual(filterArchivedTasks(archived, "#legacy").map((t) => t.id), ["T-3"]);
+});
+
+test("buildAiPlannerPrompt documents the optional tags field", () => {
+  const prompt = buildAiPlannerPrompt({ mode: "organize", storeFilePath: "/tmp/board.json" });
+  assert.ok(prompt.includes("- tags: optional array of up to 8 short module/area labels"));
+  assert.ok(prompt.includes('["auth", "ui"]'));
+});
+
+test("sortColumnByPriority sorts a column stably in place without disturbing other columns", () => {
+  assert.deepEqual(PRIORITY_RANK, { high: 0, medium: 1, low: 2 });
+  const data = {
+    tasks: [
+      { id: "T-1", title: "A", column: "todo", priority: "medium", updatedAt: 1 },
+      { id: "T-2", title: "B", column: "in_review", priority: "high", updatedAt: 2 },
+      { id: "T-3", title: "C", column: "todo", priority: "low", updatedAt: 3 },
+      { id: "T-4", title: "D", column: "todo", priority: "high", updatedAt: 4 },
+      { id: "T-5", title: "E", column: "todo", priority: "low", updatedAt: 5 },
+      { id: "T-6", title: "F", column: "todo", priority: "medium", updatedAt: 6 },
+      { id: "T-7", title: "G", column: "done", priority: "low", updatedAt: 7 },
+    ],
+  };
+  assert.equal(isColumnSortedByPriority(data.tasks, "todo"), false);
+  const res = sortColumnByPriority(data, "todo");
+  assert.deepEqual(res, { changed: true, count: 5 });
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-4", "T-2", "T-1", "T-6", "T-3", "T-5", "T-7"]);
+  assert.deepEqual(data.tasks.map((t) => t.updatedAt), [4, 2, 1,6, 3, 5, 7].map((v) => v));
+  assert.equal(data.tasks[1].id, "T-2");
+  assert.equal(data.tasks[6].id, "T-7");
+  assert.equal(isColumnSortedByPriority(data.tasks, "todo"), true);
+
+  assert.deepEqual(sortColumnByPriority(data, "todo"), { changed: false, count: 0 });
+  assert.deepEqual(sortColumnByPriority(data, "bogus"), { changed: false, count: 0 });
+  assert.deepEqual(sortColumnByPriority(null, "todo"), { changed: false, count: 0 });
+  assert.deepEqual(sortColumnByPriority({ tasks: "nope" }, "todo"), { changed: false, count: 0 });
+
+  const single = { tasks: [{ id: "T-1", column: "todo", priority: "low" }, { id: "T-2", column: "done", priority: "high" }] };
+  assert.deepEqual(sortColumnByPriority(single, "in_review"), { changed: false, count: 0 });
+  assert.deepEqual(sortColumnByPriority(single, "todo"), { changed: false, count: 0 });
+  assert.equal(isColumnSortedByPriority(single.tasks, "bogus"), true);
+  assert.equal(isColumnSortedByPriority(single.tasks, "todo"), true);
+  assert.equal(isColumnSortedByPriority([], "todo"), true);
+});
+
+test("computeRangeSelection returns inclusive ranges in either direction with missing-id fallbacks", () => {
+  const tasks = [{ id: "T-1" }, { id: "T-2" }, { id: "T-3" }, { id: "T-4" }];
+  assert.deepEqual(computeRangeSelection(tasks, "T-1", "T-3"), ["T-1", "T-2", "T-3"]);
+  assert.deepEqual(computeRangeSelection(tasks, "T-4", "T-2"), ["T-2", "T-3", "T-4"]);
+  assert.deepEqual(computeRangeSelection(tasks, "T-2", "T-2"), ["T-2"]);
+  assert.deepEqual(computeRangeSelection(tasks, "T-404", "T-3"), ["T-3"]);
+  assert.deepEqual(computeRangeSelection(tasks, "T-1", "T-404"), []);
+  assert.deepEqual(computeRangeSelection(null, "T-1", "T-2"), []);
+});
+
+test("batchMoveTasks moves eligible tasks atomically, skips same-column, and blocks unmet in_progress deps", () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "Ready", column: "todo", priority: "high", updatedAt: 1 },
+      { id: "T-2", title: "Already active", column: "in_progress", updatedAt: 2 },
+      { id: "T-3", title: "Blocked", column: "todo", dependsOn: ["T-1"], updatedAt: 3 },
+      { id: "T-4", title: "Met dep", column: "todo", dependsOn: ["T-5"], updatedAt: 4 },
+      { id: "T-5", title: "Done dep", column: "done", updatedAt: 5 },
+    ],
+  });
+  const res = batchMoveTasks(data, ["T-1", "T-2", "T-3", "T-4", "T-1", "T-404"], "in_progress", 999);
+  assert.deepEqual(res, { movedIds: ["T-1", "T-4"], blockedIds: ["T-3"], skippedIds: ["T-2"], changed: true });
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2", "T-3", "T-5", "T-1", "T-4"]);
+  assert.deepEqual(data.tasks.map((t) => t.column), ["in_progress", "todo", "done", "in_progress", "in_progress"]);
+  assert.equal(data.tasks[0].updatedAt, 2);
+  assert.equal(data.tasks[1].updatedAt, 3);
+  assert.equal(data.tasks[3].updatedAt, 999);
+  assert.equal(data.tasks[4].updatedAt, 999);
+
+  assert.deepEqual(batchMoveTasks(data, ["T-3"], "in_progress", 1000), {
+    movedIds: [],
+    blockedIds: ["T-3"],
+    skippedIds: [],
+    changed: false,
+  });
+  assert.deepEqual(batchMoveTasks(data, [], "done"), { movedIds: [], blockedIds: [], skippedIds: [], changed: false });
+  assert.deepEqual(batchMoveTasks(data, ["T-1"], "bogus"), { movedIds: [], blockedIds: [], skippedIds: [], changed: false });
+  assert.deepEqual(batchMoveTasks(null, ["T-1"], "done"), { movedIds: [], blockedIds: [], skippedIds: [], changed: false });
+
+  const multi = batchMoveTasks(data, ["T-1", "T-3"], "done", 2000);
+  assert.deepEqual(multi, { movedIds: ["T-3", "T-1"], blockedIds: [], skippedIds: [], changed: true });
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2", "T-5", "T-4", "T-3", "T-1"]);
+  assert.ok(data.tasks.slice(-2).every((t) => t.column === "done" && t.updatedAt === 2000));
+});
+
+test("batchArchiveTasks archives selected tasks at the head, strips dangling deps, and enforces the 200 cap", () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "One", column: "todo" },
+      { id: "T-2", title: "Two", column: "todo", dependsOn: ["T-1"] },
+      { id: "T-3", title: "Three", column: "done", dependsOn: ["T-1", "T-2"] },
+    ],
+    archived: [{ id: "T-9", title: "Old archived", column: "done", updatedAt: 100 }],
+  });
+  const res = batchArchiveTasks(data, ["T-1", "T-3", "T-1", "T-404"], 777);
+  assert.equal(res.changed, true);
+  assert.equal(res.count, 2);
+  assert.deepEqual(res.archivedTasks.map((t) => t.id), ["T-1", "T-3"]);
+  assert.deepEqual(data.archived.map((t) => t.id), ["T-1", "T-3", "T-9"]);
+  assert.deepEqual(data.archived.map((t) => t.updatedAt), [777, 777, 100]);
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2"]);
+  assert.deepEqual(data.tasks[0].dependsOn, []);
+  assert.deepEqual(data.archived[0].dependsOn, []);
+  assert.deepEqual(data.archived[1].dependsOn, ["T-1", "T-2"]);
+
+  const capped = {
+    tasks: [{ id: "T-1", title: "A", column: "todo" }, { id: "T-2", title: "B", column: "todo" }],
+    archived: Array.from({ length: 200 }, (_, index) => ({ id: `T-${index + 100}`, title: "Old" })),
+  };
+  const cappedRes = batchArchiveTasks(capped, ["T-1", "T-2"], 50);
+  assert.equal(cappedRes.count, 2);
+  assert.equal(capped.archived.length, 200);
+  assert.deepEqual(capped.archived.slice(0, 2).map((t) => t.id), ["T-1", "T-2"]);
+  assert.deepEqual(capped.tasks, []);
+
+  const empty = { tasks: [{ id: "T-1", title: "A" }] };
+  assert.deepEqual(batchArchiveTasks(empty, ["T-404"]), { archivedTasks: [], count: 0, changed: false });
+  assert.deepEqual(empty.archived, []);
+  assert.equal(empty.tasks.length, 1);
+  assert.deepEqual(batchArchiveTasks(empty, []), { archivedTasks: [], count: 0, changed: false });
+  assert.deepEqual(batchArchiveTasks(null, ["T-1"]), { archivedTasks: [], count: 0, changed: false });
+});
+
+test("batchDeleteTasks removes selected tasks and strips dangling dependsOn", () => {
+  const data = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "One", column: "todo" },
+      { id: "T-2", title: "Two", column: "todo", dependsOn: ["T-1"] },
+      { id: "T-3", title: "Three", column: "todo", dependsOn: ["T-1", "T-2"] },
+      { id: "T-4", title: "Four", column: "todo", dependsOn: ["T-3"] },
+    ],
+  });
+  const res = batchDeleteTasks(data, ["T-1", "T-3", "T-1", "T-404"]);
+  assert.equal(res.changed, true);
+  assert.equal(res.count, 2);
+  assert.deepEqual(res.removedTasks.map((t) => t.id), ["T-1", "T-3"]);
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2", "T-4"]);
+  assert.deepEqual(data.tasks[0].dependsOn, []);
+  assert.deepEqual(data.tasks[1].dependsOn, []);
+
+  assert.deepEqual(batchDeleteTasks(data, []), { removedTasks: [], count: 0, changed: false });
+  assert.deepEqual(batchDeleteTasks(data, ["T-404"]), { removedTasks: [], count: 0, changed: false });
+  assert.deepEqual(batchDeleteTasks(null, ["T-2"]), { removedTasks: [], count: 0, changed: false });
+  assert.deepEqual(data.tasks.map((t) => t.id), ["T-2", "T-4"]);
+});
+
+test("arrow-down-wide-narrow.svg uses monochrome currentColor and undoActionLabel formats batch/sort actions", async () => {
+  const svgSource = readFileSync(new URL("../mods/kanban/arrow-down-wide-narrow.svg", import.meta.url), "utf8");
+  assert.match(svgSource, /<svg[\s\S]*stroke="currentColor"[\s\S]*<\/svg>/);
+  assert.doesNotMatch(svgSource, /#[0-9a-fA-F]{3,8}/);
+
+  const runtimeKey = "__kanbanBatchUndoLabelTest";
+  const { importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    globalThis[runtimeKey] = { shared: () => undefined, props: () => ({}) };
+    const { undoActionLabel } = await importModule("ui");
+    assert.equal(undoActionLabel("en", { kind: "sort_priority", count: 5 }), "Sort by priority (5)");
+    assert.equal(undoActionLabel("zh", { kind: "sort_priority", count: 5 }), "按优先级排序（5）");
+    assert.equal(undoActionLabel("en", { kind: "batch_move", count: 3 }), "Batch move (3)");
+    assert.equal(undoActionLabel("zh", { kind: "batch_priority", count: 4 }), "批量设优先级（4）");
+    assert.equal(undoActionLabel("en", { kind: "batch_tag", count: 3 }), "Batch add tag (3)");
+    assert.equal(undoActionLabel("zh", { kind: "batch_untag", count: 2 }), "批量移除标签（2）");
+    assert.equal(undoActionLabel("zh", { kind: "batch_archive", count: 4 }), "批量归档（4）");
+    assert.equal(undoActionLabel("en", { kind: "batch_delete", count: 2 }), "Batch delete (2)");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("submitQuickAdd inherits active tag filter alongside priority filter", async () => {
+  const runtimeKey = "__kanbanQuickAddTagTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { PRIO_KEY, TAG_KEY } = await importModule("ui");
+    const sharedValues = { [PRIO_KEY]: "high", [TAG_KEY]: "auth" };
+    const runtime = {
+      raw: JSON.stringify({ version: 2, nextSeq: 1, tasks: [], archived: [] }),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [],
+      panes: () => [],
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {}, timer: { after: () => ({ cancel() {} }) } };
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.quickAddSaving = false;
+    board.quickAddOpen = true;
+    board.hasLoadedStore = true;
+    board.store = { version: 2, nextSeq: 1, tasks: [], archived: [] };
+    board.executors = [];
+    board.undoStack = [];
+    board.redoStack = [];
+    board.selectedIds = new Set();
+    board.quickAddInputs = {
+      en: { value: () => "Rotate JWT secret", set_value: () => {}, focus: () => {} },
+      zh: { value: () => "Rotate JWT secret", set_value: () => {}, focus: () => {} },
+    };
+
+    board.submitQuickAdd(cx);
+    for (const job of jobs) await job(cx);
+    assert.equal(board.store.tasks.length, 1);
+    assert.equal(board.store.tasks[0].priority, "high");
+    assert.deepEqual(board.store.tasks[0].tags, ["auth"]);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("sortColumnPriority sorts via mutateStore, pushes undo history, and skips already-sorted columns", async () => {
+  const runtimeKey = "__kanbanSortPriorityActionTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    let writeCount = 0;
+    const initial = {
+      version: 2,
+      nextSeq: 4,
+      tasks: [
+        { id: "T-1", title: "Low", column: "todo", priority: "low", dependsOn: [], tags: [], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "High", column: "todo", priority: "high", dependsOn: [], tags: [], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+        { id: "T-3", title: "Med", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 3, updatedAt: 3 },
+      ],
+      archived: [],
+    };
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { writeCount += 1; runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {}, timer: { after: () => ({ cancel() {} }) } };
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.hasLoadedStore = true;
+    board.store = structuredClone(initial);
+    board.undoStack = [];
+    board.redoStack = [];
+    board.selectedIds = new Set();
+    board.sortBusy = false;
+
+    board.sortColumnPriority(cx, "todo");
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(writeCount, 1);
+    assert.deepEqual(board.store.tasks.map((t) => t.id), ["T-2", "T-3", "T-1"]);
+    assert.equal(board.undoStack.length, 1);
+    assert.equal(board.undoStack[0].kind, "sort_priority");
+    assert.equal(board.undoStack[0].count, 3);
+
+    board.sortColumnPriority(cx, "todo");
+    assert.equal(jobs.length, 0);
+    assert.equal(writeCount, 1);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("board multi-select supports range toggle, batch move with DAG warning, archive, and 2-step delete with auto-reset", async () => {
+  const runtimeKey = "__kanbanBoardBatchActionsTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const notices = [];
+    const runCalls = [];
+    const initial = {
+      version: 2,
+      nextSeq: 5,
+      tasks: [
+        { id: "T-1", title: "Alpha", column: "todo", priority: "high", dependsOn: [], tags: ["core"], role: "shell", spaceId: "s-1", spaceName: "app", folder: "", tabName: "T-1 Alpha", runCount: 1, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Beta", column: "todo", priority: "medium", dependsOn: ["T-1"], tags: ["core"], role: "shell", spaceId: "s-1", spaceName: "app", folder: "", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+        { id: "T-3", title: "Gamma", column: "todo", priority: "low", dependsOn: [], tags: ["ui"], role: "shell", spaceId: "s-1", spaceName: "app", folder: "", tabName: "", runCount: 0, createdAt: 3, updatedAt: 3 },
+      ],
+      archived: [],
+    };
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "s-1", name: "app", active: true, tabs: [{ id: "tab-1", name: "T-1 Alpha" }, { id: "tab-2", name: "shell" }] }],
+      panes: () => [{ id: "p-1", tab: "tab-1", terminal: "term-1" }],
+      agents: () => [],
+      terminals: () => [{ address: "term-1", status: "idle" }],
+      run: (cmd, args) => runCalls.push({ cmd, args }),
+      notify: (msg) => notices.push(msg),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const timers = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      timer: {
+        after: (ms, fn) => {
+          const entry = { ms, fn, cancelled: false, cancel() { this.cancelled = true; } };
+          timers.push(entry);
+          return entry;
+        },
+      },
+    };
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.hasLoadedStore = true;
+    board.store = structuredClone(initial);
+    board.undoStack = [];
+    board.redoStack = [];
+    board.selectedIds = new Set();
+    board.selectMode = false;
+    board.selectionAnchorId = null;
+    board.selectionAnchorCol = null;
+    board.batchBusy = false;
+    board.confirmBatchDelete = false;
+
+    const todoCards = board.store.tasks;
+    board.toggleCardSelection(cx, todoCards[0], todoCards, false);
+    board.toggleCardSelection(cx, todoCards[2], todoCards, true);
+    assert.deepEqual([...board.selectedIds].sort(), ["T-1", "T-2", "T-3"]);
+    assert.equal(board.selectMode, true);
+
+    board.batchMoveSelected(cx, "in_progress");
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(board.store.tasks.find((t) => t.id === "T-1").column, "in_progress");
+    assert.equal(board.store.tasks.find((t) => t.id === "T-3").column, "in_progress");
+    assert.equal(board.store.tasks.find((t) => t.id === "T-2").column, "todo");
+    assert.ok(notices.some((n) => n.level === "warning" && n.body.includes("T-2")));
+    assert.equal(board.selectedIds.size, 0);
+    assert.equal(board.selectMode, false);
+
+    board.selectAllVisible(cx, [board.store.tasks.find((t) => t.id === "T-1")]);
+    board.batchDeleteSelected(cx);
+    assert.equal(board.confirmBatchDelete, true);
+    const resetTimer = timers.find((entry) => entry.ms === 3500);
+    assert.ok(resetTimer);
+    resetTimer.fn(cx);
+    assert.equal(board.confirmBatchDelete, false);
+
+    board.batchDeleteSelected(cx);
+    board.batchDeleteSelected(cx);
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(board.store.tasks.some((t) => t.id === "T-1"), false);
+    assert.deepEqual(board.store.tasks.find((t) => t.id === "T-2").dependsOn, []);
+    assert.ok(runCalls.some((c) => c.cmd === "tab.close" && c.args.id === "tab-1"));
+    assert.equal(board.undoStack[board.undoStack.length - 1].kind, "batch_delete");
+
+    board.selectAllVisible(cx, board.store.tasks);
+    assert.equal(board.selectedIds.size, 2);
+    board.batchArchiveSelected(cx);
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(board.store.tasks.length, 0);
+    assert.equal(board.store.archived.length, 2);
+    assert.equal(board.undoStack[board.undoStack.length - 1].kind, "batch_archive");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("submitQuickAdd parses inline #tags and !priority while preserving numeric refs and merging active tag", async () => {
+  const runtimeKey = "__kanbanQuickAddInlineTokensTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { PRIO_KEY, TAG_KEY } = await importModule("ui");
+    const sharedValues = { [PRIO_KEY]: "low", [TAG_KEY]: "core" };
+    const openedOverlays = [];
+    const runtime = {
+      raw: JSON.stringify({ version: 2, nextSeq: 1, tasks: [], archived: [] }),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [],
+      panes: () => [],
+      notify: () => {},
+      openOverlay: (opts) => openedOverlays.push(opts),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {}, timer: { after: () => ({ cancel() {} }) } };
+    let draft = "Fix #123 login race #auth #perf !high";
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.quickAddSaving = false;
+    board.quickAddOpen = true;
+    board.hasLoadedStore = true;
+    board.store = { version: 2, nextSeq: 1, tasks: [], archived: [] };
+    board.executors = [];
+    board.undoStack = [];
+    board.redoStack = [];
+    board.selectedIds = new Set();
+    board.quickAddInputs = {
+      en: { value: () => draft, set_value: (v) => { draft = v; }, focus: () => {} },
+      zh: { value: () => draft, set_value: (v) => { draft = v; }, focus: () => {} },
+    };
+
+    board.openQuickAddEditor(cx);
+    assert.equal(openedOverlays.length, 1);
+    assert.equal(openedOverlays[0].props.initialTitle, "Fix #123 login race");
+    assert.deepEqual(openedOverlays[0].props.initialTags, ["auth", "perf"]);
+    assert.equal(openedOverlays[0].props.initialPriority, "high");
+
+    board.quickAddOpen = true;
+    board.submitQuickAdd(cx);
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(board.store.tasks.length, 1);
+    assert.equal(board.store.tasks[0].title, "Fix #123 login race");
+    assert.equal(board.store.tasks[0].priority, "high");
+    assert.deepEqual(board.store.tasks[0].tags, ["core", "auth", "perf"]);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("board batch priority, batch tag/untag, column toggle, Shift+Down range, Delete confirm, and layered Esc", async () => {
+  const runtimeKey = "__kanbanBoardBatchPolishTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const notices = [];
+    const initial = {
+      version: 2,
+      nextSeq: 5,
+      tasks: [
+        { id: "T-1", title: "One", column: "todo", priority: "low", dependsOn: [], tags: ["ui"], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Two", column: "todo", priority: "low", dependsOn: [], tags: ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+        { id: "T-3", title: "Three", column: "done", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 3, updatedAt: 3 },
+      ],
+      archived: [],
+    };
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      notify: (msg) => notices.push(msg),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      stop_propagation: () => {},
+      timer: { after: () => ({ cancel() {} }) },
+    };
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.hasLoadedStore = true;
+    board.store = structuredClone(initial);
+    board.undoStack = [];
+    board.redoStack = [];
+    board.selectedIds = new Set();
+    board.selectMode = false;
+    board.selectionAnchorId = null;
+    board.selectionAnchorCol = null;
+    board.selectedTaskId = "T-1";
+    board.batchBusy = false;
+    board.confirmBatchDelete = false;
+    board.batchTagOpen = false;
+    board.batchTagFocused = false;
+    board.boardHandle = { focus: () => {} };
+    board.batchTagInputs = {
+      en: { value: () => "release", set_value: () => {}, focus: () => {} },
+      zh: { value: () => "release", set_value: () => {}, focus: () => {} },
+    };
+
+    const byId = new Map(board.store.tasks.map((t) => [t.id, t]));
+    const liveByTaskId = new Map();
+
+    // Shift+ArrowDown extends range selection in Todo
+    board.handleBoardKeyDown({ key: "ArrowDown", modifiers: { shift: true } }, cx, board.store.tasks, liveByTaskId, byId);
+    assert.deepEqual([...board.selectedIds].sort(), ["T-1", "T-2"]);
+    assert.equal(board.selectedTaskId, "T-2");
+    assert.equal(board.selectMode, true);
+
+    // Batch set priority preserves selection and records undo
+    board.batchSetPrioritySelected(cx, "high");
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(board.store.tasks.find((t) => t.id === "T-1").priority, "high");
+    assert.equal(board.store.tasks.find((t) => t.id === "T-2").priority, "high");
+    assert.equal(board.selectedIds.size, 2);
+    assert.equal(board.undoStack[board.undoStack.length - 1].kind, "batch_priority");
+
+    // Batch add tag adds to T-1, warns on 8-tag limit for T-2, preserves selection
+    board.batchAddTagSelected(cx, "release", true);
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.deepEqual(board.store.tasks.find((t) => t.id === "T-1").tags, ["ui", "release"]);
+    assert.equal(board.store.tasks.find((t) => t.id === "T-2").tags.length, 8);
+    assert.ok(notices.some((n) => n.level === "warning" && n.body.includes("T-2")));
+    assert.equal(board.undoStack[board.undoStack.length - 1].kind, "batch_tag");
+
+    // Batch remove tag removes case-insensitively and records batch_untag
+    board.batchRemoveTagSelected(cx, "RELEASE");
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.deepEqual(board.store.tasks.find((t) => t.id === "T-1").tags, ["ui"]);
+    assert.equal(board.undoStack[board.undoStack.length - 1].kind, "batch_untag");
+
+    // Layered Esc: batchTagOpen -> confirmBatchDelete -> clearMultiSelection -> selectedTaskId
+    board.batchTagOpen = true;
+    board.handleBoardKeyDown({ key: "Escape", modifiers: {} }, cx, board.store.tasks, liveByTaskId, byId);
+    assert.equal(board.batchTagOpen, false);
+    assert.equal(board.selectedIds.size, 2);
+
+    // Delete key arms 2-step confirm, then Esc disarms without clearing selection
+    board.handleBoardKeyDown({ key: "Delete", modifiers: {} }, cx, board.store.tasks, liveByTaskId, byId);
+    assert.equal(board.confirmBatchDelete, true);
+    board.handleBoardKeyDown({ key: "Escape", modifiers: {} }, cx, board.store.tasks, liveByTaskId, byId);
+    assert.equal(board.confirmBatchDelete, false);
+    assert.equal(board.selectedIds.size, 2);
+
+    // Next Esc exits multi-select while keeping selectedTaskId
+    board.handleBoardKeyDown({ key: "Escape", modifiers: {} }, cx, board.store.tasks, liveByTaskId, byId);
+    assert.equal(board.selectMode, false);
+    assert.equal(board.selectedIds.size, 0);
+    assert.equal(board.selectedTaskId, "T-2");
+
+    // Column toggle selects and deselects an entire column cleanly
+    const todoCards = board.store.tasks.filter((t) => t.column === "todo");
+    board.toggleColumnSelection(cx, todoCards);
+    assert.deepEqual([...board.selectedIds].sort(), ["T-1", "T-2"]);
+    board.toggleColumnSelection(cx, todoCards);
+    assert.equal(board.selectedIds.size, 0);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("parseQuickAddInput handles plain text, empty, and invalid inputs", () => {
+  assert.deepEqual(parseQuickAddInput("  Fix   login   bug  "), {
+    title: "Fix login bug",
+    tags: [],
+    priority: null,
+  });
+  assert.deepEqual(parseQuickAddInput("Ship !urgent release"), {
+    title: "Ship !urgent release",
+    tags: [],
+    priority: null,
+  });
+  assert.deepEqual(parseQuickAddInput(""), { title: "", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput("   \t\n "), { title: "", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput(null), { title: "", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput(undefined), { title: "", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput("#"), { title: "#", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput("foo#bar"), { title: "foo#bar", tags: [], priority: null });
+});
+
+test("parseQuickAddInput extracts inline tags with punctuation, CJK, and dedupe/cap", () => {
+  assert.deepEqual(parseQuickAddInput("Fix #Auth #backend, login"), {
+    title: "Fix login",
+    tags: ["Auth", "backend"],
+    priority: null,
+  });
+  assert.deepEqual(parseQuickAddInput("Plan #设计、 #a11y; #v1.3,"), {
+    title: "Plan",
+    tags: ["设计", "a11y", "v1.3"],
+    priority: null,
+  });
+  assert.deepEqual(parseQuickAddInput("Task #Auth #auth #AUTH"), {
+    title: "Task",
+    tags: ["Auth"],
+    priority: null,
+  });
+  const capped = parseQuickAddInput("Task #t1 #t2 #t3 #t4 #t5 #t6 #t7 #t8 #t9");
+  assert.equal(capped.title, "Task");
+  assert.deepEqual(capped.tags, ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"]);
+  const longTag = parseQuickAddInput(`Task #${"a".repeat(MAX_TAG_LENGTH + 5)}`);
+  assert.equal(longTag.title, "Task");
+  assert.equal(longTag.tags[0].length, MAX_TAG_LENGTH);
+});
+
+test("parseQuickAddInput preserves pure numeric issue references in title", () => {
+  assert.deepEqual(parseQuickAddInput("Fix #123 and #42 bug"), {
+    title: "Fix #123 and #42 bug",
+    tags: [],
+    priority: null,
+  });
+  assert.deepEqual(parseQuickAddInput("Close #42"), {
+    title: "Close #42",
+    tags: [],
+    priority: null,
+  });
+  assert.deepEqual(parseQuickAddInput("#123"), {
+    title: "#123",
+    tags: [],
+    priority: null,
+  });
+});
+
+test("parseQuickAddInput parses priority shorthands case-insensitively with last valid winning", () => {
+  const cases = [
+    ["!high", "high"],
+    ["!HIGH", "high"],
+    ["!p1", "high"],
+    ["!P1", "high"],
+    ["!medium", "medium"],
+    ["!med", "medium"],
+    ["!MED", "medium"],
+    ["!p2", "medium"],
+    ["!low", "low"],
+    ["!LOW", "low"],
+    ["!p3", "low"],
+  ];
+  for (const [token, expected] of cases) {
+    assert.deepEqual(parseQuickAddInput(`Ship ${token}`), {
+      title: "Ship",
+      tags: [],
+      priority: expected,
+    });
+  }
+  assert.deepEqual(parseQuickAddInput("Ship !low !high !med"), {
+    title: "Ship",
+    tags: [],
+    priority: "medium",
+  });
+  assert.deepEqual(parseQuickAddInput("Ship !p1 !p3"), {
+    title: "Ship",
+    tags: [],
+    priority: "low",
+  });
+  assert.deepEqual(parseQuickAddInput("Ship !high !bogus"), {
+    title: "Ship !bogus",
+    tags: [],
+    priority: "high",
+  });
+  assert.deepEqual(parseQuickAddInput("Ship #auth !high"), {
+    title: "Ship",
+    tags: ["auth"],
+    priority: "high",
+  });
+});
+
+test("parseQuickAddInput falls back to literal title when stripping leaves title empty", () => {
+  assert.deepEqual(parseQuickAddInput("#auth"), { title: "#auth", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput("  #auth   #ui "), { title: "#auth #ui", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput("!high"), { title: "!high", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput(" !high  !low "), { title: "!high !low", tags: [], priority: null });
+  assert.deepEqual(parseQuickAddInput("!high #auth"), { title: "!high #auth", tags: [], priority: null });
+});
+
+test("batchSetPriority updates eligible tasks in place preserving task order", () => {
+  const data = {
+    tasks: [
+      { id: "T-1", priority: "low", updatedAt: 1 },
+      { id: "T-2", priority: "high", updatedAt: 2 },
+      { id: "T-3", priority: "medium", updatedAt: 3 },
+      { id: "T-4", priority: "low", updatedAt: 4 },
+    ],
+  };
+  const result = batchSetPriority(data, ["T-4", "T-2", "T-1", "T-4", "T-404", 42], "high", 500);
+  assert.deepEqual(result, { updatedIds: ["T-1", "T-4"], skippedIds: ["T-2"], changed: true });
+  assert.deepEqual(data.tasks.map((task) => task.id), ["T-1", "T-2", "T-3", "T-4"]);
+  assert.equal(data.tasks[0].priority, "high");
+  assert.equal(data.tasks[0].updatedAt, 500);
+  assert.equal(data.tasks[1].priority, "high");
+  assert.equal(data.tasks[1].updatedAt, 2);
+  assert.equal(data.tasks[2].priority, "medium");
+  assert.equal(data.tasks[2].updatedAt, 3);
+  assert.equal(data.tasks[3].priority, "high");
+  assert.equal(data.tasks[3].updatedAt, 500);
+});
+
+test("batchSetPriority skips already-matching tasks and handles invalid calls", () => {
+  const data = {
+    tasks: [
+      { id: "T-1", priority: "high", updatedAt: 1 },
+      { id: "T-2", priority: "high", updatedAt: 2 },
+    ],
+  };
+  assert.deepEqual(batchSetPriority(data, ["T-1", "T-2"], "high", 99), {
+    updatedIds: [],
+    skippedIds: ["T-1", "T-2"],
+    changed: false,
+  });
+  assert.equal(data.tasks[0].updatedAt, 1);
+  assert.equal(data.tasks[1].updatedAt, 2);
+
+  const untouched = {
+    tasks: [
+      { id: "T-1", priority: "low", updatedAt: 1 },
+      { id: "T-2", priority: "high", updatedAt: 2 },
+    ],
+  };
+  for (const priority of ["urgent", "HIGH", null, undefined, ""]) {
+    assert.deepEqual(batchSetPriority(untouched, ["T-1"], priority, 99), {
+      updatedIds: [],
+      skippedIds: [],
+      changed: false,
+    });
+  }
+  assert.equal(untouched.tasks[0].priority, "low");
+  assert.equal(untouched.tasks[0].updatedAt, 1);
+
+  assert.deepEqual(batchSetPriority(untouched, [], "low", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    changed: false,
+  });
+  assert.deepEqual(batchSetPriority(untouched, null, "low", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    changed: false,
+  });
+  assert.deepEqual(batchSetPriority(untouched, ["T-404"], "low", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    changed: false,
+  });
+  assert.deepEqual(batchSetPriority(null, ["T-1"], "low", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    changed: false,
+  });
+  assert.deepEqual(batchSetPriority({ tasks: [] }, ["T-1"], "low", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    changed: false,
+  });
+  assert.deepEqual(batchSetPriority({ tasks: "nope" }, ["T-1"], "low", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    changed: false,
+  });
+});
+
+test("batchAddTag adds normalized tags, skips duplicates, and respects MAX_TASK_TAGS", () => {
+  const fullTags = Array.from({ length: MAX_TASK_TAGS }, (_, i) => `tag${i + 1}`);
+  const data = {
+    tasks: [
+      { id: "T-1", tags: ["ui"], updatedAt: 1 },
+      { id: "T-2", tags: ["Auth"], updatedAt: 2 },
+      { id: "T-3", tags: [], updatedAt: 3 },
+      { id: "T-4", tags: fullTags, updatedAt: 4 },
+      { id: "T-5", tags: ["other"], updatedAt: 5 },
+    ],
+  };
+  const result = batchAddTag(data, ["T-1", "T-2", "T-3", "T-4", "T-3", "T-404", 7], " #Auth ", 900);
+  assert.deepEqual(result, {
+    updatedIds: ["T-1", "T-3"],
+    skippedIds: ["T-2"],
+    limitIds: ["T-4"],
+    tag: "Auth",
+    changed: true,
+  });
+  assert.deepEqual(data.tasks[0].tags, ["ui", "Auth"]);
+  assert.equal(data.tasks[0].updatedAt, 900);
+  assert.deepEqual(data.tasks[1].tags, ["Auth"]);
+  assert.equal(data.tasks[1].updatedAt, 2);
+  assert.deepEqual(data.tasks[2].tags, ["Auth"]);
+  assert.equal(data.tasks[2].updatedAt, 900);
+  assert.deepEqual(data.tasks[3].tags, fullTags);
+  assert.equal(data.tasks[3].updatedAt, 4);
+  assert.deepEqual(data.tasks[4].tags, ["other"]);
+  assert.equal(data.tasks[4].updatedAt, 5);
+});
+
+test("batchAddTag tolerates missing tags, normalizes existing tags, and rejects invalid input", () => {
+  const data = {
+    tasks: [
+      { id: "T-1", updatedAt: 1 },
+      { id: "T-2", tags: ["  Ui  ", "ui"], updatedAt: 2 },
+    ],
+  };
+  const result = batchAddTag(data, ["T-1", "T-2"], "backend", 50);
+  assert.deepEqual(result, {
+    updatedIds: ["T-1", "T-2"],
+    skippedIds: [],
+    limitIds: [],
+    tag: "backend",
+    changed: true,
+  });
+  assert.deepEqual(data.tasks[0].tags, ["backend"]);
+  assert.deepEqual(data.tasks[1].tags, ["Ui", "backend"]);
+  assert.equal(data.tasks[1].updatedAt, 50);
+
+  const unchanged = { tasks: [{ id: "T-1", tags: ["ui"], updatedAt: 1 }] };
+  for (const rawTag of ["", "   ", "#", "###", null, undefined, 123]) {
+    assert.deepEqual(batchAddTag(unchanged, ["T-1"], rawTag, 99), {
+      updatedIds: [],
+      skippedIds: [],
+      limitIds: [],
+      tag: "",
+      changed: false,
+    });
+  }
+  assert.deepEqual(unchanged.tasks[0].tags, ["ui"]);
+  assert.equal(unchanged.tasks[0].updatedAt, 1);
+
+  assert.deepEqual(batchAddTag(unchanged, [], "Auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    limitIds: [],
+    tag: "Auth",
+    changed: false,
+  });
+  assert.deepEqual(batchAddTag(unchanged, null, "Auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    limitIds: [],
+    tag: "Auth",
+    changed: false,
+  });
+  assert.deepEqual(batchAddTag(null, ["T-1"], "Auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    limitIds: [],
+    tag: "",
+    changed: false,
+  });
+  assert.deepEqual(batchAddTag({ tasks: "nope" }, ["T-1"], "Auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    limitIds: [],
+    tag: "",
+    changed: false,
+  });
+});
+
+test("batchRemoveTag removes tags case-insensitively and reports skipped tasks", () => {
+  const data = {
+    tasks: [
+      { id: "T-1", tags: ["Auth", "ui"], updatedAt: 1 },
+      { id: "T-2", tags: ["ui"], updatedAt: 2 },
+      { id: "T-3", tags: ["auth"], updatedAt: 3 },
+      { id: "T-4", updatedAt: 4 },
+      { id: "T-5", tags: ["Auth", "ui"], updatedAt: 5 },
+    ],
+  };
+  const result = batchRemoveTag(data, ["T-1", "T-2", "T-3", "T-4", "T-3", "T-404"], "#AUTH", 777);
+  assert.deepEqual(result, {
+    updatedIds: ["T-1", "T-3"],
+    skippedIds: ["T-2", "T-4"],
+    tag: "AUTH",
+    changed: true,
+  });
+  assert.deepEqual(data.tasks[0].tags, ["ui"]);
+  assert.equal(data.tasks[0].updatedAt, 777);
+  assert.deepEqual(data.tasks[1].tags, ["ui"]);
+  assert.equal(data.tasks[1].updatedAt, 2);
+  assert.deepEqual(data.tasks[2].tags, []);
+  assert.equal(data.tasks[2].updatedAt, 777);
+  assert.equal(data.tasks[3].updatedAt, 4);
+  assert.deepEqual(data.tasks[4].tags, ["Auth", "ui"]);
+  assert.equal(data.tasks[4].updatedAt, 5);
+});
+
+test("batchRemoveTag handles duplicates in stored tags and invalid input", () => {
+  const data = {
+    tasks: [{ id: "T-1", tags: ["ui", "auth", "Auth", "work"], updatedAt: 1 }],
+  };
+  assert.deepEqual(batchRemoveTag(data, ["T-1"], "auth", 20), {
+    updatedIds: ["T-1"],
+    skippedIds: [],
+    tag: "auth",
+    changed: true,
+  });
+  assert.deepEqual(data.tasks[0].tags, ["ui", "work"]);
+  assert.equal(data.tasks[0].updatedAt, 20);
+
+  const unchanged = { tasks: [{ id: "T-1", tags: ["ui"], updatedAt: 1 }] };
+  for (const rawTag of ["", "   ", "#", "###", null, undefined, 123]) {
+    assert.deepEqual(batchRemoveTag(unchanged, ["T-1"], rawTag, 99), {
+      updatedIds: [],
+      skippedIds: [],
+      tag: "",
+      changed: false,
+    });
+  }
+  assert.deepEqual(unchanged.tasks[0].tags, ["ui"]);
+  assert.equal(unchanged.tasks[0].updatedAt, 1);
+
+  assert.deepEqual(batchRemoveTag(unchanged, [], "auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    tag: "auth",
+    changed: false,
+  });
+  assert.deepEqual(batchRemoveTag(unchanged, null, "auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    tag: "auth",
+    changed: false,
+  });
+  assert.deepEqual(batchRemoveTag(unchanged, ["T-404"], "auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    tag: "auth",
+    changed: false,
+  });
+  assert.deepEqual(batchRemoveTag(null, ["T-1"], "auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    tag: "",
+    changed: false,
+  });
+  assert.deepEqual(batchRemoveTag({ tasks: "nope" }, ["T-1"], "auth", 99), {
+    updatedIds: [],
+    skippedIds: [],
+    tag: "",
+    changed: false,
+  });
+});
+
+test("shouldShowFilterStrip hides tag-only strip when tag bar is visible and keeps other filters", () => {
+  assert.equal(shouldShowFilterStrip(), false);
+  assert.equal(shouldShowFilterStrip({}), false);
+  assert.equal(shouldShowFilterStrip({ showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ tag: "auth" }), true);
+  assert.equal(shouldShowFilterStrip({ tag: "auth", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ tag: "#auth", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ tag: "auth", priority: "high", showTagBar: true }), true);
+  assert.equal(shouldShowFilterStrip({ tag: "auth", query: "foo", showTagBar: true }), true);
+  assert.equal(
+    shouldShowFilterStrip({ tag: "auth", scope: "space", activeSpaceId: "s-1", showTagBar: true }),
+    true,
+  );
+  assert.equal(
+    shouldShowFilterStrip({ tag: "auth", scope: "space", activeSpaceId: "", showTagBar: true }),
+    false,
+  );
+});
+
+test("shouldShowFilterStrip ignores empty filters and inactive space scope", () => {
+  assert.equal(shouldShowFilterStrip({ scope: "space", activeSpaceId: "", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ scope: "space", activeSpaceId: "s-1", showTagBar: true }), true);
+  assert.equal(shouldShowFilterStrip({ priority: "high", showTagBar: true }), true);
+  assert.equal(shouldShowFilterStrip({ query: "foo", showTagBar: true }), true);
+  assert.equal(shouldShowFilterStrip({ query: "   ", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ tag: "auth", query: "   ", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ tag: "#", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ tag: "   ", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ scope: "all", activeSpaceId: "s-1", showTagBar: true }), false);
+  assert.equal(shouldShowFilterStrip({ priority: "all", tag: "auth", showTagBar: false }), true);
+});
+
+test("computeColumnSelectionState reports none, partial, and all for sets and arrays", () => {
+  const columnTasks = [{ id: "T-1" }, { id: "T-2" }, { id: "T-3" }];
+  assert.deepEqual(computeColumnSelectionState([], new Set(["T-1"])), {
+    total: 0,
+    selected: 0,
+    state: "none",
+  });
+  assert.deepEqual(computeColumnSelectionState([], ["T-1"]), {
+    total: 0,
+    selected: 0,
+    state: "none",
+  });
+  assert.deepEqual(computeColumnSelectionState(null, ["T-1"]), {
+    total: 0,
+    selected: 0,
+    state: "none",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, new Set()), {
+    total: 3,
+    selected: 0,
+    state: "none",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, ["T-99"]), {
+    total: 3,
+    selected: 0,
+    state: "none",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, null), {
+    total: 3,
+    selected: 0,
+    state: "none",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, undefined), {
+    total: 3,
+    selected: 0,
+    state: "none",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, new Set(["T-2"])), {
+    total: 3,
+    selected: 1,
+    state: "partial",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, ["T-1", "T-3"]), {
+    total: 3,
+    selected: 2,
+    state: "partial",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, ["T-1", "T-1", "T-99"]), {
+    total: 3,
+    selected: 1,
+    state: "partial",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, new Set(["T-1", "T-2", "T-3", "T-99"])), {
+    total: 3,
+    selected: 3,
+    state: "all",
+  });
+  assert.deepEqual(computeColumnSelectionState(columnTasks, ["T-1", "T-2", "T-3"]), {
+    total: 3,
+    selected: 3,
+    state: "all",
+  });
+});
+
+test("computeBatchBarLayout returns defaults for invalid widths", () => {
+  const fallback = { compactLabels: false, hideGroupLabels: false, gap: 7 };
+  for (const width of [0, -10, NaN, Infinity, -Infinity, "1000", null, undefined, {}]) {
+    assert.deepEqual(computeBatchBarLayout(width), fallback);
+    assert.deepEqual(computeBatchBarLayout(width, { lang: "zh" }), fallback);
+  }
+  assert.deepEqual(computeBatchBarLayout(), fallback);
+});
+
+test("computeBatchBarLayout applies en breakpoints", () => {
+  assert.deepEqual(computeBatchBarLayout(500), { compactLabels: true, hideGroupLabels: true, gap: 4 });
+  assert.deepEqual(computeBatchBarLayout(939), { compactLabels: true, hideGroupLabels: true, gap: 4 });
+  assert.deepEqual(computeBatchBarLayout(940), { compactLabels: false, hideGroupLabels: true, gap: 5 });
+  assert.deepEqual(computeBatchBarLayout(1079), { compactLabels: false, hideGroupLabels: true, gap: 5 });
+  assert.deepEqual(computeBatchBarLayout(1080), { compactLabels: false, hideGroupLabels: false, gap: 7 });
+  assert.deepEqual(computeBatchBarLayout(2000, { lang: "en" }), {
+    compactLabels: false,
+    hideGroupLabels: false,
+    gap: 7,
+  });
+});
+
+test("computeBatchBarLayout applies zh breakpoints", () => {
+  assert.deepEqual(computeBatchBarLayout(500, { lang: "zh" }), {
+    compactLabels: true,
+    hideGroupLabels: true,
+    gap: 4,
+  });
+  assert.deepEqual(computeBatchBarLayout(959, { lang: "zh" }), {
+    compactLabels: true,
+    hideGroupLabels: true,
+    gap: 4,
+  });
+  assert.deepEqual(computeBatchBarLayout(960, { lang: "zh" }), {
+    compactLabels: false,
+    hideGroupLabels: true,
+    gap: 5,
+  });
+  assert.deepEqual(computeBatchBarLayout(1119, { lang: "zh" }), {
+    compactLabels: false,
+    hideGroupLabels: true,
+    gap: 5,
+  });
+  assert.deepEqual(computeBatchBarLayout(1120, { lang: "zh" }), {
+    compactLabels: false,
+    hideGroupLabels: false,
+    gap: 7,
+  });
+  // Thresholds differ between en and zh at the same logical width.
+  assert.deepEqual(computeBatchBarLayout(950), { compactLabels: false, hideGroupLabels: true, gap: 5 });
+  assert.deepEqual(computeBatchBarLayout(950, { lang: "zh" }), {
+    compactLabels: true,
+    hideGroupLabels: true,
+    gap: 4,
+  });
+  assert.deepEqual(computeBatchBarLayout(1100), {
+    compactLabels: false,
+    hideGroupLabels: false,
+    gap: 7,
+  });
+  assert.deepEqual(computeBatchBarLayout(1100, { lang: "zh" }), {
+    compactLabels: false,
+    hideGroupLabels: true,
+    gap: 5,
+  });
 });
