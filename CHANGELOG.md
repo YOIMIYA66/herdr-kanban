@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Responsive header breakpoints & Herdr `0.1.21` `updates()` indicator** — added `computeHeaderLayout` so narrow or zoomed windows gracefully tighten the search box and collapse secondary button labels (`Main`, `+ Task`) without clipping in EN or 简体中文; surfaced Herdr `0.1.21`'s `5px` accent update dot on the Settings button via `hasPendingHerdrUpdate(updates())`.
+- **Active filter status strip & 1-click reset** — displays a slim `30px` summary bar (`Showing X of Y tasks` + active Space / Priority / Search chips + **Clear filters**) whenever filters are active, syncing header search inputs and showing empty-filter copy accurately.
+- **Symmetrical human-owned `Done` nudge in `In Review`** — cards in `In Review` whose reviewer agent reports `Turn done` now surface a 1-click green `Done` pill (and `Mark as Done` row in the card context menu) while preserving *Turn done ≠ Done*.
+- **Editor & AI Planner `Ctrl/⌘ + Enter` submit & clickable `Esc` badges** — submit directly from multiline textareas via `Ctrl/⌘ + Enter`, click `Esc` headers consistently across every dialog, and sync Space switcher keyboard focus with pointer hover.
+
+### Fixed
+
+- **Space switcher "Open folder…" overlay teardown race** — delegated `open_folder` from the closing `space-picker` popup to the persistent `board` view via `OPEN_FOLDER_REQ_KEY` inside `cx.spawn`, explicitly targeting this machine (`machine: ""`) and catching picker errors cleanly (#19).
+- **Card context menu `moveTask` overlay race & exact sizing** — guarded menu moves with `menuBusy`, deferred `closeOverlay` until `mutateStore` finishes, and extracted `computeCardMenuHeight` fixing the off-by-one base row count (#19).
+- **Task Editor dependency picker truncation** — replaced `.slice(0, 12)` with `orderEligibleDependencies`, keeping selected dependencies pinned first and rendering the full scrollable candidate list (#19).
+- **Scope-aware header completion ribbon & live unnamed agent tab titles** — aligned the 2px header hairline with `Space` scope via `filterTasks`, and adopted Herdr `0.1.21`-style `formatTerminalTabLabel` for unnamed agent tabs without clobbering Kanban task names (#19).
+
+### Changed
+
+- Verified Herdr baseline updated to `herdr-app 0.1.21` (`hc 0.1.23`), with unit tests expanded to 68 checks.
+
 ## [1.1.0] - 2026-12-07
 
 Quality-of-life, workflow polish, CI hardening, and modular architecture release. Verified on Herdr Desktop `herdr-app 0.1.20` with `herdr-core` (`hc 0.1.23`).

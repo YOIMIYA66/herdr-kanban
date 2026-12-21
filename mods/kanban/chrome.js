@@ -1,8 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { spaces, panes, terminals, agents, props, run, window, settings, closeOverlay, shared, setShared, home } from "herdr";
+import { spaces, panes, terminals, agents, props, run, window, settings, closeOverlay, shared, setShared, home, updates } from "herdr";
 import { tr } from "./i18n.js";
-import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, filterTasks, formatTerminalTabLabel } from "./store.js";
+import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, formatTerminalTabLabel } from "./store.js";
 import { STATUS_META, SCOPE_KEY, PRIO_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn } from "./ui.js";
 
 export function renderHeader(view, t, cx) {
@@ -22,11 +22,28 @@ export function renderHeader(view, t, cx) {
   const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
   const prio = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
   const query = String(shared(QUERY_KEY) ?? "");
+  const logicalWidth = normalizeHeaderWidth(view.headerRawWidth, zoom);
   const progress = computeCompletionProgress(
     filterTasks(view.store.tasks, { scope, activeSpaceId: active?.id ?? "", priority: "all", query: "" }),
-    normalizeHeaderWidth(view.headerRawWidth, zoom),
+    logicalWidth,
   );
+  const headerLayout = computeHeaderLayout(logicalWidth, {
+    lang,
+    hasSpaceBadge,
+    searchActive: view.searchFocused || Boolean(query),
+  });
+  let showUpdateDot = false;
+  if (typeof updates === "function") {
+    try {
+      showUpdateDot = hasPendingHerdrUpdate(updates());
+    } catch {}
+  }
 
+  if (!query) {
+    for (const inp of Object.values(view.searchInputs ?? {})) {
+      if (typeof inp?.value === "function" && inp.value()) inp.set_value("");
+    }
+  }
   const activeSearch = view.searchInputs?.[lang] ?? view.searchInputs?.en;
   const focusReq = shared(FOCUS_SEARCH_KEY) ?? 0;
   if (focusReq !== view.lastSearchFocus) {
@@ -52,7 +69,7 @@ export function renderHeader(view, t, cx) {
     .bg(t.chrome)
     .pl(macInset)
     .pr(14)
-    .gap(8)
+    .gap(headerLayout.gap)
     .items_center()
     .border_b(1)
     .border_color(t.border)
@@ -69,7 +86,7 @@ export function renderHeader(view, t, cx) {
         .h(28)
         .px(9)
         .gap(6)
-        .max_w(hasSpaceBadge ? 230 : 168)
+        .max_w(headerLayout.spaceMaxWidth)
         .flex_none()
         .items_center()
         .rounded(7)
@@ -166,7 +183,7 @@ export function renderHeader(view, t, cx) {
     .child(
       h_flex()
         .id("kb-search-box")
-        .w(view.searchFocused || Boolean(query) ? 204 : 156)
+        .w(headerLayout.searchWidth)
         .h(28)
         .px(8)
         .gap(6)
@@ -239,7 +256,7 @@ export function renderHeader(view, t, cx) {
         t,
         "kb-new-task",
         "mods/workspace-chrome/plus.svg",
-        tr(lang, "newTask"),
+        headerLayout.compactNewTask ? "" : tr(lang, "newTask"),
         tr(lang, "newTaskTip"),
         () => view.openEditor(null),
         { primary: true },
@@ -250,7 +267,7 @@ export function renderHeader(view, t, cx) {
         t,
         "kb-main",
         "mods/workspace-chrome/sidebar.svg",
-        tr(lang, "mainLayout"),
+        headerLayout.compactMain ? "" : tr(lang, "mainLayout"),
         tr(lang, "mainLayoutTip"),
         () => run("layout.switch", { name: "main" }),
       ),
@@ -261,9 +278,13 @@ export function renderHeader(view, t, cx) {
         "kb-settings",
         "mods/workspace-chrome/settings.svg",
         "",
-        tr(lang, "settingsTip"),
+        showUpdateDot ? tr(lang, "settingsUpdateTip") : tr(lang, "settingsTip"),
         () => run("app.settings"),
-      ),
+      )
+        .relative()
+        .when(showUpdateDot, (el) =>
+          el.child(div().id("kb-settings-update-dot").absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)),
+        ),
     )
     .when(Boolean(w?.buttons), (el) =>
       el
@@ -335,7 +356,7 @@ export function renderSpacePicker(view, t) {
   ];
   const cursor = entries.length > 0 ? Math.max(0, Math.min(entries.length - 1, view.spaceCursor ?? 0)) : -1;
 
-  const row = (id, leading, label, trailing, { active = false, focused = false, height = 30, entry }) =>
+  const row = (id, leading, label, trailing, { active = false, focused = false, height = 30, entry, index = -1 }) =>
     h_flex()
       .id(id)
       .h(height)
@@ -351,6 +372,12 @@ export function renderSpacePicker(view, t) {
       .cursor_pointer()
       .hover((s) => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
       .active((s) => s.bg(t.selected))
+      .on_hover((hovered, cx) => {
+        if (hovered && index >= 0 && view.spaceCursor !== index) {
+          view.spaceCursor = index;
+          cx.notify();
+        }
+      })
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(() => view.activateSpaceEntry(entry, p.overlay, lang))
       .child(leading)
@@ -480,7 +507,7 @@ export function renderSpacePicker(view, t) {
                       ),
                       s.name,
                       trailing,
-                      { active: s.active, focused: cursor === idx, height: 32, entry: entries[idx] },
+                      { active: s.active, focused: cursor === idx, height: 32, entry: entries[idx], index: idx },
                     );
                   }),
                 ),
@@ -500,6 +527,7 @@ export function renderSpacePicker(view, t) {
                       focused: cursor === allSpaces.length,
                       height: 30,
                       entry: entries[allSpaces.length],
+                      index: allSpaces.length,
                     },
                   ),
                 )
@@ -513,6 +541,7 @@ export function renderSpacePicker(view, t) {
                       focused: cursor === allSpaces.length + 1,
                       height: 30,
                       entry: entries[allSpaces.length + 1],
+                      index: allSpaces.length + 1,
                     },
                   ),
                 ),

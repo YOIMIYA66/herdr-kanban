@@ -55,6 +55,9 @@ import {
   computeCardMenuHeight,
   orderEligibleDependencies,
   formatTerminalTabLabel,
+  hasActiveFilters,
+  computeHeaderLayout,
+  hasPendingHerdrUpdate,
 } from "../mods/kanban/store.js";
 import { DICT, tr } from "../mods/kanban/i18n.js";
 
@@ -64,7 +67,7 @@ async function loadKanbanModule(runtimeKey) {
     "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
     "settings", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
     "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
-    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows",
+    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows", "updates",
   ];
   const herdrSource = `
     const runtime = () => globalThis.${runtimeKey};
@@ -172,6 +175,7 @@ test("all extracted chrome, editor, and overlay renderers execute cleanly", asyn
     layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
     home: () => "/home/user",
     terminalRows: () => ({ total: 0, rows: [] }),
+    updates: () => ({ app: { ready: null, available: null, downloading: false }, mode: "auto" }),
   };
   const { importModule, deregister } = await loadKanbanModule(runtimeKey);
 
@@ -1844,6 +1848,7 @@ test("computeCardMenuHeight accounts for every runtime and operation row", () =>
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 386);
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 418);
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 386);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 418);
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 418);
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 322);
   assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 354);
@@ -1932,4 +1937,67 @@ test("formatTerminalTabLabel prefers telling live agent titles without clobberin
     }),
     "pwsh",
   );
+});
+
+test("computeHeaderLayout collapses secondary header labels gracefully on narrow and zoomed viewports", () => {
+  assert.deepEqual(computeHeaderLayout(0, { lang: "en", hasSpaceBadge: false, searchActive: false }), {
+    compactMain: false,
+    compactNewTask: false,
+    searchWidth: 156,
+    spaceMaxWidth: 168,
+    gap: 8,
+  });
+  assert.deepEqual(computeHeaderLayout(1280, { lang: "en", hasSpaceBadge: true, searchActive: true }), {
+    compactMain: false,
+    compactNewTask: false,
+    searchWidth: 204,
+    spaceMaxWidth: 230,
+    gap: 8,
+  });
+  assert.deepEqual(computeHeaderLayout(1040, { lang: "zh", hasSpaceBadge: false, searchActive: false }), {
+    compactMain: true,
+    compactNewTask: false,
+    searchWidth: 110,
+    spaceMaxWidth: 132,
+    gap: 7,
+  });
+  assert.deepEqual(computeHeaderLayout(1040, { lang: "en", hasSpaceBadge: false, searchActive: false }), {
+    compactMain: false,
+    compactNewTask: false,
+    searchWidth: 132,
+    spaceMaxWidth: 148,
+    gap: 8,
+  });
+  assert.deepEqual(computeHeaderLayout(900, { lang: "en", hasSpaceBadge: false, searchActive: true }), {
+    compactMain: true,
+    compactNewTask: true,
+    searchWidth: 124,
+    spaceMaxWidth: 116,
+    gap: 6,
+  });
+  assert.deepEqual(computeHeaderLayout(948, { lang: "zh", hasSpaceBadge: true, searchActive: true }), {
+    compactMain: true,
+    compactNewTask: true,
+    searchWidth: 124,
+    spaceMaxWidth: 144,
+    gap: 6,
+  });
+});
+
+test("hasPendingHerdrUpdate matches Herdr 0.1.21 Settings update-dot rules", () => {
+  assert.equal(hasPendingHerdrUpdate(null), false);
+  assert.equal(hasPendingHerdrUpdate({ app: { ready: null, available: null, downloading: false }, mode: "auto" }), false);
+  assert.equal(hasPendingHerdrUpdate({ app: { ready: "0.1.22", available: null, downloading: false }, mode: "auto" }), true);
+  assert.equal(hasPendingHerdrUpdate({ app: { ready: null, available: "0.1.22", downloading: true }, mode: "auto" }), false);
+  assert.equal(hasPendingHerdrUpdate({ app: { ready: null, available: "0.1.22", downloading: false }, mode: "auto" }), true);
+  assert.equal(hasPendingHerdrUpdate({ app: { ready: null, available: "0.1.22", downloading: true }, mode: "notify" }), true);
+});
+
+test("hasActiveFilters detects priority, search query, and bound space scope accurately", () => {
+  assert.equal(hasActiveFilters({ scope: "all", activeSpaceId: "sp1", priority: "all", query: "" }), false);
+  assert.equal(hasActiveFilters({ scope: "all", activeSpaceId: "sp1", priority: "all", query: "   " }), false);
+  assert.equal(hasActiveFilters({ scope: "space", activeSpaceId: "", priority: "all", query: "" }), false);
+  assert.equal(hasActiveFilters({ scope: "space", activeSpaceId: "sp1", priority: "all", query: "" }), true);
+  assert.equal(hasActiveFilters({ scope: "all", activeSpaceId: "", priority: "high", query: "" }), true);
+  assert.equal(hasActiveFilters({ scope: "all", activeSpaceId: "", priority: "all", query: "auth" }), true);
 });

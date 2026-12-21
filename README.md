@@ -10,7 +10,7 @@ Built for multi-agent coding workflows — solid dark &amp; light surfaces, zero
 
 [![CI](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/YOIMIYA66/herdr-kanban/actions/workflows/test.yml)
 [![License: MIT](docs/badges/license-mit.svg)](LICENSE)
-[![Herdr Mod](docs/badges/herdr-0-1-20-native-gpui.svg)](https://herdr.dev)
+[![Herdr Mod](docs/badges/herdr-0-1-21-native-gpui.svg)](https://herdr.dev)
 [![Zero Network & Exec](docs/badges/security-zero-network-zero-exec.svg)](#security-invariants)
 
 **English** · [简体中文](README.zh-CN.md)
@@ -83,7 +83,7 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 ### Keyboard-First Control
 - **Full 2D keyboard navigation**: Move between cards with `↑ ↓ ← →` or `h j k l` (columns auto-scroll to the selection), step a card across lanes with `Shift + ← / →`, and press `Enter` to run or focus, `Space` for Quick-Look, `p` to peek a blocked terminal, and `e` to edit.
 - **Board-level keys &amp; context menu**: `n` quick-add, `a` AI Plan &amp; Organize, `/` search (`Esc` clears query and returns focus to the board; expands smoothly while focused), `1 / 2 / 3` workspace mode, `c` card density, `?` for the built-in shortcuts dialog, and `Esc` to clear the selection or close. Right-click any card for an elevated spring-unfolding context menu supporting `↑/↓/j/k/Enter/Esc`.
-- **Anchored Space switcher**: The dropdown opens directly below the header Space button with a smooth downward spring, never covering the header, displays quiet open-task counts per Space, supports `↑/↓/j/k/Enter/Esc`, and scrolls past 6 visible rows.
+- **Anchored Space switcher**: The dropdown opens directly below the header Space button with a smooth downward spring, never covering the header, displays quiet open-task counts per Space, supports `↑/↓/j/k/Enter/Esc` synced with pointer hover, scrolls past 6 visible rows, and hands **Open folder…** cleanly to the persistent board view inside `cx.spawn`.
 
 ### Multi-Agent Flow
 - **Quick-Look (`Space`)**: A Finder-style preview of any card with rendered prompt notes, clickable `Waiting on` / `Unblocks` dependency chips (with back-navigation), a 6-line live terminal snapshot, and safe `Send Esc` / `Send Enter` plus `Peek` for blocked terminals.
@@ -91,7 +91,7 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 - **Native Git Worktree launch**: Opens Herdr's own `worktree` dialog (zero `exec`), copies the task prompt to the clipboard, and links the new tab name to the card.
 - **Archive Browser &amp; Restore**: Search archived tasks, restore any of them to `Todo` in one click, delete single items, or clear all with a 2-click confirmation.
 - **One-time first-run welcome &amp; 1-click sample cleanup**: A truly fresh board (`nextSeq === 1`) shows a dismissible welcome card (`×`) once with **Scan this repo with AI** or **Load 4 starter tasks** (localized EN/ZH with live DAG dependencies). It never reappears after you use or dismiss the board. Untouched starter tasks surface a slim bottom **Clear samples** bar that removes them in one undoable click while preserving any task you edited or created.
-- **Editor file drop &amp; native `pickFiles()`**: Drop files onto the Task Editor or click **Attach** beside *Prompt / Notes* to append normalized, deduplicated workspace-relative file references to the prompt.
+- **Editor file drop, native `pickFiles()`, & keyboard submit**: Drop files onto the Task Editor or click **Attach** beside *Prompt / Notes* to append normalized, deduplicated workspace-relative file references to the prompt; selected dependencies stay at the top without truncation, and `Ctrl/⌘ + Enter` submits directly from the Editor or AI Planner.
 
 ### Pure-Native AI Plan &amp; Organize + Live File Sync
 - **AI Plan &amp; Organize (`✦` button / `kanban.ai_plan`)**: Launch any locally installed agent in the dock in three modes — **Plan** (turn notes into prioritized `Todo` tasks with DAG dependencies), **Organize** (deduplicate, tighten titles, rebalance priorities &amp; order), or **From Repo** (scan the active workspace for actionable work) — with zero network calls, zero `exec`, and zero API keys.
@@ -114,10 +114,10 @@ In the Herdr ecosystem, boards naturally fall into three archetypes — **live a
 
 ### Native Motion &amp; Cross-Platform Polish
 - **Native GPUI spring motion (`Smooth` / `Reduced`)**: Sliding ceramic thumbs on all four segmented controls (`Scope`, `Priority`, `Board / Split / Term`, `AI Planner`), spring-animated shells for inline Quick-Add, drop slots, and the Undo strip, breathing pulse dots on `blocked` indicators, and quiet hover-revealed card footer icons.
-- **Zoom-accurate completion hairline**: A `2px` line under the header tracks board completion from the accent color to emerald at 100%.
+- **Zoom-accurate completion hairline &amp; responsive header**: A `2px` line under the header tracks completion (scoped to the active Space when `Space` scope is selected) from the accent color to emerald at 100%, while responsive header breakpoints gracefully collapse secondary labels on narrow or zoomed windows and the Settings gear surfaces Herdr `0.1.21`'s `updates()` dot when an app update is waiting.
 - **Solid layered design**: Concentric radii (`14px` column wells, `10px` elevated cards), iOS-style solid segmented controls, pointer-down press feedback, zero frosted glass, and automatic adaptation to every Herdr dark &amp; light theme via `theme()`. Pane headers with `program_background` compute WCAG-safe ink colors dynamically.
 - **Instant bilingual switching**: Live `EN / 中` header toggle persisted via `shared("kanban.lang")`.
-- **Instant search &amp; remote machine badges**: Filter live by keyword, space scope, and priority; remote `space.machine` chips appear only when remote Spaces are present.
+- **Instant search, active filter bar, &amp; remote machine badges**: Filter live by keyword, space scope, and priority with a slim active-filter summary strip and 1-click **Clear filters**; remote `space.machine` chips appear only when remote Spaces are present.
 - **macOS ready**: Honors `traffic_lights` safe inset automatically when `titlebar: "none"` is active.
 
 ---
@@ -163,13 +163,13 @@ Every PR and push is checked automatically by [`.github/workflows/test.yml`](.gi
 | **Zero external command execution** | CI static check forbids `exec(` and `hc(` in `mods/kanban/*.js`. |
 | **Zero third-party dependencies** | Pure ES modules using only Herdr's built-in `gpui-kit`, `gpui-base`, and `herdr`. |
 | **Atomic local JSON storage** | Stored in `~/.config/herdr-app/kanban-tasks.json` via CAS `readTextFile` / `writeTextFile`; skips writes on corrupt JSON to protect existing data. |
-| **Human-owned completion** | Agent OSC 7501 `done` is shown as **Turn done** (with a one-click **Review** nudge), never auto-moving a card into **Done**. |
+| **Human-owned completion** | Agent OSC 7501 `done` is shown as **Turn done** (with a one-click **Review** nudge in `In Progress` and a one-click **Done** nudge in `In Review`), never auto-moving a card into **Done**. |
 
 ---
 
 ## Installation
 
-> Requires **Herdr Desktop** (verified on `herdr-app 0.1.20` + `herdr-core` with `hc 0.1.23`).
+> Requires **Herdr Desktop** (verified on `herdr-app 0.1.21` + `herdr-core` with `hc 0.1.23`).
 
 ### One-Click AI Install Prompt
 
@@ -178,7 +178,7 @@ Copy and paste into **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI
 ```text
 Please install and verify YOIMIYA66/herdr-kanban into my Herdr Desktop setup:
 
-1. Check that Herdr Desktop is installed (`herdr-app --version`, expected herdr-app 0.1.20 with hc 0.1.23, or verify `~/.config/herdr-app/` / `$HERDR_APP_HOME`).
+1. Check that Herdr Desktop is installed (`herdr-app --version`, expected herdr-app 0.1.21 with hc 0.1.23, or verify `~/.config/herdr-app/` / `$HERDR_APP_HOME`).
 2. Clone `https://github.com/YOIMIYA66/herdr-kanban.git` to a local workspace (or temp directory if I only want the installed mod).
 3. Run the platform installer:
    - Windows: `pwsh -NoProfile -File .\scripts\install.ps1`

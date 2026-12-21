@@ -484,26 +484,30 @@ export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
 export function cardPillBtn(t, id, content, tooltipText, onClick, opts = {}) {
   const stop = (_e, cx) => cx.stop_propagation();
   const kind = opts.kind ?? "ghost";
-  const elevated = kind === "primary" || kind === "accent" || kind === "warn" || kind === "blocked";
+  const elevated = kind === "primary" || kind === "accent" || kind === "done" || kind === "warn" || kind === "blocked";
   const bg = elevated ? t.raised : t.chrome;
   const border =
     kind === "primary" || kind === "accent"
       ? t.accent
-      : kind === "warn"
-        ? t.working
-        : kind === "blocked"
-          ? t.blocked
-          : t.border;
+      : kind === "done"
+        ? t.ansi2
+        : kind === "warn"
+          ? t.working
+          : kind === "blocked"
+            ? t.blocked
+            : t.border;
   const color =
     kind === "dim"
       ? t.dim
       : kind === "primary" || kind === "accent"
         ? t.accent
-        : kind === "warn"
-          ? t.working
-          : kind === "blocked"
-            ? t.blocked
-            : t.muted;
+        : kind === "done"
+          ? t.ansi2
+          : kind === "warn"
+            ? t.working
+            : kind === "blocked"
+              ? t.blocked
+              : t.muted;
   return h_flex()
     .id(id)
     .h(opts.h ?? 23)
@@ -579,7 +583,7 @@ export function sheetPill(t, id, label, active, onClick, activeColor = null) {
     .child(label);
 }
 
-export function sheetFooterBtn(t, id, label, kind, onClick) {
+export function sheetFooterBtn(t, id, label, kind, onClick, tooltipText = "") {
   const isPrimary = kind === "primary";
   const isDanger = kind === "danger";
   const isDisabled = kind === "disabled";
@@ -597,6 +601,7 @@ export function sheetFooterBtn(t, id, label, kind, onClick) {
     .text_size(12.5)
     .font_medium()
     .text_color(isPrimary ? t.solid_foreground : isDanger ? t.blocked : isDisabled ? t.dim : t.foreground)
+    .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
     .when(!isDisabled, (el) =>
       el
         .cursor_pointer()

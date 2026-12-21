@@ -42,6 +42,7 @@ import {
   wouldCycle,
   unmetDepsOf,
   moveOrReorderTask,
+  hasActiveFilters,
   filterTasks,
   archiveDoneTasks,
   buildTabName,
@@ -2150,6 +2151,18 @@ export default class Kanban extends View {
                   ),
                 ),
               )
+              .when(task.column === "in_review" && live?.status === "done", (el) =>
+                el.child(
+                  cardPillBtn(
+                    t,
+                    `kb-to-done-${task.id}`,
+                    tr(lang, "markDoneBtn"),
+                    tr(lang, "markDoneTip"),
+                    (_e, cx) => this.moveTask(cx, task.id, "done"),
+                    { kind: "done", px: pillPx(8), h: pillH },
+                  ),
+                ),
+              )
               .when(canPeek, (el) =>
                 el.child(
                   cardPillBtn(
@@ -2318,12 +2331,16 @@ export default class Kanban extends View {
     const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
     const prioFilter = ["high", "medium", "low"].includes(shared(PRIO_KEY)) ? shared(PRIO_KEY) : "all";
     const query = String(shared(QUERY_KEY) ?? "");
+    const activeSpaceId = activeSpace?.id ?? "";
+    const hasFilters = hasActiveFilters({ scope, activeSpaceId, priority: prioFilter, query });
+    const prioMeta = prioFilter !== "all" ? PRIORITIES.find((p) => p.key === prioFilter) : null;
+    const trimmedQuery = query.trim();
 
     const allTasks = this.store.tasks;
     const byId = new Map(allTasks.map((x) => [x.id, x]));
     const filtered = filterTasks(allTasks, {
       scope,
-      activeSpaceId: activeSpace?.id ?? "",
+      activeSpaceId,
       priority: prioFilter,
       query,
     });
@@ -2409,6 +2426,110 @@ export default class Kanban extends View {
           if (!this.disposed) this.clearDragState(cx);
         });
       })
+      .child(
+        div()
+          .id("kb-filter-strip-shell")
+          .w_full()
+          .flex_none()
+          .overflow_hidden()
+          .h(hasFilters ? 30 : 0)
+          .opacity(hasFilters ? 1 : 0)
+          .when(smooth, (el) =>
+            el
+              .spring("height", { response: 200, damping: 1 })
+              .spring("opacity", { response: 150, damping: 1 }),
+          )
+          .when(hasFilters, (inner) =>
+            inner.child(
+              h_flex()
+                .id("kb-filter-strip")
+                .h(30)
+                .flex_none()
+                .px(14)
+                .gap(7)
+                .items_center()
+                .bg(t.chrome)
+                .border_b(1)
+                .border_color(t.border)
+                .child(dot(t.accent, 6))
+                .child(
+                  div()
+                    .text_size(11)
+                    .font_medium()
+                    .text_color(t.muted)
+                    .flex_none()
+                    .child(tr(lang, "filterSummary", { shown: filtered.length, total: allTasks.length })),
+                )
+                .when(scope === "space" && Boolean(activeSpace), (el) =>
+                  el.child(
+                    div()
+                      .px(6)
+                      .py(1)
+                      .rounded(5)
+                      .bg(t.surface)
+                      .border(1)
+                      .border_color(t.border)
+                      .max_w(160)
+                      .truncate()
+                      .text_size(10.5)
+                      .text_color(t.foreground)
+                      .flex_none()
+                      .child(activeSpace.name),
+                  ),
+                )
+                .when(Boolean(prioMeta), (el) =>
+                  el.child(
+                    h_flex()
+                      .px(6)
+                      .py(1)
+                      .gap(4)
+                      .items_center()
+                      .rounded(5)
+                      .bg(t.surface)
+                      .border(1)
+                      .border_color(t.border)
+                      .text_size(10.5)
+                      .text_color(t[prioMeta.token] ?? t.foreground)
+                      .flex_none()
+                      .child(dot(t[prioMeta.token] ?? t.accent, 5))
+                      .child(tr(lang, prioMeta.labelKey)),
+                  ),
+                )
+                .when(Boolean(trimmedQuery), (el) =>
+                  el.child(
+                    div()
+                      .px(6)
+                      .py(1)
+                      .rounded(5)
+                      .bg(t.surface)
+                      .border(1)
+                      .border_color(t.border)
+                      .max_w(180)
+                      .truncate()
+                      .text_size(10.5)
+                      .text_color(t.foreground)
+                      .child(`"${trimmedQuery}"`),
+                  ),
+                )
+                .child(div().flex_1())
+                .child(
+                  cardPillBtn(
+                    t,
+                    "kb-clear-filters",
+                    tr(lang, "clearFiltersBtn"),
+                    tr(lang, "clearFiltersTip"),
+                    (_e, cx) => {
+                      setShared(SCOPE_KEY, "all");
+                      setShared(PRIO_KEY, "all");
+                      setShared(QUERY_KEY, "");
+                      cx.notify();
+                    },
+                    { kind: "accent", h: 20, px: 8 },
+                  ),
+                ),
+            ),
+          ),
+      )
       .child(
         h_flex()
           .flex_1()
@@ -2743,7 +2864,7 @@ export default class Kanban extends View {
                           .bg(t.surface)
                           .text_size(11.5)
                           .text_color(t.dim)
-                          .child(query ? tr(lang, "emptySearch") : col.key === "todo" ? tr(lang, "emptyTodo") : tr(lang, "emptyCol")),
+                          .child(hasFilters ? tr(lang, "emptySearch") : col.key === "todo" ? tr(lang, "emptyTodo") : tr(lang, "emptyCol")),
                       ),
                     )
                     .children(
