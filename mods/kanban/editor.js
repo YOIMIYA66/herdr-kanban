@@ -16,7 +16,8 @@ export function renderEditor(view, t, cx) {
   const sectionLabel = (text, hint = "") => sheetSectionLabel(t, text, hint);
   const pill = (id, label, active, onClick, activeColor = null) =>
     sheetPill(t, id, label, active, onClick, activeColor);
-  const footerBtn = (id, label, kind, onClick) => sheetFooterBtn(t, id, label, kind, onClick);
+  const footerBtn = (id, label, kind, onClick, tooltipText = "") =>
+    sheetFooterBtn(t, id, label, kind, onClick, tooltipText);
 
   const executorHint =
     view.roleValue === "shell"
@@ -29,8 +30,12 @@ export function renderEditor(view, t, cx) {
     .id("kanban-editor")
     .track_focus(view.handle)
     .on_key_down((e, cx) => {
-      if (e.key === "escape") {
+      const key = String(e.key ?? "").toLowerCase();
+      if (key === "escape") {
         closeOverlay(p.overlay);
+        cx.stop_propagation();
+      } else if ((e.modifiers?.control || e.modifiers?.platform) && key === "enter") {
+        view.saveEditor(cx);
         cx.stop_propagation();
       }
     })
@@ -50,7 +55,19 @@ export function renderEditor(view, t, cx) {
             .font_semibold()
             .child(view.editingId ? tr(lang, "editorEditTitle", { id: view.editingId }) : tr(lang, "editorNewTitle")),
         )
-        .child(div().text_size(11).text_color(t.dim).child("Esc")),
+        .child(
+          div()
+            .id("ed-esc")
+            .px(5)
+            .py(2)
+            .rounded(5)
+            .text_size(11)
+            .text_color(t.dim)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_click(() => closeOverlay(p.overlay))
+            .child("Esc"),
+        ),
     )
     .child(
       v_flex()
@@ -291,6 +308,7 @@ export function renderEditor(view, t, cx) {
             view.saving ? tr(lang, "savingBtn") : view.editingId ? tr(lang, "saveBtn") : tr(lang, "createBtn"),
             "primary",
             (_e, cx) => view.saveEditor(cx),
+            tr(lang, view.editingId ? "saveBtnTip" : "createBtnTip"),
           ),
         ),
     );
@@ -310,8 +328,12 @@ export function renderAiPlanner(view, t, cx) {
     .id("kanban-ai-planner")
     .track_focus(view.handle)
     .on_key_down((e, cx) => {
-      if (e.key === "escape") {
+      const key = String(e.key ?? "").toLowerCase();
+      if (key === "escape") {
         closeOverlay(p.overlay);
+        cx.stop_propagation();
+      } else if ((e.modifiers?.control || e.modifiers?.platform) && key === "enter" && canLaunch) {
+        view.launchAiPlanner(cx);
         cx.stop_propagation();
       }
     })
@@ -332,7 +354,19 @@ export function renderAiPlanner(view, t, cx) {
             .child(svg("mods/kanban/sparkle.svg").size(15).text_color(t.accent).flex_none())
             .child(div().text_size(15.5).font_semibold().child(tr(lang, "aiPlannerTitle"))),
         )
-        .child(div().text_size(11).text_color(t.dim).child("Esc")),
+        .child(
+          div()
+            .id("ai-esc")
+            .px(5)
+            .py(2)
+            .rounded(5)
+            .text_size(11)
+            .text_color(t.dim)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_click(() => closeOverlay(p.overlay))
+            .child("Esc"),
+        ),
     )
     .child(
       v_flex()
@@ -425,6 +459,7 @@ export function renderAiPlanner(view, t, cx) {
             tr(lang, "aiLaunchBtn"),
             canLaunch ? "primary" : "disabled",
             (_e, cx) => view.launchAiPlanner(cx),
+            canLaunch ? tr(lang, "aiLaunchTip") : "",
           ),
         ),
     );

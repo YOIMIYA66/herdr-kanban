@@ -4,7 +4,7 @@ Thanks for your interest in improving Herdr Kanban. This guide covers everything
 
 ## Development Setup
 
-You need [Herdr Desktop](https://herdr.dev) (`herdr-app 0.1.20` with `hc 0.1.23` is the verified baseline) and Node.js 22 or newer.
+You need [Herdr Desktop](https://herdr.dev) (`herdr-app 0.1.21` with `hc 0.1.23` is the verified baseline) and Node.js 22 or newer.
 
 ```sh
 git clone https://github.com/YOIMIYA66/herdr-kanban.git
