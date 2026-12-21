@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Design-engineering & worst-case UI resilience pass** — fixed stretched `Priority` / `Status` segmented bars in the Task Editor (now content-hugging with native sliding thumbs), collapsed embedded newlines in task titles (`normalizeTask`), added grapheme-safe truncation (`truncateGraphemes` via `Intl.Segmenter`) for ZWJ emoji and diacritic labels, added tooltips across truncated cards/dock tabs/pane headers/dependency chips/archive rows, bounded card Row 1 status & Row 3 space chips against overflow, widened `card-menu` (`256px → 276px`), unified origin-aware popover springs (`kb-space-card` without height-layout jitter, snappier `175ms` search & `220ms` completion springs), added consistent `sheetEscBtn` hover/press feedback and subtle dialog footer dividers across all 6 dialogs, and replaced robotic `task(s)` / `sample(s)` / `reference(s)` English strings with proper singular/plural formatting via `trCount` (71 unit tests).
+
 ## [1.2.0] - 2026-12-21
 
 Lifecycle bugfixes, responsive header polish, active filter bar, symmetrical `In Review` completion nudge, and Herdr Desktop `0.1.21` alignment. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`).

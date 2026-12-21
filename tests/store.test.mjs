@@ -58,8 +58,9 @@ import {
   hasActiveFilters,
   computeHeaderLayout,
   hasPendingHerdrUpdate,
+  truncateGraphemes,
 } from "../mods/kanban/store.js";
-import { DICT, tr } from "../mods/kanban/i18n.js";
+import { DICT, tr, trCount } from "../mods/kanban/i18n.js";
 
 async function loadKanbanModule(runtimeKey) {
   const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
@@ -2000,4 +2001,35 @@ test("hasActiveFilters detects priority, search query, and bound space scope acc
   assert.equal(hasActiveFilters({ scope: "space", activeSpaceId: "sp1", priority: "all", query: "" }), true);
   assert.equal(hasActiveFilters({ scope: "all", activeSpaceId: "", priority: "high", query: "" }), true);
   assert.equal(hasActiveFilters({ scope: "all", activeSpaceId: "", priority: "all", query: "auth" }), true);
+});
+
+test("truncateGraphemes preserves ZWJ emoji clusters and collapses embedded newlines", () => {
+  const zwj = "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} Priya — OAuth2 refresh";
+  const cut = truncateGraphemes(zwj, 6);
+  assert.ok(cut.startsWith("\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}"));
+  assert.ok(cut.endsWith("…"));
+  assert.equal(truncateGraphemes("Line one\n  Line two", 30), "Line one Line two");
+  assert.equal(truncateGraphemes("🦊 Fox", 6), "🦊 Fox");
+  assert.equal(truncateGraphemes("Đặng Thị Ngọc Hân", 8), "Đặng Th…");
+  assert.equal(truncateGraphemes("abcdef", 4, false), "abc…");
+});
+
+test("normalizeStore collapses multiline task titles to a single clean line", () => {
+  const store = normalizeStore({
+    version: 2,
+    nextSeq: 2,
+    tasks: [{ id: "T-1", title: "  Line one\r\n  Line two\tthree  ", column: "todo", priority: "medium", role: "shell" }],
+    archived: [],
+  });
+  assert.equal(store.tasks[0].title, "Line one Line two three");
+});
+
+test("trCount formats natural singular and plural English copy without robotic (s) suffixes", () => {
+  assert.equal(trCount("en", 1, "filterSummaryOne", "filterSummary", { shown: 1, total: 1 }), "Showing 1 of 1 task");
+  assert.equal(trCount("en", 15, "filterSummaryOne", "filterSummary", { shown: 2, total: 15 }), "Showing 2 of 15 tasks");
+  assert.equal(trCount("en", 1, "starterBannerLabelOne", "starterBannerLabel", { n: 1 }), "1 starter sample on board");
+  assert.equal(trCount("en", 4, "starterBannerLabelOne", "starterBannerLabel", { n: 4 }), "4 starter samples on board");
+  assert.equal(trCount("en", 1, "editorFilesAttachedOne", "editorFilesAttached", { n: 1 }), "Attached 1 file reference to the prompt.");
+  assert.equal(trCount("en", 3, "editorFilesAttachedOne", "editorFilesAttached", { n: 3 }), "Attached 3 file references to the prompt.");
+  assert.equal(trCount("zh", 1, "openArchiveTipOne", "openArchiveTip", { n: 1 }), "浏览归档 · 1 项任务");
 });

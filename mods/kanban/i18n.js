@@ -42,9 +42,10 @@ export const DICT = {
     archiveDoneTip: "Archive completed tasks (also closes lingering terminals)",
     confirmArchiveDone: "Archive?",
     archivedNoticeTitle: "Completed tasks archived",
-    archivedNoticeBody: "Moved {count} done task(s) to archive in kanban-tasks.json.",
+    archivedNoticeBodyOne: "Moved 1 done task to archive in kanban-tasks.json.",
+    archivedNoticeBody: "Moved {count} done tasks to archive in kanban-tasks.json.",
     dropInto: "Move to {col}",
-    emptyTodo: "Click + Task to capture work",
+    emptyTodo: "Click + Task or press n to capture work",
     emptyCol: "No tasks here",
     emptySearch: "No matching tasks",
 
@@ -76,6 +77,7 @@ export const DICT = {
     markDoneBtn: "Done",
     markDoneTip: "Mark task as Done",
     moveToDone: "Mark as Done",
+    filterSummaryOne: "Showing {shown} of {total} task",
     filterSummary: "Showing {shown} of {total} tasks",
     clearFiltersBtn: "Clear filters",
     clearFiltersTip: "Reset space, priority, and search filters",
@@ -245,18 +247,22 @@ export const DICT = {
     archiveClearAll: "Clear all",
     archiveClearConfirm: "Confirm clear all",
     archiveCleared: "Archive cleared.",
-    openArchiveTip: "Browse archive · {n} task(s)",
+    openArchiveTipOne: "Browse archive · 1 task",
+    openArchiveTip: "Browse archive · {n} tasks",
     welcomeTitle: "Start your agent workflow",
     welcomeBody: "Turn this repository into a focused board, or explore four starter tasks with live dependencies and review states.",
     welcomeAiScanBtn: "Scan this repo with AI",
     welcomeStarterBtn: "Load 4 starter tasks",
     welcomeDismissTip: "Dismiss welcome guide",
     starterNotice: "Loaded four starter tasks across the board.",
-    starterBannerLabel: "{n} starter sample(s) on board",
+    starterBannerLabelOne: "1 starter sample on board",
+    starterBannerLabel: "{n} starter samples on board",
     clearStarterBtn: "Clear samples",
     clearStarterTip: "Remove untouched starter tasks (Ctrl/⌘+Z to undo)",
-    starterClearedNotice: "Removed {count} starter task(s).",
-    editorFilesAttached: "Attached {n} file reference(s) to the prompt.",
+    starterClearedNoticeOne: "Removed 1 starter task.",
+    starterClearedNotice: "Removed {count} starter tasks.",
+    editorFilesAttachedOne: "Attached 1 file reference to the prompt.",
+    editorFilesAttached: "Attached {n} file references to the prompt.",
     editorDropHint: "Drop files here to attach references",
 
     extUpdatedSummary: "Board updated externally ({summary})",
@@ -337,9 +343,10 @@ export const DICT = {
     archiveDoneTip: "归档已完成任务（同时关闭残留终端）",
     confirmArchiveDone: "确认归档",
     archivedNoticeTitle: "已完成任务已归档",
+    archivedNoticeBodyOne: "已将 1 项已完成任务移入 kanban-tasks.json 归档区。",
     archivedNoticeBody: "已将 {count} 项已完成任务移入 kanban-tasks.json 归档区。",
     dropInto: "移至「{col}」",
-    emptyTodo: "点击「新建任务」记录待办",
+    emptyTodo: "点击「新建任务」或按 n 添加待办",
     emptyCol: "暂无任务",
     emptySearch: "无匹配任务",
 
@@ -371,6 +378,7 @@ export const DICT = {
     markDoneBtn: "完成",
     markDoneTip: "将任务标记为「已完成」",
     moveToDone: "移至「已完成」",
+    filterSummaryOne: "已筛选 {shown} / {total} 项任务",
     filterSummary: "已筛选 {shown} / {total} 项任务",
     clearFiltersBtn: "清空筛选",
     clearFiltersTip: "重置空间、优先级与搜索筛选",
@@ -540,6 +548,7 @@ export const DICT = {
     archiveClearAll: "清空归档",
     archiveClearConfirm: "确认清空归档",
     archiveCleared: "归档已清空。",
+    openArchiveTipOne: "浏览归档 · 1 项任务",
     openArchiveTip: "浏览归档 · {n} 项任务",
     welcomeTitle: "开启 Agent 工作流",
     welcomeBody: "将当前仓库转化为清晰的任务看板，或载入四项示例任务，体验依赖、评审与完成状态。",
@@ -547,10 +556,13 @@ export const DICT = {
     welcomeStarterBtn: "载入 4 项示例任务",
     welcomeDismissTip: "不再显示引导卡片",
     starterNotice: "已在看板各阶段载入四项示例任务。",
+    starterBannerLabelOne: "当前包含 1 项示例任务",
     starterBannerLabel: "当前包含 {n} 项示例任务",
     clearStarterBtn: "一键清除示例",
     clearStarterTip: "仅删除未编辑的示例任务（可按 Ctrl/⌘+Z 撤销）",
+    starterClearedNoticeOne: "已清除 1 项示例任务。",
     starterClearedNotice: "已清除 {count} 项示例任务。",
+    editorFilesAttachedOne: "已向提示词添加 1 个文件引用。",
     editorFilesAttached: "已向提示词添加 {n} 个文件引用。",
     editorDropHint: "拖入文件即可添加引用",
 
@@ -607,4 +619,8 @@ export function tr(lang, key, vars = null) {
     }
   }
   return str;
+}
+
+export function trCount(lang, count, oneKey, manyKey, vars = null) {
+  return tr(lang, Number(count) === 1 ? oneKey : manyKey, vars);
 }

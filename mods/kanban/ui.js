@@ -2,7 +2,7 @@ import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, window, layout, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify, layoutOptions, terminalRows } from "herdr";
 import { tr } from "./i18n.js";
-import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, computeSegmentedThumbGeometry } from "./store.js";
+import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry } from "./store.js";
 
 export const REV_KEY = "kanban.rev";
 export const SELF_FP_KEY = "kanban.selfFp";
@@ -155,9 +155,7 @@ export function executorLabel(key, execList, lang) {
 }
 
 export function shortExecutorLabel(key, execList, lang) {
-  const full = executorLabel(key, execList, lang);
-  if (full.length <= 14) return full;
-  return `${full.slice(0, 13)}…`;
+  return truncateGraphemes(executorLabel(key, execList, lang), 14);
 }
 
 export function isReviewExecutor(key, execList) {
@@ -561,12 +559,31 @@ export function sheetSectionLabel(t, text, hint = "") {
     .when(Boolean(hint), (el) => el.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(hint)));
 }
 
-export function sheetPill(t, id, label, active, onClick, activeColor = null) {
+export function sheetEscBtn(t, id, onClick) {
+  return div()
+    .id(id)
+    .px(6)
+    .py(2)
+    .rounded(5)
+    .flex_none()
+    .text_size(11)
+    .text_color(t.dim)
+    .cursor_pointer()
+    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .active((s) => s.bg(t.selected).opacity(0.76))
+    .on_click(onClick)
+    .child("Esc");
+}
+
+export function sheetPill(t, id, label, active, onClick, activeColor = null, opts = {}) {
+  const maxW = Number(opts?.maxW) || 0;
+  const tooltipText = opts?.tooltip ? String(opts.tooltip) : "";
   return h_flex()
     .id(id)
     .h(26)
     .px(10)
     .flex_none()
+    .when(maxW > 0, (el) => el.max_w(maxW))
     .items_center()
     .justify_center()
     .rounded(7)
@@ -577,10 +594,11 @@ export function sheetPill(t, id, label, active, onClick, activeColor = null) {
     .font_medium()
     .text_color(active ? (activeColor ?? t.foreground) : t.muted)
     .cursor_pointer()
+    .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
     .hover((s) => s.bg(t.hover).text_color(t.foreground))
     .active((s) => s.bg(t.selected))
     .on_click(onClick)
-    .child(label);
+    .child(maxW > 0 ? div().min_w(0).truncate().child(label) : label);
 }
 
 export function sheetFooterBtn(t, id, label, kind, onClick, tooltipText = "") {

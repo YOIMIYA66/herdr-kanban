@@ -30,7 +30,7 @@ import {
   setBadge,
   setWindowTitle,
 } from "herdr";
-import { tr } from "./i18n.js";
+import { tr, trCount } from "./i18n.js";
 import {
   COLUMNS,
   PRIORITIES,
@@ -895,7 +895,7 @@ export default class Kanban extends View {
   submitQuickAdd(cx) {
     if (this.quickAddSaving) return;
     const lang = getLang();
-    const title = String(this.activeQuickAddInput()?.value() ?? "").trim();
+    const title = String(this.activeQuickAddInput()?.value() ?? "").replace(/\s+/g, " ").trim();
     if (!title) return;
 
     const scopeIsSpace = shared(SCOPE_KEY) === "space";
@@ -975,7 +975,7 @@ export default class Kanban extends View {
   }
 
   openCardMenu(task, live, unmet) {
-    const cardWidth = 256;
+    const cardWidth = 276;
     const padX = 8;
     const padTop = 2;
     const padBottom = 16;
@@ -1257,7 +1257,7 @@ export default class Kanban extends View {
         this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
         notify({
           title: tr(lang, "archivedNoticeTitle"),
-          body: tr(lang, "archivedNoticeBody", { count }),
+          body: trCount(lang, count, "archivedNoticeBodyOne", "archivedNoticeBody", { count }),
           level: "info",
         });
         cx.notify();
@@ -1386,7 +1386,7 @@ export default class Kanban extends View {
       if (updated && removed.length > 0) {
         for (const task of removed) closeLinkedTerminal(task);
         this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
-        notify({ title: tr(lang, "starterClearedNotice", { count: removed.length }), level: "info" });
+        notify({ title: trCount(lang, removed.length, "starterClearedNoticeOne", "starterClearedNotice", { count: removed.length }), level: "info" });
         if (!this.disposed) cx.notify();
       }
     });
@@ -1625,7 +1625,7 @@ export default class Kanban extends View {
   saveEditor(cx) {
     if (this.saving) return;
     const lang = getLang();
-    const title = this.titleText.trim();
+    const title = this.titleText.replace(/\s+/g, " ").trim();
     if (!title) {
       this.error = tr(lang, "errEmptyTitle");
       cx.notify();
@@ -1833,7 +1833,7 @@ export default class Kanban extends View {
     if (addedCount === 0) return;
     this.descText = text;
     this.descInput?.set_value(text);
-    notify({ title: tr(getLang(), "editorFilesAttached", { n: addedCount }), level: "info" });
+    notify({ title: trCount(getLang(), addedCount, "editorFilesAttachedOne", "editorFilesAttached", { n: addedCount }), level: "info" });
     cx.notify();
   }
   renderCard(t, task, byId, live, activeAddr, showSpaceTag, compact = false, spaceById = null) {
@@ -1979,18 +1979,20 @@ export default class Kanban extends View {
                   .text_size(10)
                   .text_color(t.muted)
                   .flex_none()
+                  .when(fullExecName !== execName, (el) => el.tooltip(fullExecName))
                   .child(execName),
               )
               .when(compact && Boolean(machineName), (el) => el.child(machineChip(t, machineName, 68)))
-              .child(div().flex_1())
+              .child(div().flex_1().min_w(4))
               .when(Boolean(statusLabel), (el) =>
                 el.child(
                   h_flex()
                     .gap(4)
+                    .min_w(0)
+                    .max_w(136)
                     .items_center()
-                    .flex_none()
                     .when(!isDoneCol && live?.status === "working", (s) =>
-                      s.child(svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(750)),
+                      s.child(svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(750).flex_none()),
                     )
                     .when(!isDoneCol && live?.status === "blocked", (s) =>
                       s.child(breathingDot(t.blocked, 6, smooth)),
@@ -1998,7 +2000,7 @@ export default class Kanban extends View {
                     .when(isDoneCol || (live?.status !== "working" && live?.status !== "blocked"), (s) =>
                       s.child(dot(statusBadgeColor, 6)),
                     )
-                    .child(div().text_size(10.5).font_medium().text_color(statusBadgeColor).child(statusLabel))
+                    .child(div().min_w(0).text_size(10.5).font_medium().text_color(statusBadgeColor).truncate().tooltip(statusLabel).child(statusLabel))
                     .when(Boolean(elapsedLabel), (s) =>
                       s.child(div().text_size(10).text_color(t.dim).flex_none().child(`· ${elapsedLabel}`)),
                     ),
@@ -2019,19 +2021,21 @@ export default class Kanban extends View {
                   .font_semibold()
                   .text_color(isDoneCol ? t.muted : t.foreground)
                   .truncate()
+                  .tooltip(task.title)
                   .child(task.title),
               ),
           )
           // Row 3: Blocked dependency warning OR concise notes
-          .when(unmet.length > 0 && !isDoneCol, (el) =>
-            el.child(
+          .when(unmet.length > 0 && !isDoneCol, (el) => {
+            const blockedText = tr(lang, "blockedBy", { deps: unmet.join(", ") });
+            return el.child(
               h_flex()
                 .gap(5)
                 .items_center()
                 .child(dot(t.blocked, 5))
-                .child(div().text_size(10.5).text_color(t.blocked).truncate().child(tr(lang, "blockedBy", { deps: unmet.join(", ") }))),
-            ),
-          )
+                .child(div().flex_1().min_w(0).text_size(10.5).text_color(t.blocked).truncate().tooltip(blockedText).child(blockedText)),
+            );
+          })
           .when(
             !compact &&
               (unmet.length === 0 || isDoneCol) &&
@@ -2042,10 +2046,27 @@ export default class Kanban extends View {
                   .gap(6)
                   .items_center()
                   .when(Boolean(task.description), (s) =>
-                    s.child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(task.description.replace(/\s+/g, " "))),
+                    s.child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .text_size(11)
+                        .text_color(t.dim)
+                        .truncate()
+                        .tooltip(task.description)
+                        .child(task.description.replace(/\s+/g, " ")),
+                    ),
                   )
                   .when(showSpaceTag && Boolean(task.spaceName), (s) =>
-                    s.child(div().text_size(10).text_color(t.dim).flex_none().child(task.spaceName)),
+                    s.child(
+                      div()
+                        .max_w(116)
+                        .text_size(10)
+                        .text_color(t.dim)
+                        .truncate()
+                        .tooltip(task.spaceName)
+                        .child(task.spaceName),
+                    ),
                   )
                   .when(Boolean(machineName), (s) => s.child(machineChip(t, machineName))),
               ),
@@ -2062,6 +2083,7 @@ export default class Kanban extends View {
                 .text_size(10.5)
                 .text_color(t.muted)
                 .truncate()
+                .tooltip(whisper)
                 .child(whisper),
             ),
           )
@@ -2069,15 +2091,15 @@ export default class Kanban extends View {
           .child(
             h_flex()
               .pt(compact ? 0 : 1)
-              .gap(2)
+              .gap(4)
               .items_center()
               .child(
                 h_flex()
                   .id(`kb-card-tools-${task.id}`)
-                  .gap(2)
+                  .gap(1)
                   .flex_none()
                   .items_center()
-                  .opacity(isHovered || isSelected ? 1 : 0.44)
+                  .opacity(isHovered || isSelected ? 1 : 0.52)
                   .when(smooth, (el) => el.spring("opacity", { response: 150, damping: 1 }))
                   .when(colIdx > 0 && !isDoneCol, (el) =>
                     el.child(
@@ -2451,14 +2473,14 @@ export default class Kanban extends View {
                 .bg(t.chrome)
                 .border_b(1)
                 .border_color(t.border)
-                .child(dot(t.accent, 6))
+                .child(dot(filtered.length === 0 && allTasks.length > 0 ? t.working : t.accent, 6))
                 .child(
                   div()
                     .text_size(11)
                     .font_medium()
                     .text_color(t.muted)
                     .flex_none()
-                    .child(tr(lang, "filterSummary", { shown: filtered.length, total: allTasks.length })),
+                    .child(trCount(lang, allTasks.length, "filterSummaryOne", "filterSummary", { shown: filtered.length, total: allTasks.length })),
                 )
                 .when(scope === "space" && Boolean(activeSpace), (el) =>
                   el.child(
@@ -2474,6 +2496,7 @@ export default class Kanban extends View {
                       .text_size(10.5)
                       .text_color(t.foreground)
                       .flex_none()
+                      .tooltip(activeSpace.name)
                       .child(activeSpace.name),
                   ),
                 )
@@ -2508,6 +2531,7 @@ export default class Kanban extends View {
                       .truncate()
                       .text_size(10.5)
                       .text_color(t.foreground)
+                      .tooltip(trimmedQuery)
                       .child(`"${trimmedQuery}"`),
                   ),
                 )
@@ -2636,7 +2660,7 @@ export default class Kanban extends View {
                           t,
                           "kb-open-archive",
                           "mods/workspace-chrome/clock.svg",
-                          tr(lang, "openArchiveTip", { n: archivedCount }),
+                          trCount(lang, archivedCount, "openArchiveTipOne", "openArchiveTip", { n: archivedCount }),
                           () => this.openArchive(),
                           { size: 22, iconSize: 12 },
                         ),
@@ -2920,6 +2944,7 @@ export default class Kanban extends View {
                       .border_color(a.status === "blocked" ? t.blocked : t.border)
                       .cursor_pointer()
                       .hover((s) => s.bg(t.hover).border_color(t.accent))
+                      .active((s) => s.bg(t.selected).opacity(0.78))
                       .on_click(() => {
                         this.expandDock();
                         run("agent.focus", { terminal: a.address });
@@ -2968,7 +2993,7 @@ export default class Kanban extends View {
                       .text_size(11)
                       .text_color(t.muted)
                       .truncate()
-                      .child(tr(lang, "starterBannerLabel", { n: starterCount })),
+                      .child(trCount(lang, starterCount, "starterBannerLabelOne", "starterBannerLabel", { n: starterCount })),
                   )
                   .child(
                     cardPillBtn(

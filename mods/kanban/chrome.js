@@ -95,7 +95,7 @@ export function renderHeader(view, t, cx) {
         .border_color(spacePickerOpen ? t.accent : t.border)
         .when(spacePickerOpen, (el) => el.shadow_2xs())
         .cursor_pointer()
-        .tooltip(tr(lang, "spaceSwitcherTip"))
+        .tooltip(active?.name ? `${active.name} — ${tr(lang, "spaceSwitcherTip")}` : tr(lang, "spaceSwitcherTip"))
         .hover((s) =>
           s.bg(spacePickerOpen ? t.raised : t.hover).border_color(spacePickerOpen ? t.accent : t.muted),
         )
@@ -193,7 +193,7 @@ export function renderHeader(view, t, cx) {
         .bg(t.background)
         .border(1)
         .border_color(view.searchFocused ? t.accent : t.border)
-        .when(smooth, (el) => el.spring("width", { response: 210, damping: 0.94 }))
+        .when(smooth, (el) => el.spring("width", { response: 175, damping: 0.96 }))
         .on_mouse_down("left", stop)
         .on_key_down((e, cx) => {
           if (e.key !== "escape") return;
@@ -326,8 +326,8 @@ export function renderHeader(view, t, cx) {
         .bg(progress.allDone ? t.ansi2 : t.accent)
         .when(smooth, (el) =>
           el
-            .spring("width", { response: 280, damping: 1 })
-            .spring("opacity", { response: 200, damping: 1 }),
+            .spring("width", { response: 220, damping: 1 })
+            .spring("opacity", { response: 160, damping: 1 }),
         ),
     );
 }
@@ -347,7 +347,6 @@ export function renderSpacePicker(view, t) {
   const padTop = Number(p.padTop ?? fallbackSpec.padTop);
   const padBottom = Number(p.padBottom ?? fallbackSpec.padBottom);
   const revealed = Boolean(view.popupRevealed) || !smooth;
-  const collapsedHeight = Math.min(cardHeight, 44);
 
   const entries = [
     ...allSpaces.map((s) => ({ kind: "space", space: s })),
@@ -356,7 +355,7 @@ export function renderSpacePicker(view, t) {
   ];
   const cursor = entries.length > 0 ? Math.max(0, Math.min(entries.length - 1, view.spaceCursor ?? 0)) : -1;
 
-  const row = (id, leading, label, trailing, { active = false, focused = false, height = 30, entry, index = -1 }) =>
+  const row = (id, leading, label, trailing, { active = false, focused = false, height = 30, entry, index = -1, tooltipText = "" }) =>
     h_flex()
       .id(id)
       .h(height)
@@ -370,6 +369,7 @@ export function renderSpacePicker(view, t) {
       .when(active, (el) => el.font_medium())
       .text_color(active || focused ? t.foreground : t.muted)
       .cursor_pointer()
+      .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
       .hover((s) => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
       .active((s) => s.bg(t.selected))
       .on_hover((hovered, cx) => {
@@ -418,7 +418,7 @@ export function renderSpacePicker(view, t) {
         .id("kb-space-card")
         .relative()
         .w(cardWidth)
-        .h(revealed ? cardHeight : collapsedHeight)
+        .h(cardHeight)
         .top(revealed ? 0 : -6)
         .opacity(revealed ? 1 : 0.01)
         .rounded(10)
@@ -429,9 +429,8 @@ export function renderSpacePicker(view, t) {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .when(smooth, (el) =>
           el
-            .spring("height", { response: 210, damping: 0.9 })
-            .spring("top", { response: 175, damping: 0.92 })
-            .spring("opacity", { response: 130, damping: 1 }),
+            .spring("top", { response: 165, damping: 0.92 })
+            .spring("opacity", { response: 120, damping: 1 }),
         )
         .child(
           v_flex()
@@ -507,7 +506,7 @@ export function renderSpacePicker(view, t) {
                       ),
                       s.name,
                       trailing,
-                      { active: s.active, focused: cursor === idx, height: 32, entry: entries[idx], index: idx },
+                      { active: s.active, focused: cursor === idx, height: 32, entry: entries[idx], index: idx, tooltipText: s.name },
                     );
                   }),
                 ),
@@ -672,6 +671,7 @@ export function renderTerminalsBar(view, t) {
               .border_color(status === "blocked" ? t.blocked : isSelected ? t.accent : t.border)
               .bg(isSelected ? t.raised : t.surface)
               .cursor_pointer()
+              .tooltip(label)
               .hover((s) => s.bg(t.hover))
               .active((s) => s.bg(t.selected))
               .on_click(() => {
@@ -861,8 +861,17 @@ export function renderPaneHeader(view, t) {
     })
     .on_click(() => p?.pane && run("pane.focus", { pane: p.pane }))
     .child(icon(p?.program, 13, p?.focused || bg ? pt.foreground : pt.dim))
-    .child(div().max_w(220).text_size(11.5).font_medium().text_color(pt.foreground).truncate().child(paneTitle))
-    .child(div().flex_1().min_w(0).text_size(10.5).text_color(pt.dim).truncate().child(pathBranch))
+    .child(div().max_w(220).text_size(11.5).font_medium().text_color(pt.foreground).truncate().tooltip(paneTitle).child(paneTitle))
+    .child(
+      div()
+        .flex_1()
+        .min_w(0)
+        .text_size(10.5)
+        .text_color(pt.dim)
+        .truncate()
+        .when(Boolean(pathBranch), (el) => el.tooltip(pathBranch))
+        .child(pathBranch),
+    )
     .when(Boolean(p?.scroll && p.scroll.from_bottom > 0 && p.terminal), (el) =>
       el.child(
         h_flex()
