@@ -793,3 +793,170 @@ test("renderConfirm localizes close_space confirmation in Chinese and executes c
     delete globalThis[runtimeKey];
   }
 });
+
+test("renderCardMenu balances shortcut hints and crimson confirm state while renderEditor keeps flex_none inputs", async () => {
+  const { registerHooks } = await import("node:module");
+  const runtimeKey = "__kanbanMenuAndEditorLayoutTest";
+  const recorded = new Map();
+  const texts = [];
+  const task = {
+    id: "T-7",
+    title: "mr",
+    description: "",
+    column: "todo",
+    priority: "medium",
+    role: "codex",
+    spaceId: "s-1",
+    dependsOn: [],
+    tags: [],
+    runCount: 1,
+    tabName: "T-7 mr",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [{ id: "s-1", name: "acme", active: true, folder: "/work/acme", tabs: [] }],
+    panes: () => [],
+    terminals: () => [],
+    focused: () => null,
+    props: () => ({ lang: "zh", overlay: "ov-menu", task, executors: [{ key: "codex", name: "Codex", installed: true, run: ["codex"] }] }),
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced" }),
+    home: () => "/home/user",
+    terminalRows: () => null,
+    updates: () => null,
+    record: (id, key, val) => {
+      if (!id) return;
+      if (!recorded.has(id)) recorded.set(id, {});
+      recorded.get(id)[key] = val;
+    },
+    captureText: (val) => {
+      if (typeof val === "string") texts.push(val);
+    },
+  };
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "window", "layout",
+    "settings", "keys", "closeOverlay", "pickFiles", "setAgentOrder", "appHome", "readTextFile",
+    "writeTextFile", "shared", "setShared", "checking", "notify", "setBadge", "setWindowTitle",
+    "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  const herdrSource = `const rt = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => rt().${n}(...a);`).join(" ")}`;
+  const gpuiEl = `
+    const createElement = () => {
+      let curId = "";
+      const pending = {};
+      const flush = () => {
+        if (!curId) return;
+        for (const [k, v] of Object.entries(pending)) globalThis.${runtimeKey}.record(curId, k, v);
+      };
+      const el = new Proxy({}, {
+        get: (_t, prop) => (...args) => {
+          if (prop === "id") { curId = String(args[0] ?? ""); flush(); }
+          else if (prop === "child") globalThis.${runtimeKey}.captureText(args[0]);
+          else if (prop === "when") { if (args[0] && typeof args[1] === "function") args[1](el); }
+          else if (["w", "h", "bg", "text_color", "flex_none", "flex_1", "items_center"].includes(prop)) {
+            const value = args.length > 0 ? args[0] : true;
+            pending[prop] = value;
+            if (curId) globalThis.${runtimeKey}.record(curId, prop, value);
+          }
+          return el;
+        },
+      });
+      return el;
+    };
+  `;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${gpuiEl} export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${gpuiEl} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const Textarea = { new: createElement }; export const TextView = { markdown: createElement }; export const Scrollbar = { vertical: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderCardMenu } = await import(`../mods/kanban/overlays.js?${runtimeKey}`);
+    const { renderEditor } = await import(`../mods/kanban/editor.js?${runtimeKey}`);
+    const { computeSurfacePalette } = await import(`../mods/kanban/store.js?${runtimeKey}`);
+    const t = {
+      canvas: "#101114", background: "#121316", chrome: "#15171b", surface: "#1b1d22", raised: "#252830",
+      popover: "#1e2026", border: "#2e323c", input: "#2e323c", hover: "#2a2e38", selected: "#313644",
+      foreground: "#e6e8ed", muted: "#9ca3af", dim: "#6b7280", accent: "#7aa2f7", solid: "#f3f4f6",
+      solid_foreground: "#111317", working: "#e5b567", blocked: "#ef6b73", idle: "#6b7280", ansi2: "#7bc88f",
+    };
+    const m = computeSurfacePalette(t);
+    const cmView = { handle: {}, popupRevealed: true, cardMenuCursor: -1, confirmDelete: false, executors: [{ key: "codex", name: "Codex", installed: true }] };
+    renderCardMenu(cmView, t);
+    assert.equal(recorded.get("kb-card-menu-card")?.w, 256);
+    assert.equal(recorded.get("kb-card-menu-card")?.h, 417);
+    assert.equal(recorded.get("kb-menu-move-T-7-todo")?.flex_1, true);
+    assert.equal(recorded.get("kb-menu-prio-T-7-high")?.flex_1, true);
+    for (const hint of ["Enter", "Space", "x", "e", "Del", "Codex"]) {
+      assert.ok(texts.includes(hint), `expected card menu to include "${hint}"`);
+    }
+
+    recorded.clear();
+    texts.length = 0;
+    cmView.confirmDelete = true;
+    renderCardMenu(cmView, t);
+    assert.equal(recorded.get("kb-menu-delete")?.bg, m.danger);
+    assert.equal(recorded.get("kb-menu-delete")?.text_color, m.dangerSolidInk);
+    assert.equal(texts.includes("Del"), false);
+
+    recorded.clear();
+    const edView = {
+      handle: {},
+      allTasks: [task],
+      executors: [{ key: "codex", name: "Codex", installed: true }],
+      editingId: null,
+      titleInput: {},
+      descInput: {},
+      tagsInput: {},
+      titleFocused: false,
+      descFocused: false,
+      tagsFocused: false,
+      tagsList: [],
+      colValue: "todo",
+      prioValue: "medium",
+      roleValue: "codex",
+      spaceIdValue: "",
+      dependsOn: [],
+      hadLinkedTab: false,
+      unlinkRequested: false,
+      saving: false,
+      error: "",
+    };
+    renderEditor(edView, t, createMockCx());
+    assert.equal(recorded.get("ed-title-field")?.flex_none, true);
+    assert.equal(recorded.get("ed-title-field")?.h, 36);
+    assert.equal(recorded.get("ed-title-field")?.items_center, true);
+    assert.equal(recorded.get("ed-tags-field")?.flex_none, true);
+    assert.equal(recorded.get("ed-tags-field")?.h, 34);
+    assert.equal(recorded.get("ed-tags-field")?.items_center, true);
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});

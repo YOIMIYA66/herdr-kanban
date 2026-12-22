@@ -500,7 +500,7 @@ export function renderBoard(view, t, cx) {
                               .rounded(11)
                               .bg(m.wellBg)
                               .border(1)
-                              .border_color(view.quickAddFocused ? m.accentFocusRing : m.hairline)
+                              .border_color(view.quickAddFocused ? m.accentFocusRing : m.inputBorder)
                               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                               .on_key_down((e, cx) => {
                                 const key = String(e.key ?? "").toLowerCase();

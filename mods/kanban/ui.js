@@ -1,5 +1,5 @@
 import { div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, Scrollbar } from "gpui-base";
+import { h_flex, v_flex, Input, Scrollbar } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, window, layout, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify, layoutOptions, terminalRows } from "herdr";
 import { tr } from "./i18n.js";
 import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta, withAlpha, mixColors, computeSurfacePalette } from "./store.js";
@@ -17,6 +17,7 @@ export function surfaceOf(t) {
     safe.raised,
     safe.popover,
     safe.border,
+    safe.input,
     safe.foreground,
     safe.accent,
     safe.blocked,
@@ -748,14 +749,42 @@ export function winBtn(t, id, content, onClick) {
     .child(content);
 }
 
-export function sheetSectionLabel(t, text, hint = "") {
+export function sheetSectionLabel(t, text, hint = "", opts = {}) {
   return h_flex()
-    .pt(12)
-    .pb(5)
+    .flex_none()
+    .pt(opts?.first ? 4 : 14)
+    .pb(6)
     .gap(8)
     .items_center()
     .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(text))
     .when(Boolean(hint), (el) => el.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(hint)));
+}
+
+export function sheetTextField(t, id, inputState, opts = {}) {
+  const m = surfaceOf(t);
+  const { focused = false, h = 36, px = 11, textSize = 12.5 } = opts;
+  return h_flex()
+    .id(id)
+    .flex_none()
+    .w_full()
+    .h(h)
+    .px(px)
+    .items_center()
+    .rounded(9)
+    .bg(m.wellBg)
+    .border(1)
+    .border_color(focused ? m.accentFocusRing : m.inputBorder)
+    .cursor_text()
+    .on_mouse_down("left", (_e, cx) => {
+      cx.stop_propagation();
+      if (!focused) inputState?.focus?.();
+    })
+    .child(
+      div()
+        .flex_1()
+        .min_w(0)
+        .child(Input.new(inputState).h(24).text_size(textSize).text_color(t.foreground)),
+    );
 }
 
 export function sheetEscBtn(t, id, onClick) {

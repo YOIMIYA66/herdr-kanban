@@ -52,6 +52,7 @@ import {
   SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
   computeRowRevealScrollY,
   pickDefaultReviewer,
+  computeCardMenuWidth,
   computeCardMenuHeight,
   normalizeTags,
   parseTagsInput,
@@ -1250,7 +1251,8 @@ export default class Kanban extends View {
   }
 
   openCardMenu(task, live, unmet, isChecked = false) {
-    const cardWidth = 276;
+    const lang = getLang();
+    const cardWidth = computeCardMenuWidth(lang);
     const padX = 8;
     const padTop = 2;
     const padBottom = 16;

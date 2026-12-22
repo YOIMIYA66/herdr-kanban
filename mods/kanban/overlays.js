@@ -2,8 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr, trCount } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
-import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
+import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_ROW_GAP, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, computeCardMenuWidth, computeCardMenuHeight, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
+import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
@@ -16,38 +16,56 @@ export function renderCardMenu(view, t) {
   const isDoneCol = task.column === "done";
   const smooth = isSmoothMotion();
   const revealed = Boolean(view.popupRevealed) || !smooth;
-  const cardWidth = Number(p.cardWidth) || 276;
-  const cardHeight = Number(p.cardHeight) || 162;
+  const cardWidth = Number(p.cardWidth) || computeCardMenuWidth(lang);
+  const cardHeight = Number(p.cardHeight) || computeCardMenuHeight({ task, live });
   const padX = Number(p.padX ?? 8);
   const padTop = Number(p.padTop ?? 2);
   const padBottom = Number(p.padBottom ?? 16);
-  const divider = () => div().h(1).my(3).mx(6).bg(m.divider);
+  const labelColW = lang === "zh" ? 40 : 46;
+  const divider = () => div().h(1).my(4).mx(6).bg(m.divider).flex_none();
   const rows = [];
-  const addRow = (id, iconPath, label, onClick, color = t.muted, tooltipText = "") =>
-    rows.push({ id, iconPath, label, onClick, color, tooltipText });
+  const addRow = (id, iconPath, label, onClick, opts = {}) =>
+    rows.push({
+      id,
+      iconPath,
+      label,
+      onClick,
+      color: opts.color ?? t.foreground,
+      iconColor: opts.iconColor ?? (opts.color ?? t.muted),
+      shortcut: opts.shortcut ?? "",
+      medium: Boolean(opts.medium),
+      danger: Boolean(opts.danger),
+      dangerSolid: Boolean(opts.dangerSolid),
+      tooltipText: opts.tooltipText ?? "",
+    });
   const pill = (id, label, active, onClick, color = null) => {
     const activeHue = color ?? t.accent;
     const activeBg = withAlpha(activeHue, m.isDark ? 0.16 : 0.11, t.raised);
     const activeRim = withAlpha(activeHue, m.isDark ? 0.30 : 0.25, activeHue);
     return h_flex()
       .id(id)
-      .h(22)
-      .px(5.5)
-      .flex_none()
+      .flex_1()
+      .min_w(0)
+      .h(24)
+      .px(3)
       .items_center()
       .justify_center()
-      .rounded(6)
+      .rounded(6.5)
       .bg(active ? activeBg : m.chipBg)
       .when(active, (el) => el.border(1).border_color(activeRim))
-      .text_size(10)
+      .text_size(10.5)
       .font_medium()
       .text_color(active ? (color ?? t.foreground) : t.muted)
       .cursor_pointer()
-      .hover((s) => s.bg(active ? withAlpha(activeHue, m.isDark ? 0.23 : 0.16, t.hover) : m.chipHover))
+      .hover((s) =>
+        s
+          .bg(active ? withAlpha(activeHue, m.isDark ? 0.23 : 0.16, t.hover) : m.chipHover)
+          .text_color(active ? (color ?? t.foreground) : t.foreground),
+      )
       .active((s) => s.opacity(0.76))
       .on_mouse_down("left", stop)
       .on_click(onClick)
-      .child(label);
+      .child(div().min_w(0).truncate().child(label));
   };
 
   const primaryLabel = live
@@ -64,80 +82,139 @@ export function renderCardMenu(view, t) {
     done: "colDone",
   };
   const priorityLabelKeys = { high: "prioHigh", medium: "prioMediumMenu", low: "prioLow" };
-  const shortTitle = truncateGraphemes(task.title, 26);
+  const shortTitle = truncateGraphemes(task.title, 22);
+  const execText = shortExecutorLabel(task.role, Array.isArray(view.executors) ? view.executors : [], lang);
 
   const row = (idx) => {
     const r = rows[idx];
     const focused = idx === cursor;
     return h_flex()
       .id(r.id)
-      .h(30)
-      .px(10)
-      .gap(8)
-      .rounded(8)
+      .h(CARD_MENU_ROW_HEIGHT)
+      .px(8)
+      .gap(9)
+      .rounded(7.5)
       .items_center()
       .flex_none()
-      .when(focused, (el) => el.bg(m.rowHover))
-      .text_size(12)
-      .text_color(focused && r.color === t.muted ? t.foreground : r.color)
+      .when(r.dangerSolid, (el) => el.bg(m.danger).shadow_xs())
+      .when(!r.dangerSolid && focused, (el) => el.bg(r.danger ? m.dangerTint : m.rowHover))
+      .text_size(12.25)
+      .when(r.medium, (el) => el.font_medium())
+      .text_color(r.dangerSolid ? m.dangerSolidInk : r.color)
       .cursor_pointer()
       .when(Boolean(r.tooltipText), (el) => el.tooltip(r.tooltipText))
-      .hover((s) => s.bg(r.color === m.danger ? m.dangerTint : m.rowHover).text_color(r.color === t.muted ? t.foreground : r.color))
-      .active((s) => s.bg(r.color === m.danger ? m.dangerTintHover : m.rowActive).opacity(0.85))
+      .hover((s) =>
+        r.dangerSolid
+          ? s.opacity(0.90)
+          : s.bg(r.danger ? m.dangerTint : m.rowHover).text_color(r.danger ? m.danger : r.color),
+      )
+      .active((s) =>
+        r.dangerSolid
+          ? s.opacity(0.76)
+          : s.bg(r.danger ? m.dangerTintHover : m.rowActive).opacity(0.85),
+      )
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((e, cx) => r.onClick(e, cx))
-      .when(Boolean(r.iconPath), (el) => el.child(svg(r.iconPath).size(13).text_color(r.color).flex_none()))
-      .child(div().flex_1().min_w(0).truncate().child(r.label));
+      .when(Boolean(r.iconPath), (el) =>
+        el.child(svg(r.iconPath).size(13.5).text_color(r.dangerSolid ? m.dangerSolidInk : r.iconColor).flex_none()),
+      )
+      .child(div().flex_1().min_w(0).truncate().child(r.label))
+      .when(Boolean(r.shortcut), (el) =>
+        el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(r.shortcut)),
+      );
   };
 
   if (!isDoneCol) {
+    const isBlockedPrimary = unmet.length > 0 && !live;
+    const primaryColor = isBlockedPrimary ? t.blocked : t.accent;
     addRow(
       `kb-menu-primary-${task.id}`,
-      null,
+      isBlockedPrimary ? "mods/workspace-chrome/clock.svg" : "mods/workspace-chrome/terminal.svg",
       primaryLabel,
       (_e, cx) => {
         view.runOrFocusTask(cx, task, live, unmet, p.overlay);
       },
-      unmet.length > 0 && !live ? t.blocked : t.accent,
+      { color: primaryColor, iconColor: primaryColor, medium: true, shortcut: isBlockedPrimary ? "" : "Enter" },
     );
   }
   if (!isDoneCol && live?.status === "blocked" && Boolean(live.address)) {
-    addRow(`kb-menu-peek-${task.id}`, null, tr(lang, "peekTerminal"), () => {
-      view.skipBoardRefocusOnClose = true;
-      run("terminal.peek", { terminal: live.address });
-      closeOverlay(p.overlay);
-    }, t.blocked, tr(lang, "peekTip"));
+    addRow(
+      `kb-menu-peek-${task.id}`,
+      "mods/workspace-chrome/monitor.svg",
+      tr(lang, "peekTerminal"),
+      () => {
+        view.skipBoardRefocusOnClose = true;
+        run("terminal.peek", { terminal: live.address });
+        closeOverlay(p.overlay);
+      },
+      { color: t.blocked, iconColor: t.blocked, shortcut: "p", tooltipText: tr(lang, "peekTip") },
+    );
   }
   if (task.column === "in_progress" && live?.status === "done") {
-    addRow(`kb-menu-review-${task.id}`, null, tr(lang, "moveToReview"), (_e, cx) => {
-      view.moveTask(cx, task.id, "in_review", null, p.overlay);
-    }, t.accent);
+    addRow(
+      `kb-menu-review-${task.id}`,
+      "mods/workspace-chrome/chevron-right.svg",
+      tr(lang, "moveToReview"),
+      (_e, cx) => {
+        view.moveTask(cx, task.id, "in_review", null, p.overlay);
+      },
+      { color: t.accent, iconColor: t.accent },
+    );
   }
   if (task.column === "in_review" && live?.status === "done") {
-    addRow(`kb-menu-done-${task.id}`, null, tr(lang, "moveToDone"), (_e, cx) => {
-      view.moveTask(cx, task.id, "done", null, p.overlay);
-    }, t.ansi2);
+    addRow(
+      `kb-menu-done-${task.id}`,
+      "mods/workspace-chrome/check.svg",
+      tr(lang, "moveToDone"),
+      (_e, cx) => {
+        view.moveTask(cx, task.id, "done", null, p.overlay);
+      },
+      { color: t.ansi2, iconColor: t.ansi2 },
+    );
   }
   if (isDoneCol && Boolean(live)) {
-    addRow(`kb-menu-close-term-${task.id}`, null, tr(lang, "closeLinkedTerm"), () => {
-      closeLinkedTerminal(task);
-      closeOverlay(p.overlay);
-    }, t.working);
+    addRow(
+      `kb-menu-close-term-${task.id}`,
+      "mods/workspace-chrome/x.svg",
+      tr(lang, "closeLinkedTerm"),
+      () => {
+        closeLinkedTerminal(task);
+        closeOverlay(p.overlay);
+      },
+      { color: t.working, iconColor: t.working },
+    );
   }
   if (isDoneCol) {
-    addRow(`kb-menu-reopen-${task.id}`, null, tr(lang, "reopenTodo"), (_e, cx) => {
-      view.moveTask(cx, task.id, "todo", null, p.overlay);
-    });
-    addRow(`kb-menu-archive-${task.id}`, null, tr(lang, "archiveTaskMenu"), (_e, cx) => {
-      view.archiveCardMenuTask(cx, task);
-    }, t.accent);
+    addRow(
+      `kb-menu-reopen-${task.id}`,
+      "mods/workspace-chrome/chevron-left.svg",
+      tr(lang, "reopenTodo"),
+      (_e, cx) => {
+        view.moveTask(cx, task.id, "todo", null, p.overlay);
+      },
+    );
+    addRow(
+      `kb-menu-archive-${task.id}`,
+      "mods/workspace-chrome/archive.svg",
+      tr(lang, "archiveTaskMenu"),
+      (_e, cx) => {
+        view.archiveCardMenuTask(cx, task);
+      },
+      { color: t.accent, iconColor: t.accent },
+    );
   }
   const runtimeCount = rows.length;
-  addRow("kb-menu-quick-look", "mods/workspace-chrome/search.svg", tr(lang, "quickLook"), () => {
-    view.skipBoardRefocusOnClose = true;
-    closeOverlay(p.overlay);
-    view.openQuickLook(task);
-  }, t.muted, tr(lang, "quickLookTip"));
+  addRow(
+    "kb-menu-quick-look",
+    "mods/workspace-chrome/search.svg",
+    tr(lang, "quickLook"),
+    () => {
+      view.skipBoardRefocusOnClose = true;
+      closeOverlay(p.overlay);
+      view.openQuickLook(task);
+    },
+    { shortcut: "Space", tooltipText: tr(lang, "quickLookTip") },
+  );
   addRow(
     "kb-menu-select",
     "mods/workspace-chrome/circle-check.svg",
@@ -146,7 +223,7 @@ export function renderCardMenu(view, t) {
       setShared(TOGGLE_SELECT_TASK_KEY, { rev: Date.now() + Math.random(), taskId: task.id });
       closeOverlay(p.overlay);
     },
-    p.isChecked ? t.accent : t.muted,
+    { color: p.isChecked ? t.accent : t.foreground, iconColor: p.isChecked ? t.accent : t.muted, shortcut: "x" },
   );
   if (task.column === "in_progress" || task.column === "in_review") {
     addRow("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
@@ -160,11 +237,17 @@ export function renderCardMenu(view, t) {
       view.launchInWorktree(cx, task, p.overlay);
     });
   }
-  addRow("kb-menu-edit", "mods/workspace-chrome/square-pen.svg", tr(lang, "editTaskMenu"), () => {
-    view.skipBoardRefocusOnClose = true;
-    closeOverlay(p.overlay);
-    view.openEditor(task, "", view.allTasks);
-  });
+  addRow(
+    "kb-menu-edit",
+    "mods/workspace-chrome/square-pen.svg",
+    tr(lang, "editTaskMenu"),
+    () => {
+      view.skipBoardRefocusOnClose = true;
+      closeOverlay(p.overlay);
+      view.openEditor(task, "", view.allTasks);
+    },
+    { shortcut: "e" },
+  );
   addRow("kb-menu-duplicate", "mods/workspace-chrome/plus.svg", tr(lang, "duplicateTask"), (_e, cx) =>
     view.duplicateCardMenuTask(cx, task),
   );
@@ -186,7 +269,14 @@ export function renderCardMenu(view, t) {
       ? tr(lang, live ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
       : tr(lang, "deleteBtn"),
     (_e, cx) => view.deleteCardMenuTask(cx, task),
-    m.danger,
+    {
+      color: m.danger,
+      iconColor: m.danger,
+      danger: true,
+      dangerSolid: Boolean(view.confirmDelete),
+      medium: Boolean(view.confirmDelete),
+      shortcut: view.confirmDelete ? "" : "Del",
+    },
   );
 
   const storedCursor = typeof view.cardMenuCursor === "number" ? view.cardMenuCursor : -1;
@@ -251,66 +341,90 @@ export function renderCardMenu(view, t) {
             .size_full()
             .rounded(11)
             .overflow_hidden()
-            .p(6)
-            .gap(2)
+            .p(CARD_MENU_PADDING_Y)
+            .gap(CARD_MENU_ROW_GAP)
             .child(
-              div()
-                .px(10)
-                .pt(3)
-                .pb(4)
-                .text_size(10.5)
-                .text_color(t.dim)
-                .truncate()
+              h_flex()
+                .h(CARD_MENU_HEADER_HEIGHT)
+                .px(8)
+                .gap(8)
+                .items_center()
                 .flex_none()
                 .tooltip(`${task.id} · ${task.title}`)
-                .child(`${task.id} · ${shortTitle}`),
+                .child(
+                  h_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(5)
+                    .items_center()
+                    .child(div().text_size(10.5).font_semibold().text_color(t.dim).flex_none().child(task.id))
+                    .child(div().text_size(10.5).text_color(t.dim).opacity(0.6).flex_none().child("·"))
+                    .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(shortTitle)),
+                )
+                .when(Boolean(execText), (el) =>
+                  el.child(div().flex_none().text_size(10).text_color(t.dim).opacity(0.85).child(execText)),
+                ),
             )
             .children(rows.slice(0, runtimeCount).map((_r, idx) => row(idx)))
             .child(divider())
             .child(
               h_flex()
-                .h(24)
-                .px(10)
-                .gap(3)
+                .h(CARD_MENU_INLINE_ROW_HEIGHT)
+                .px(8)
+                .gap(6)
                 .items_center()
                 .flex_none()
-                .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "moveToMenu")))
-                .children(
-                  COLUMNS.map((col) =>
-                    pill(
-                      `kb-menu-move-${task.id}-${col.key}`,
-                      tr(lang, menuColumnKeys[col.key]),
-                      task.column === col.key,
-                      (_e, cx) => {
-                        if (task.column === col.key) return;
-                        view.moveTask(cx, task.id, col.key, null, p.overlay);
-                      },
-                      col.key === "todo" ? null : t[col.token],
+                .child(div().w(labelColW).flex_none().text_size(10.5).font_medium().text_color(t.dim).child(tr(lang, "moveToMenu")))
+                .child(
+                  h_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(4)
+                    .items_center()
+                    .children(
+                      COLUMNS.map((col) =>
+                        pill(
+                          `kb-menu-move-${task.id}-${col.key}`,
+                          tr(lang, menuColumnKeys[col.key]),
+                          task.column === col.key,
+                          (_e, cx) => {
+                            if (task.column === col.key) return;
+                            view.moveTask(cx, task.id, col.key, null, p.overlay);
+                          },
+                          col.key === "todo" ? null : t[col.token],
+                        ),
+                      ),
                     ),
-                  ),
                 ),
             )
             .child(
               h_flex()
-                .h(24)
-                .px(10)
-                .gap(3)
+                .h(CARD_MENU_INLINE_ROW_HEIGHT)
+                .px(8)
+                .gap(6)
                 .items_center()
                 .flex_none()
-                .child(div().pr(3).text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "fieldPriority")))
-                .children(
-                  PRIORITIES.map((prio) =>
-                    pill(
-                      `kb-menu-prio-${task.id}-${prio.key}`,
-                      tr(lang, priorityLabelKeys[prio.key]),
-                      task.priority === prio.key,
-                      (_e, cx) => {
-                        if (task.priority === prio.key) return;
-                        view.setCardMenuPriority(cx, task, prio.key);
-                      },
-                      t[prio.token],
+                .child(div().w(labelColW).flex_none().text_size(10.5).font_medium().text_color(t.dim).child(tr(lang, "fieldPriority")))
+                .child(
+                  h_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(4)
+                    .items_center()
+                    .children(
+                      PRIORITIES.map((prio) =>
+                        pill(
+                          `kb-menu-prio-${task.id}-${prio.key}`,
+                          tr(lang, priorityLabelKeys[prio.key]),
+                          task.priority === prio.key,
+                          (_e, cx) => {
+                            if (task.priority === prio.key) return;
+                            view.setCardMenuPriority(cx, task, prio.key);
+                          },
+                          t[prio.token],
+                        ),
+                      ),
                     ),
-                  ),
                 ),
             )
             .child(divider())
@@ -374,13 +488,14 @@ export function renderArchive(view, t, cx) {
     )
     .child(
       h_flex()
+        .flex_none()
         .h(34)
         .px(10)
         .gap(6)
         .items_center()
         .rounded(9)
         .border(1)
-        .border_color(view.archiveSearchFocused ? m.accentFocusRing : m.hairline)
+        .border_color(view.archiveSearchFocused ? m.accentFocusRing : m.inputBorder)
         .bg(m.wellBg)
         .child(
           svg("mods/workspace-chrome/search.svg")
@@ -539,8 +654,9 @@ export function renderHandoff(view, t, cx) {
     .text_color(t.foreground)
     .child(
       h_flex()
+        .flex_none()
         .items_center()
-        .pb(6)
+        .pb(8)
         .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "handoffTitle")))
         .child(sheetEscBtn(t, "kb-handoff-esc", () => closeOverlay(p.overlay))),
     )
@@ -548,11 +664,13 @@ export function renderHandoff(view, t, cx) {
       scrollableSection(
         "kb-handoff-scroll",
         v_flex()
-          .child(div().text_size(12).font_semibold().child(task ? `${task.id} · ${task.title}` : ""))
-        .child(div().pt(5).text_size(11).text_color(t.dim).child(tr(lang, "handoffBody", { id: task?.id ?? "" })))
+          .pb(6)
+          .child(div().flex_none().text_size(12).font_semibold().child(task ? `${task.id} · ${task.title}` : ""))
+        .child(div().flex_none().pt(5).text_size(11).text_color(t.dim).child(tr(lang, "handoffBody", { id: task?.id ?? "" })))
         .child(sheetSectionLabel(t, tr(lang, "handoffReviewer")))
         .child(
           h_flex()
+            .flex_none()
             .gap(6)
             .flex_wrap()
             .children(installed.map((agent) =>
@@ -562,9 +680,10 @@ export function renderHandoff(view, t, cx) {
               }),
             )),
         )
-        .when(installed.length === 0, (el) => el.child(div().pt(5).text_size(11).text_color(t.working).child(tr(lang, "handoffNoReviewer"))))
+        .when(installed.length === 0, (el) => el.child(div().flex_none().pt(5).text_size(11).text_color(t.working).child(tr(lang, "handoffNoReviewer"))))
         .child(
           h_flex()
+            .flex_none()
             .pt(10)
             .child(sheetPill(t, "kb-handoff-changes", tr(lang, "handoffOpenChanges"), view.handoffOpenChanges, (_e, cx) => {
               view.handoffOpenChanges = !view.handoffOpenChanges;
@@ -573,23 +692,20 @@ export function renderHandoff(view, t, cx) {
         )
         .child(sheetSectionLabel(t, tr(lang, "handoffNoteLabel")))
         .child(
-          Input.new(view.handoffInput)
-            .h(34)
-            .px(10)
-            .rounded(9)
-            .border_1()
-            .border_color(view.handoffFocused ? m.accentFocusRing : m.hairline)
-            .bg(m.wellBg)
-            .text_size(12)
-            .text_color(t.foreground),
+          sheetTextField(t, "kb-handoff-note", view.handoffInput, {
+            focused: view.handoffFocused,
+            h: 34,
+            textSize: 12,
+          }),
         ),
         { gutter: 12 },
       ),
     )
     .child(
       h_flex()
-        .mt(4)
-        .pt(12)
+        .flex_none()
+        .mt(6)
+        .pt(14)
         .border_t(1)
         .border_color(m.divider)
         .gap(8)
@@ -793,10 +909,11 @@ export function renderQuickLook(view, t, cx) {
             "kb-ql-scroll",
             v_flex()
               .gap(8)
-              .child(sheetSectionLabel(t, tr(lang, "qlPrompt")))
+              .child(sheetSectionLabel(t, tr(lang, "qlPrompt"), "", { first: true }))
             .when(Boolean(task.description.trim()), (section) =>
               section.child(
                 div()
+                  .flex_none()
                   .p(12)
                   .rounded(10)
                   .bg(m.wellBg)
@@ -805,13 +922,14 @@ export function renderQuickLook(view, t, cx) {
                   .child(TextView.markdown(`kb-ql-md-${task.id}`, task.description).raw_html(false).selectable(true)),
               ),
             )
-            .when(!task.description.trim(), (section) => section.child(div().text_size(11.5).text_color(t.dim).child(tr(lang, "qlNoPrompt"))))
+            .when(!task.description.trim(), (section) => section.child(div().flex_none().text_size(11.5).text_color(t.dim).child(tr(lang, "qlNoPrompt"))))
             .when(task.dependsOn.length > 0 || findUnblockedDependents(tasks, task.id).length > 0, (section) =>
               section
                 .child(sheetSectionLabel(t, tr(lang, "qlDependencies")))
                 .when(task.dependsOn.length > 0, (deps) =>
                   deps.child(
                     v_flex()
+                      .flex_none()
                       .gap(5)
                       .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "qlWaitingOn")))
                       .child(h_flex().gap(5).flex_wrap().children(task.dependsOn.map((id) => byId.get(id)).filter(Boolean).map(depChip))),
@@ -820,6 +938,7 @@ export function renderQuickLook(view, t, cx) {
                 .when(findUnblockedDependents(tasks, task.id).length > 0, (deps) =>
                   deps.child(
                     v_flex()
+                      .flex_none()
                       .gap(5)
                       .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "qlUnblocks")))
                       .child(h_flex().gap(5).flex_wrap().children(findUnblockedDependents(tasks, task.id).map(depChip))),
@@ -830,15 +949,17 @@ export function renderQuickLook(view, t, cx) {
               section
                 .child(
                   h_flex()
+                    .flex_none()
                     .items_center()
                     .child(div().flex_1().child(sheetSectionLabel(t, tr(lang, "qlLiveTerminal"))))
                     .child(action("kb-ql-refresh", "↻", (_e, cx) => { view.load?.(cx); cx.notify(); }, "ghost", tr(lang, "qlRefreshTerminal"))),
                 )
-                .when(tail === null, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalDetached"))))
-                .when(Array.isArray(tail) && tail.length === 0, (terminal) => terminal.child(div().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalEmpty"))))
+                .when(tail === null, (terminal) => terminal.child(div().flex_none().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalDetached"))))
+                .when(Array.isArray(tail) && tail.length === 0, (terminal) => terminal.child(div().flex_none().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalEmpty"))))
                 .when(Array.isArray(tail) && tail.length > 0, (terminal) =>
                   terminal.child(
                     v_flex()
+                      .flex_none()
                       .p(10)
                       .gap(3)
                       .rounded(10)

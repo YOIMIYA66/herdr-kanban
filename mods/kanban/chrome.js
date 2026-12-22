@@ -225,7 +225,7 @@ export function renderHeader(view, t, cx) {
         .rounded(8)
         .bg(m.wellBg)
         .border(1)
-        .border_color(view.searchFocused ? m.accentFocusRing : m.hairlineFaint)
+        .border_color(view.searchFocused ? m.accentFocusRing : m.inputBorder)
         .when(smooth, (el) => el.spring("width", { response: 155, damping: 1 }))
         .on_mouse_down("left", stop)
         .on_key_down((e, cx) => {
@@ -695,7 +695,7 @@ export function renderNewMenu(view, t) {
       .flex_none()
       .when(focused, (el) => el.bg(m.rowHover))
       .text_size(12.25)
-      .text_color(!enabled ? t.dim : focused ? t.foreground : t.muted)
+      .text_color(!enabled ? t.dim : t.foreground)
       .when(!enabled, (el) => el.opacity(0.55))
       .when(enabled, (el) =>
         el

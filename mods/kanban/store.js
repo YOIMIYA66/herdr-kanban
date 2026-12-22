@@ -463,6 +463,17 @@ export function unmetDepsOf(task, byId) {
   });
 }
 
+export const CARD_MENU_ROW_HEIGHT = 30;
+export const CARD_MENU_ROW_GAP = 2;
+export const CARD_MENU_HEADER_HEIGHT = 24;
+export const CARD_MENU_INLINE_ROW_HEIGHT = 26;
+export const CARD_MENU_DIVIDER_HEIGHT = 9;
+export const CARD_MENU_PADDING_Y = 7;
+
+export function computeCardMenuWidth(lang = "en") {
+  return lang === "zh" ? 256 : 280;
+}
+
 export function computeCardMenuHeight({ task, live } = {}) {
   const isDoneCol = task?.column === "done";
   const runtimeRows = isDoneCol
@@ -477,7 +488,15 @@ export function computeCardMenuHeight({ task, live } = {}) {
     Number(!isDoneCol) +
     Number(Boolean(task?.tabName));
   const totalRows = runtimeRows + operationRows;
-  return 130 + totalRows * 32;
+  // border(2) + padding(14) + header(24) + 3*divider(27) + 2*inline(52) + fixedGaps(10) = 129
+  const fixedChromeHeight =
+    2 +
+    CARD_MENU_PADDING_Y * 2 +
+    CARD_MENU_HEADER_HEIGHT +
+    CARD_MENU_DIVIDER_HEIGHT * 3 +
+    CARD_MENU_INLINE_ROW_HEIGHT * 2 +
+    CARD_MENU_ROW_GAP * 5;
+  return fixedChromeHeight + totalRows * (CARD_MENU_ROW_HEIGHT + CARD_MENU_ROW_GAP);
 }
 
 export function orderEligibleDependencies(tasks, editingId, selectedIds = []) {
@@ -1919,6 +1938,7 @@ export function computeSurfacePalette(t = {}) {
     // Translucent glass hairlines (prevents opaque 1px SDF stair-stepping on rounded corners)
     hairlineFaint: withAlpha(t.foreground, isDark ? 0.06 : 0.065, t.border),
     hairline: withAlpha(t.foreground, isDark ? 0.09 : 0.085, t.border),
+    inputBorder: withAlpha(t.foreground, isDark ? 0.125 : 0.14, t.input || t.border),
     hairlineHover: withAlpha(t.foreground, isDark ? 0.16 : 0.15, t.muted),
     hairlineStrong: withAlpha(t.foreground, isDark ? 0.24 : 0.22, t.muted),
     divider: withAlpha(t.foreground, isDark ? 0.075 : 0.08, t.border),
