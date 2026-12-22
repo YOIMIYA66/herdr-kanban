@@ -723,7 +723,12 @@ export function renderQuickLook(view, t, cx) {
   const live = task
     ? matchLiveTask(task, agents(), panes(), new Map(terminals().map((terminal) => [terminal.address, terminal])), spaces())
     : null;
-  const tail = live ? readTerminalTail(live.address, 6) : null;
+  const unblocks = task ? findUnblockedDependents(tasks, task.id) : [];
+  const tail = live
+    ? typeof view.readCachedTailLines === "function"
+      ? view.readCachedTailLines(live, 6)
+      : readTerminalTail(live.address, 6)
+    : null;
   const isDoneCol = task?.column === "done";
   const stMeta = live?.status ? STATUS_META[live.status] : null;
   const qlPos = stepQuickLookTask(tasks, view.qlTaskId, 0);
@@ -760,31 +765,33 @@ export function renderQuickLook(view, t, cx) {
       const key = normalizeNavKey(e.key);
       const ch = String(e.key_char ?? "");
       const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
-      if (key === "escape" || key === "space" || key === " " || ch === " ") {
+      const alt = Boolean(e.modifiers?.alt);
+      const plain = !mod && !alt;
+      if (key === "escape" || (plain && (key === "space" || key === " " || ch === " "))) {
         close();
         cx.stop_propagation();
-      } else if ((key === "backspace" || (e.modifiers?.alt && key === "left")) && view.qlHistory.length > 0) {
+      } else if ((key === "backspace" || (alt && key === "left")) && view.qlHistory.length > 0) {
         view.qlTaskId = view.qlHistory.pop() ?? view.qlTaskId;
         cx.notify();
         cx.stop_propagation();
-      } else if (!mod && !e.modifiers?.alt && (key === "left" || key === "[" || ch === "[")) {
+      } else if (plain && (key === "left" || key === "[" || ch === "[")) {
         stepQuickLook(-1, cx);
         cx.stop_propagation();
-      } else if (!mod && !e.modifiers?.alt && (key === "right" || key === "]" || ch === "]")) {
+      } else if (plain && (key === "right" || key === "]" || ch === "]")) {
         stepQuickLook(1, cx);
         cx.stop_propagation();
-      } else if (key === "enter" && task && !isDoneCol) {
+      } else if (plain && key === "enter" && task && !isDoneCol) {
         view.runOrFocusTask?.(cx, task, live, unmet, p.overlay);
         cx.stop_propagation();
-      } else if (key === "e" && task) {
+      } else if (plain && key === "e" && task) {
         view.skipBoardRefocusOnClose = true;
         close();
         view.openEditor(task, "", tasks);
         cx.stop_propagation();
-      } else if (key === "p" && live?.status === "blocked" && live.address) {
+      } else if (plain && key === "p" && live?.status === "blocked" && live.address) {
         run("terminal.peek", { terminal: live.address });
         cx.stop_propagation();
-      } else if (key === "r") {
+      } else if (plain && key === "r") {
         view.load?.(cx);
         cx.notify();
         cx.stop_propagation();
@@ -922,7 +929,7 @@ export function renderQuickLook(view, t, cx) {
               ),
             )
             .when(!task.description.trim(), (section) => section.child(div().flex_none().text_size(11.5).text_color(t.dim).child(tr(lang, "qlNoPrompt"))))
-            .when(task.dependsOn.length > 0 || findUnblockedDependents(tasks, task.id).length > 0, (section) =>
+            .when(task.dependsOn.length > 0 || unblocks.length > 0, (section) =>
               section
                 .child(sheetSectionLabel(t, tr(lang, "qlDependencies")))
                 .when(task.dependsOn.length > 0, (deps) =>
@@ -934,13 +941,13 @@ export function renderQuickLook(view, t, cx) {
                       .child(h_flex().gap(5).flex_wrap().children(task.dependsOn.map((id) => byId.get(id)).filter(Boolean).map(depChip))),
                   ),
                 )
-                .when(findUnblockedDependents(tasks, task.id).length > 0, (deps) =>
+                .when(unblocks.length > 0, (deps) =>
                   deps.child(
                     v_flex()
                       .flex_none()
                       .gap(5)
                       .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "qlUnblocks")))
-                      .child(h_flex().gap(5).flex_wrap().children(findUnblockedDependents(tasks, task.id).map(depChip))),
+                      .child(h_flex().gap(5).flex_wrap().children(unblocks.map(depChip))),
                   ),
                 ),
             )

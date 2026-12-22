@@ -49,6 +49,7 @@ import {
   undoBannerLabel,
   readLayoutOptions,
   isSmoothMotion,
+  buildLiveTaskIndex,
   matchLiveTask,
   ghostIconBtn,
   cardPillBtn,
@@ -68,6 +69,7 @@ export function renderBoard(view, t, cx) {
   const paneList = panes();
   const spaceList = spaces();
   const termByAddr = new Map(terminals().map((tm) => [tm.address, tm]));
+  const liveIndex = buildLiveTaskIndex(agentList, paneList, termByAddr, spaceList);
   const activeSpace = spaceList.find((s) => s.active);
   const activeAddr = focused()?.agent ?? focused()?.terminal ?? null;
 
@@ -105,6 +107,10 @@ export function renderBoard(view, t, cx) {
     tag: tagFilter,
     query,
   });
+  const filteredByCol = new Map(COLUMNS.map((col) => [col.key, []]));
+  const allByCol = new Map(COLUMNS.map((col) => [col.key, []]));
+  for (const task of filtered) filteredByCol.get(task.column)?.push(task);
+  for (const task of allTasks) allByCol.get(task.column)?.push(task);
   const activeSelectedIds = [...(view.selectedIds ?? [])].filter((id) => byId.has(id));
   const selectedCount = activeSelectedIds.length;
   const multiActive = Boolean(view.selectMode || selectedCount > 0);
@@ -131,10 +137,10 @@ export function renderBoard(view, t, cx) {
   const linkedAddrs = new Set();
   const liveByTaskId = new Map();
   for (const task of allTasks) {
-    const m = matchLiveTask(task, agentList, paneList, termByAddr, spaceList);
-    if (m) {
-      liveByTaskId.set(task.id, m);
-      if (m.address) linkedAddrs.add(m.address);
+    const live = matchLiveTask(task, agentList, paneList, termByAddr, spaceList, liveIndex);
+    if (live) {
+      liveByTaskId.set(task.id, live);
+      if (live.address) linkedAddrs.add(live.address);
     }
   }
   const unlinkedAgents = agentList.filter((a) => !linkedAddrs.has(a.address));
@@ -153,8 +159,10 @@ export function renderBoard(view, t, cx) {
     }
   }
 
-  const compact = resolveEffectiveDensity(shared(DENSITY_KEY), readLayoutOptions().card_density) === "compact";
+  const layoutOpts = readLayoutOptions();
+  const compact = resolveEffectiveDensity(shared(DENSITY_KEY), layoutOpts.card_density) === "compact";
   const smooth = isSmoothMotion();
+  const showBlockedPreview = layoutOpts.blocked_preview !== "off";
   const spaceById = new Map(spaceList.map((s) => [s.id, s]));
 
   let hasActiveElapsed = false;
@@ -185,7 +193,7 @@ export function renderBoard(view, t, cx) {
 
   const clearDrag = (cx) => view.clearDragState(cx);
 
-  const doneCount = allTasks.filter((x) => x.column === "done").length;
+  const doneCount = allByCol.get("done")?.length ?? 0;
   const archivedCount = view.store.archived?.length ?? 0;
 
   const ext = view.undoBanner;
@@ -252,8 +260,9 @@ export function renderBoard(view, t, cx) {
         .gap(12)
         .children(
           COLUMNS.map((col) => {
-            const cards = filtered.filter((x) => x.column === col.key);
-            const colTotalCount = allTasks.filter((x) => x.column === col.key).length;
+            const cards = filteredByCol.get(col.key) ?? [];
+            const colAll = allByCol.get(col.key) ?? [];
+            const colTotalCount = colAll.length;
             const colAlreadySorted = isColumnSortedByPriority(allTasks, col.key);
             const colSel = multiActive ? computeColumnSelectionState(cards, view.selectedIds) : null;
             const colColor = t[col.token] ?? t.dim;
@@ -302,9 +311,15 @@ export function renderBoard(view, t, cx) {
                 const id = view.dragTaskId;
                 const origin = view.dragOriginCol;
                 view.clearDragState(cx);
-                if (id && origin !== col.key) {
+                if (!id) return;
+                if (origin !== col.key) {
                   cx.stop_propagation();
                   view.moveTask(cx, id, col.key);
+                  return;
+                }
+                if (colAll.length > 1 && colAll[colAll.length - 1]?.id !== id) {
+                  cx.stop_propagation();
+                  view.moveTask(cx, id, col.key, null, null, { appendToEnd: true });
                 }
               })
               .child(
@@ -756,6 +771,9 @@ export function renderBoard(view, t, cx) {
                             isChecked: Boolean(view.selectedIds?.has(task.id)),
                             colCards: cards,
                             activeTagKey,
+                            lang,
+                            smooth,
+                            showBlockedPreview,
                           },
                         ),
                       ),

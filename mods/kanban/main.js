@@ -124,6 +124,7 @@ export default class Kanban extends View {
 
     const activeMachine = spaces().find((s) => s.active)?.machine ?? null;
     this.executors = cachedExecutors(activeMachine);
+    this.executorsMachine = activeMachine ?? "";
 
     this.dragTaskId = null;
     this.dragOriginCol = null;
@@ -516,6 +517,8 @@ export default class Kanban extends View {
       this.selectedTaskId = null;
       this.tagBarScroll = createHorizontalScrollState();
       this.unlinkedAgentsScroll = createHorizontalScrollState();
+      this.batchTagScroll = createHorizontalScrollState();
+      this.batchActionsScroll = createHorizontalScrollState();
       this.selectedIds = new Set();
       this.selectMode = false;
       this.selectionAnchorId = null;
@@ -582,6 +585,7 @@ export default class Kanban extends View {
       cx.spawn(async (cx) => {
         for (;;) {
           const cmd = await nextCommand();
+          if (this.disposed) return;
           if (cmd === "new") this.openEditor(null);
           else if (cmd === "ai_plan") this.openAiPlanner();
           else if (cmd === "search") setShared(FOCUS_SEARCH_KEY, Date.now() + Math.random());
@@ -603,7 +607,7 @@ export default class Kanban extends View {
           else if (cmd === "toggle_dock") this.toggleDock();
           else if (cmd === "toggle_density") this.toggleDensity();
           else if (cmd === "lang") setShared(LANG_KEY, getLang() === "zh" ? "en" : "zh");
-          cx.notify();
+          if (!this.disposed) cx.notify();
         }
       });
     }
@@ -679,6 +683,8 @@ export default class Kanban extends View {
     disposeSpringScrollState(this.dockTabsScroll);
     disposeSpringScrollState(this.tagBarScroll);
     disposeSpringScrollState(this.unlinkedAgentsScroll);
+    disposeSpringScrollState(this.batchTagScroll);
+    disposeSpringScrollState(this.batchActionsScroll);
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
@@ -704,8 +710,10 @@ export default class Kanban extends View {
     cx.spawn(async (cx) => {
       try {
         const list = await knownAgents({ on: machine });
+        if (this.disposed) return;
         if (Array.isArray(list)) {
           this.executors = list;
+          this.executorsMachine = where;
           this.executorsFailed = false;
           if (this.role === "ai-planner") {
             const rememberedAi = String(shared(AI_AGENT_KEY) ?? "");
@@ -723,7 +731,7 @@ export default class Kanban extends View {
           setShared(KNOWN_CACHE_KEY, { ...(shared(KNOWN_CACHE_KEY) ?? {}), [where]: list });
         }
       } catch {
-        this.executorsFailed = true;
+        if (!this.disposed) this.executorsFailed = true;
       } finally {
         this.executorsLoading = false;
         if (!this.disposed) cx.notify();
@@ -739,13 +747,22 @@ export default class Kanban extends View {
     cx.spawn(async (cx) => {
       try {
         const { raw, data, corrupt } = await readStore();
+        if (this.disposed) return;
+        if (corrupt) {
+          if (this.role === "board" && raw !== this.lastKnownRaw) {
+            this.lastKnownRaw = raw;
+            notify({ title: tr(getLang(), "errCorruptTitle"), body: tr(getLang(), "errCorruptBody"), level: "error" });
+          }
+          return;
+        }
         const mutation = shared(LAST_MUTATION_KEY);
-        this.applyLoadedStore(data, corrupt ? this.lastKnownRaw : raw, cx, {
+        this.applyLoadedStore(data, raw, cx, {
           rev: revAtStart,
           meta: mutation?.rev === revAtStart ? mutation : null,
         });
       } finally {
         this.loading = false;
+        if (this.disposed) return;
         cx.notify();
         const latestRev = shared(REV_KEY) ?? 0;
         if (latestRev !== revAtStart) this.load(cx);
@@ -810,6 +827,10 @@ export default class Kanban extends View {
         this.selectionAnchorCol = null;
       }
       if (this.selectedIds.size === 0 && this.confirmBatchDelete) this.resetBatchDeleteConfirm();
+      if (this.selectedIds.size === 0 && this.batchTagOpen) {
+        this.batchTagOpen = false;
+        this.batchTagFocused = false;
+      }
     }
     if (raw !== undefined) this.lastKnownRaw = raw;
     if (rev !== null) {
@@ -883,6 +904,7 @@ export default class Kanban extends View {
             this.selectionAnchorCol = (this.store?.tasks ?? []).find((item) => item.id === tid)?.column ?? null;
           }
           this.selectedTaskId = tid;
+          this.syncEmptySelectionState?.();
         }
       }
     }
@@ -1683,7 +1705,7 @@ export default class Kanban extends View {
     }
   }
 
-  moveTask(cx, taskId, targetCol, beforeTaskId = null, overlayId = null) {
+  moveTask(cx, taskId, targetCol, beforeTaskId = null, overlayId = null, options = null) {
     if (overlayId) {
       if (this.menuBusy) return;
       this.menuBusy = true;
@@ -1693,7 +1715,7 @@ export default class Kanban extends View {
       try {
         let blocked = [];
         const updated = await mutateStore((data) => {
-          const res = moveOrReorderTask(data, taskId, targetCol, beforeTaskId);
+          const res = moveOrReorderTask(data, taskId, targetCol, beforeTaskId, Date.now(), options);
           blocked = res.blocked;
           return res.changed;
         }, lang, { kind: "move", id: taskId });

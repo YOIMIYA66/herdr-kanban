@@ -4,6 +4,23 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.4] - 2026-12-22
+
+Runtime safety hardening, multi-machine executor isolation, large-board hot-path performance optimizations, same-column drag-to-end reordering, unified batch-bar spring scrolling, and cross-platform installer/verifier fixes. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 152 to 172 checks.
+
+### Fixed
+
+- **Corrupt JSON reload & post-dispose async safety (`mods/kanban/main.js`)** — prevented corrupt `kanban-tasks.json` reads in `load()` from overwriting in-memory tasks with an empty store, showing a deduplicated corruption error toast on the board view instead; added `this.disposed` guards to `load()` `finally` and the `nextCommand()` loop (#34).
+- **Space-safe bulk terminal cleanup (`mods/kanban/ui.js`, `mods/kanban/actions.js`, `mods/kanban/batch.js`)** — added `closeLinkedTerminals(tasks)` to snapshot spaces/panes/agents/terminals once, spawn a replacement tab whenever a batch archive/delete/clear would close every tab in a space, and isolate per-tab `tab.close` failures (#34).
+- **Multi-machine executor resolution (`mods/kanban/main.js`, `mods/kanban/actions.js`)** — tracked `this.executorsMachine` and resolved cached/live agents per target Space machine in `resolveArgvForTask`, `runOrFocusTask`, and `launchInWorktree`; required non-empty `agent.run` and deferred worktree prompt clipboard copy + toast until store persistence succeeds (#34).
+- **POSIX installer partial-backup abort & script checks (`scripts/install.sh`, `scripts/install.ps1`, `scripts/verify.mjs`)** — converted `[ -f ... ] && cp` / `[ -d ... ] && cp` in `install.sh` to `if ...; then ...; fi` blocks so `set -eu` no longer aborts when only one of layout or mod exists; propagated non-zero `herdr-app check` exit codes in `install.ps1`; auto-discovered monochrome icon SVGs in `verify.mjs` (#34).
+- **Store, editor, overlay & multi-select edge cases (`mods/kanban/store.js`, `mods/kanban/editor.js`, `mods/kanban/overlays.js`, `mods/kanban/batch.js`, `mods/kanban/board-bars.js`, `mods/kanban/chrome.js`)** — deduplicated colliding task IDs in `normalizeStore` (active task wins); skipped no-op disk writes and undo entries when dropping a card immediately before its same-column successor; guarded `pickFiles()` rejections and double-click re-entry in the Task Editor; guarded Quick Look single-key hotkeys (`Space`/`Enter`/`e`/`p`/`r`) against `Ctrl/⌘` and `Alt`; normalized `Escape` checks case-insensitively; and closed `batchTagOpen` automatically when multi-selection empties (#34).
+
+### Changed
+
+- **Large-board hot-path performance (`mods/kanban/store.js`, `mods/kanban/ui.js`, `mods/kanban/board.js`, `mods/kanban/card.js`, `mods/kanban/chrome.js`, `mods/kanban/overlays.js`)** — cached a module-level `Intl.Segmenter` singleton with a UTF-16 length fast path in `sliceGraphemes`, `truncateGraphemes`, and `formatSpaceMark`; reduced `orderEligibleDependencies` from O(N²) to O(N + E) via single-pass reverse-dependency BFS; fixed `surfaceOf(t)` missing `hover`/`selected`/`muted`/`done` theme keys while switching to zero-allocation scalar equality; made `sheetPill` active alpha derivation lazy; introduced `buildLiveTaskIndex` + indexed `matchLiveTask` and pre-grouped `panesByTabId` in `tabStatusOf`; pre-grouped board columns once per render; hoisted `lang`/`smooth`/`showBlockedPreview` and single `executorLabel` lookup into `renderCard`; skipped hidden header `searchMatchCount` scans; hoisted `findUnblockedDependents` and routed Quick Look terminal tails through 500 ms `readCachedTailLines` (#34).
+- **Same-column drag-to-end & batch-bar smooth scrolling (`mods/kanban/store.js`, `mods/kanban/main.js`, `mods/kanban/board.js`, `mods/kanban/board-bars.js`)** — added opt-in `appendToEnd` support to `moveOrReorderTask` so dropping a non-last card onto its own column background moves it to the end of the column; upgraded the Batch Action Toolbar's quick-tags and narrow-viewport action rows to native GPU-spring `renderHorizontalSpringStrip` scrolling (`batchTagScroll` / `batchActionsScroll`) (#34).
+
 ## [1.3.3] - 2026-12-22
 
 Complete EN/ZH localization (including native terminal right-click menus, pane rename, and close confirmation), luminance-adaptive satin surface materials, unified GPU-spring scrolling, GPUI native arrow-key fixes, and dialog/menu micro-craft polish. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 137 to 152 checks.

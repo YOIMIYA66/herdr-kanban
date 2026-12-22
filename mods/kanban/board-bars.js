@@ -474,7 +474,7 @@ export function renderBoardBottomBars(
                       if (!view.batchTagFocused) view.activeBatchTagInput()?.focus?.();
                     })
                     .on_key_down((e, cx) => {
-                      if (e.key !== "escape") return;
+                      if (String(e.key ?? "").toLowerCase() !== "escape") return;
                       view.closeBatchTagMode(cx, true);
                       cx.stop_propagation();
                     })
@@ -500,36 +500,34 @@ export function renderBoardBottomBars(
                   el
                     .child(div().w(1).h(14).bg(m.divider).flex_none())
                     .child(
-                      h_flex()
-                        .flex_1()
-                        .min_w(0)
-                        .gap(4)
-                        .items_center()
-                        .overflow_x_scrollbar()
-                        .mode("hover")
-                        .children(
-                          tagCounts.slice(0, 10).map((entry) => {
-                            const allHave =
-                              selectedTasks.length > 0 &&
-                              selectedTasks.every((task) =>
-                                (task.tags ?? []).some((tg) => String(tg).toLowerCase() === entry.key),
-                              );
-                            return tagPill(t, `kb-batch-quick-tag-${entry.key}`, entry.tag, {
-                              active: allHave,
-                              removable: allHave,
-                              h: 20,
-                              px: 6.5,
-                              maxW: 132,
-                              textSize: 10,
-                              radius: 6,
-                              tooltip: tr(lang, allHave ? "batchTagRemoveTip" : "batchTagAddTip", { tag: entry.tag }),
-                              onClick: (_e, cx) => {
-                                if (allHave) view.batchRemoveTagSelected(cx, entry.tag);
-                                else view.batchAddTagSelected(cx, entry.tag);
-                              },
-                            });
-                          }),
-                        ),
+                      renderHorizontalSpringStrip(view, t, view.batchTagScroll, {
+                        idPrefix: "kb-batch-quick-tags",
+                        zoom,
+                        smooth,
+                        height: 24,
+                        gap: 4,
+                        children: tagCounts.slice(0, 10).map((entry) => {
+                          const allHave =
+                            selectedTasks.length > 0 &&
+                            selectedTasks.every((task) =>
+                              (task.tags ?? []).some((tg) => String(tg).toLowerCase() === entry.key),
+                            );
+                          return tagPill(t, `kb-batch-quick-tag-${entry.key}`, entry.tag, {
+                            active: allHave,
+                            removable: allHave,
+                            h: 20,
+                            px: 6.5,
+                            maxW: 132,
+                            textSize: 10,
+                            radius: 6,
+                            tooltip: tr(lang, allHave ? "batchTagRemoveTip" : "batchTagAddTip", { tag: entry.tag }),
+                            onClick: (_e, cx) => {
+                              if (allHave) view.batchRemoveTagSelected(cx, entry.tag);
+                              else view.batchAddTagSelected(cx, entry.tag);
+                            },
+                          });
+                        }),
+                      }),
                     ),
                 )
                 .when(tagCounts.length === 0, (el) => el.child(div().flex_1()))
@@ -604,18 +602,17 @@ export function renderBoardBottomBars(
                 )
                 .child(div().w(1).h(14).bg(m.divider).flex_none())
                 .child(
-                  h_flex()
-                    .flex_1()
-                    .min_w(0)
-                    .gap(batchLayout.gap)
-                    .items_center()
-                    .overflow_x_scrollbar()
-                    .mode("hover")
-                    .when(!batchLayout.hideGroupLabels, (el) =>
-                      el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchMoveLabel"))),
-                    )
-                    .children(
-                      COLUMNS.map((col) => {
+                  renderHorizontalSpringStrip(view, t, view.batchActionsScroll, {
+                    idPrefix: "kb-batch-actions",
+                    zoom,
+                    smooth,
+                    height: 24,
+                    gap: batchLayout.gap,
+                    children: [
+                      ...(!batchLayout.hideGroupLabels
+                        ? [div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchMoveLabel"))]
+                        : []),
+                      ...COLUMNS.map((col) => {
                         const canMoveAny =
                           selectedCount > 0 && activeSelectedIds.some((id) => byId.get(id)?.column !== col.key);
                         return cardPillBtn(
@@ -627,13 +624,11 @@ export function renderBoardBottomBars(
                           { kind: "ghost", disabled: !canMoveAny, h: 22, px: batchLayout.compactLabels ? 6 : 7 },
                         );
                       }),
-                    )
-                    .child(div().w(1).h(14).bg(m.divider).flex_none())
-                    .when(!batchLayout.hideGroupLabels, (el) =>
-                      el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchPriorityLabel"))),
-                    )
-                    .children(
-                      PRIORITIES.map((pr) => {
+                      div().w(1).h(14).bg(m.divider).flex_none(),
+                      ...(!batchLayout.hideGroupLabels
+                        ? [div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchPriorityLabel"))]
+                        : []),
+                      ...PRIORITIES.map((pr) => {
                         const canSetAny =
                           selectedCount > 0 && activeSelectedIds.some((id) => byId.get(id)?.priority !== pr.key);
                         const kind = pr.key === "high" ? "danger" : pr.key === "medium" ? "warn" : "ghost";
@@ -646,9 +641,7 @@ export function renderBoardBottomBars(
                           { kind, disabled: !canSetAny, h: 22, px: 7.5 },
                         );
                       }),
-                    )
-                    .child(div().w(1).h(14).bg(m.divider).flex_none())
-                    .child(
+                      div().w(1).h(14).bg(m.divider).flex_none(),
                       cardPillBtn(
                         t,
                         "kb-batch-tag-open",
@@ -661,7 +654,8 @@ export function renderBoardBottomBars(
                         (_e, cx) => view.openBatchTagMode(cx),
                         { kind: "ghost", disabled: selectedCount === 0, h: 22, px: 7.5 },
                       ),
-                    ),
+                    ],
+                  }),
                 )
                 .child(
                   cardPillBtn(

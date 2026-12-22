@@ -4,31 +4,48 @@ import { agents, spaces, panes, terminals, props, run, window, layout, appHome, 
 import { tr } from "./i18n.js";
 import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta, withAlpha, mixColors, computeSurfacePalette } from "./store.js";
 
-let cachedSurfaceKey = "";
+const SURFACE_THEME_FIELDS = [
+  "canvas",
+  "background",
+  "chrome",
+  "surface",
+  "raised",
+  "popover",
+  "border",
+  "input",
+  "foreground",
+  "accent",
+  "blocked",
+  "working",
+  "ansi1",
+  "ansi2",
+  "solid_foreground",
+  "done",
+  "muted",
+  "hover",
+  "selected",
+];
+const cachedSurfaceTheme = {};
 let cachedSurfaceValue = null;
 
 export function surfaceOf(t) {
   const safe = t ?? {};
-  const key = [
-    safe.canvas,
-    safe.background,
-    safe.chrome,
-    safe.surface,
-    safe.raised,
-    safe.popover,
-    safe.border,
-    safe.input,
-    safe.foreground,
-    safe.accent,
-    safe.blocked,
-    safe.working,
-    safe.ansi1,
-    safe.ansi2,
-    safe.solid_foreground,
-  ].join("|");
-  if (cachedSurfaceValue && key === cachedSurfaceKey) return cachedSurfaceValue;
-  cachedSurfaceKey = key;
+  if (cachedSurfaceValue) {
+    let same = true;
+    for (let i = 0; i < SURFACE_THEME_FIELDS.length; i++) {
+      const field = SURFACE_THEME_FIELDS[i];
+      if (cachedSurfaceTheme[field] !== safe[field]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return cachedSurfaceValue;
+  }
   cachedSurfaceValue = computeSurfacePalette(safe);
+  for (let i = 0; i < SURFACE_THEME_FIELDS.length; i++) {
+    const field = SURFACE_THEME_FIELDS[i];
+    cachedSurfaceTheme[field] = safe[field];
+  }
   return cachedSurfaceValue;
 }
 
@@ -250,8 +267,160 @@ export function spaceMark(t, space, color, mode, animated = false) {
     .child(formatSpaceMark(space?.name));
 }
 
-// Combines agents(), panes(), and terminals() for immediate, honest runtime status.
-export function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) {
+function livePrefixToken(name) {
+  const cut = name.indexOf(" ");
+  return cut === -1 ? name : name.slice(0, cut);
+}
+
+function pushLiveIndex(map, key, entry) {
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push(entry);
+}
+
+function firstEarliestMatch(pools, sameSpace) {
+  let best = null;
+  for (const pool of pools) {
+    if (!pool) continue;
+    for (const entry of pool) {
+      if (best && entry.index >= best.index) break;
+      if (!sameSpace(entry)) continue;
+      best = entry;
+      break;
+    }
+  }
+  return best;
+}
+
+export function buildLiveTaskIndex(agentList, paneList, termByAddr, spaceList) {
+  const panesByTabId = new Map();
+  for (const pane of paneList ?? []) {
+    if (!pane?.tab) continue;
+    let list = panesByTabId.get(pane.tab);
+    if (!list) {
+      list = [];
+      panesByTabId.set(pane.tab, list);
+    }
+    list.push(pane);
+  }
+  const leadPaneByTabId = new Map();
+  for (const [tabId, list] of panesByTabId) {
+    leadPaneByTabId.set(tabId, list.find((p) => p.program?.agent) ?? list[0] ?? null);
+  }
+
+  const tabBySpaceAndId = new Map();
+  const tabsByExact = new Map();
+  const tabsByPrefix = new Map();
+  let tabOrder = 0;
+  for (const space of spaceList ?? []) {
+    if (!space) continue;
+    let spaceTabs = tabBySpaceAndId.get(space.id);
+    if (!spaceTabs) {
+      spaceTabs = new Map();
+      tabBySpaceAndId.set(space.id, spaceTabs);
+    }
+    for (const tab of space.tabs ?? []) {
+      if (!tab) continue;
+      if (tab.id !== undefined && !spaceTabs.has(tab.id)) spaceTabs.set(tab.id, tab);
+      const entry = { tab, spaceId: space.id, index: tabOrder++ };
+      const name = tab.name;
+      if (typeof name === "string" && name.length > 0) {
+        pushLiveIndex(tabsByExact, name, entry);
+        const token = livePrefixToken(name);
+        if (token !== name) pushLiveIndex(tabsByPrefix, token, entry);
+      }
+    }
+  }
+
+  const agentsByExact = new Map();
+  const agentsByPrefix = new Map();
+  let agentOrder = 0;
+  for (const agent of agentList ?? []) {
+    const entry = { agent, index: agentOrder++ };
+    const name = agent?.tab_name;
+    if (typeof name === "string" && name.length > 0) {
+      pushLiveIndex(agentsByExact, name, entry);
+      const token = livePrefixToken(name);
+      if (token !== name) pushLiveIndex(agentsByPrefix, token, entry);
+    }
+  }
+
+  return {
+    panesByTabId,
+    leadPaneByTabId,
+    tabBySpaceAndId,
+    tabsByExact,
+    tabsByPrefix,
+    agentsByExact,
+    agentsByPrefix,
+    termByAddr: termByAddr ?? null,
+  };
+}
+
+export function matchLiveTaskIndexed(task, liveIndex) {
+  if (!task || !liveIndex) return null;
+  const sameSpaceId = (sid) => !task.spaceId || sid === task.spaceId;
+  const taskId = typeof task.id === "string" ? task.id : "";
+  const taskTabName = typeof task.tabName === "string" ? task.tabName : "";
+
+  const agentPools = [];
+  if (taskTabName) agentPools.push(liveIndex.agentsByExact.get(taskTabName));
+  if (taskId) {
+    agentPools.push(liveIndex.agentsByExact.get(taskId));
+    agentPools.push(liveIndex.agentsByPrefix.get(taskId));
+  }
+  const agentHit = firstEarliestMatch(agentPools, (entry) => sameSpaceId(entry.agent.space));
+  if (agentHit) {
+    const ag = agentHit.agent;
+    const hostTab = liveIndex.tabBySpaceAndId.get(ag.space)?.get(ag.tab) ?? null;
+    return {
+      kind: "agent",
+      status: ag.status,
+      address: ag.address,
+      spaceId: ag.space,
+      tabId: ag.tab,
+      program: ag.program,
+      focused: Boolean(ag.focused),
+      tabName: ag.tab_name,
+      isAgent: true,
+      workingSince: hostTab?.working_since ?? null,
+      changedAt: hostTab?.changed_at ?? null,
+      since: typeof ag.since === "number" ? ag.since : null,
+    };
+  }
+
+  const tabPools = [];
+  if (taskTabName) tabPools.push(liveIndex.tabsByExact.get(taskTabName));
+  if (taskId) {
+    tabPools.push(liveIndex.tabsByExact.get(taskId));
+    tabPools.push(liveIndex.tabsByPrefix.get(taskId));
+  }
+  const tabHit = firstEarliestMatch(tabPools, (entry) => sameSpaceId(entry.spaceId));
+  if (!tabHit) return null;
+  const tab = tabHit.tab;
+  const leadPane = liveIndex.leadPaneByTabId.get(tab.id) ?? null;
+  const coreTerm = leadPane?.terminal ? liveIndex.termByAddr?.get(leadPane.terminal) : null;
+  const rawSt = leadPane?.status ?? (STATUS_META[coreTerm?.status] ? coreTerm.status : null) ?? tab.status ?? null;
+  return {
+    kind: "tab",
+    status: STATUS_META[rawSt] ? rawSt : null,
+    address: leadPane?.terminal ?? null,
+    spaceId: tabHit.spaceId,
+    tabId: tab.id,
+    program: leadPane?.program ?? null,
+    focused: Boolean(leadPane?.focused),
+    tabName: tab.name,
+    isAgent: Boolean(leadPane?.program?.agent),
+    workingSince: tab.working_since ?? null,
+    changedAt: tab.changed_at ?? null,
+  };
+}
+
+function matchLiveTaskLinear(task, agentList, paneList, termByAddr, spaceList) {
+  if (!task) return null;
   const prefix = `${task.id} `;
   const matchName = (name) => Boolean(name && ((task.tabName && name === task.tabName) || name === task.id || name.startsWith(prefix)));
   const sameSpace = (sid) => !task.spaceId || sid === task.spaceId;
@@ -302,25 +471,55 @@ export function matchLiveTask(task, agentList, paneList, termByAddr, spaceList) 
   return null;
 }
 
-// Safely closes a task's linked terminal tab without accidentally closing the last tab of a space.
-export function closeLinkedTerminal(task) {
-  if (!task) return false;
+// Combines agents(), panes(), and terminals() for immediate, honest runtime status.
+export function matchLiveTask(task, agentList, paneList, termByAddr, spaceList, liveIndex = null) {
+  if (liveIndex && task && typeof task.id === "string" && task.id.length > 0 && !task.id.includes(" ")) {
+    return matchLiveTaskIndexed(task, liveIndex);
+  }
+  return matchLiveTaskLinear(task, agentList, paneList, termByAddr, spaceList);
+}
+
+// Safely closes linked terminal tabs without accidentally closing the last tab of a space.
+export function closeLinkedTerminals(tasks) {
+  if (!Array.isArray(tasks) || tasks.length === 0) return 0;
   const spaceList = spaces();
   const paneList = panes();
   const agentList = agents();
   const termByAddr = new Map(terminals().map((tm) => [tm.address, tm]));
-  const live = matchLiveTask(task, agentList, paneList, termByAddr, spaceList);
-  if (!live?.tabId) return false;
-  const hostSpace = spaceList.find((s) => s.id === live.spaceId);
-  if (hostSpace && (hostSpace.tabs?.length ?? 0) <= 1) {
-    run("tab.new", { space: hostSpace.id, focus: true });
+  const liveIndex = buildLiveTaskIndex(agentList, paneList, termByAddr, spaceList);
+  const tabsBySpace = new Map();
+  for (const task of tasks) {
+    const live = matchLiveTask(task, agentList, paneList, termByAddr, spaceList, liveIndex);
+    if (!live?.tabId) continue;
+    let tabIds = tabsBySpace.get(live.spaceId);
+    if (!tabIds) {
+      tabIds = new Set();
+      tabsBySpace.set(live.spaceId, tabIds);
+    }
+    tabIds.add(live.tabId);
   }
-  run("tab.close", { id: live.tabId, confirmed: true });
-  return true;
+  let closed = 0;
+  for (const [spaceId, tabIds] of tabsBySpace) {
+    const hostSpace = spaceList.find((s) => s.id === spaceId);
+    if (hostSpace && tabIds.size >= (hostSpace.tabs?.length ?? 0)) {
+      try { run("tab.new", { space: hostSpace.id, focus: true }); } catch {}
+    }
+    for (const tabId of tabIds) {
+      try {
+        run("tab.close", { id: tabId, confirmed: true });
+        closed += 1;
+      } catch {}
+    }
+  }
+  return closed;
 }
 
-export function tabStatusOf(tab, paneList, termByAddr) {
-  const tabPanes = paneList.filter((p) => p.tab === tab.id);
+export function closeLinkedTerminal(task) {
+  return closeLinkedTerminals(task ? [task] : []) > 0;
+}
+
+export function tabStatusOf(tab, paneList, termByAddr, panesByTabId = null) {
+  const tabPanes = panesByTabId ? (panesByTabId.get(tab.id) ?? []) : paneList.filter((p) => p.tab === tab.id);
   let best = tab.status && STATUS_META[tab.status] ? tab.status : null;
   let bestRank = best ? STATUS_META[best].rank : 0;
   for (const p of tabPanes) {
@@ -814,9 +1013,9 @@ export function sheetPill(t, id, label, active, onClick, activeColor = null, opt
   const tooltipText = opts?.tooltip ? String(opts.tooltip) : "";
   const dotColor = opts?.dotColor ?? null;
   const activeHue = activeColor ?? t.accent;
-  const activeBg = withAlpha(activeHue, m.isDark ? 0.16 : 0.11, t.raised);
-  const activeHoverBg = withAlpha(activeHue, m.isDark ? 0.23 : 0.16, t.hover);
-  const activeRim = withAlpha(activeHue, m.isDark ? 0.34 : 0.28, activeHue);
+  const activeBg = active ? withAlpha(activeHue, m.isDark ? 0.16 : 0.11, t.raised) : null;
+  const activeHoverBg = active ? withAlpha(activeHue, m.isDark ? 0.23 : 0.16, t.hover) : null;
+  const activeRim = active ? withAlpha(activeHue, m.isDark ? 0.34 : 0.28, activeHue) : null;
   return h_flex()
     .id(id)
     .h(27)

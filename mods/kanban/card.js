@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, setShared } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, formatElapsedAge, resolveLiveElapsedSince } from "./store.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, formatElapsedAge, resolveLiveElapsedSince, truncateGraphemes } from "./store.js";
 import {
   TAG_KEY,
   STATUS_META,
@@ -12,7 +12,6 @@ import {
   readLayoutOptions,
   isSmoothMotion,
   executorLabel,
-  shortExecutorLabel,
   machineChip,
   closeLinkedTerminal,
   ghostIconBtn,
@@ -31,9 +30,16 @@ export function renderCard(
   showSpaceTag,
   compact = false,
   spaceById = null,
-  { multiActive = false, isChecked = false, colCards = [], activeTagKey = "" } = {},
+  {
+    multiActive = false,
+    isChecked = false,
+    colCards = [],
+    activeTagKey = "",
+    lang = getLang(),
+    smooth = isSmoothMotion(),
+    showBlockedPreview = readLayoutOptions().blocked_preview !== "off",
+  } = {},
 ) {
-  const lang = getLang();
   const m = surfaceOf(t);
   const colIdx = COLUMNS.findIndex((c) => c.key === task.column);
   const prio = PRIORITIES.find((p) => p.key === task.priority) ?? PRIORITIES[1];
@@ -44,7 +50,6 @@ export function renderCard(
   const isFocused = Boolean(live && (live.focused || (live.address && live.address === activeAddr)));
   const isSelected = view.selectedTaskId === task.id;
   const cardHighlighted = isChecked || isSelected || isFocused;
-  const smooth = isSmoothMotion();
   const isDoneCol = task.column === "done";
   const tags = Array.isArray(task.tags) ? task.tags : [];
   const maxVisibleTags = compact ? 2 : 3;
@@ -53,8 +58,8 @@ export function renderCard(
     (view.dragOverCol !== task.column || (view.dragOverTaskId && view.dragOverTaskId !== task.id));
   const isInsertBefore = Boolean(view.dragTaskId && view.dragTaskId !== task.id && view.dragOverTaskId === task.id);
 
-  const execName = shortExecutorLabel(task.role, view.executors, lang);
   const fullExecName = executorLabel(task.role, view.executors, lang);
+  const execName = truncateGraphemes(fullExecName, 14);
 
   const statusLabel = live
     ? isDoneCol
@@ -72,7 +77,7 @@ export function renderCard(
   const elapsedLabel = elapsedSince === null ? "" : formatElapsedAge(elapsedSince, Date.now(), lang);
   const machineName = spaceById?.get(task.spaceId)?.machine ?? "";
   const canPeek = !isDoneCol && live?.status === "blocked" && Boolean(live.address);
-  const whisper = canPeek && readLayoutOptions().blocked_preview !== "off" ? view.readCachedTail(live) : "";
+  const whisper = canPeek && showBlockedPreview ? view.readCachedTail(live) : "";
   const pillH = compact ? 20 : 23;
   const ghostSize = { size: compact ? 20 : 22, iconSize: compact ? 10.5 : 11 };
   const pillPx = (base) => (compact ? 7 : base);

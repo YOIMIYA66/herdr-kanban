@@ -30,8 +30,14 @@ export function renderHeader(view, t, cx) {
     filterTasks(view.store.tasks, { scope, activeSpaceId: active?.id ?? "", priority: "all", query: "" }),
     logicalWidth,
   );
+  const headerLayout = computeHeaderLayout(logicalWidth, {
+    lang,
+    hasSpaceBadge,
+    searchActive: view.searchFocused || Boolean(query),
+  });
   const totalTasksCount = view.store.tasks.length;
-  const searchMatchCount = trimmedQuery
+  const showSearchCount = Boolean(trimmedQuery) && headerLayout.searchWidth >= 140 && totalTasksCount > 0;
+  const searchMatchCount = showSearchCount
     ? filterTasks(view.store.tasks, {
         scope,
         activeSpaceId: active?.id ?? "",
@@ -40,11 +46,6 @@ export function renderHeader(view, t, cx) {
         query,
       }).length
     : totalTasksCount;
-  const headerLayout = computeHeaderLayout(logicalWidth, {
-    lang,
-    hasSpaceBadge,
-    searchActive: view.searchFocused || Boolean(query),
-  });
   let showUpdateDot = false;
   if (typeof updates === "function") {
     try {
@@ -233,7 +234,7 @@ export function renderHeader(view, t, cx) {
           if (!view.searchFocused) activeSearch?.focus?.();
         })
         .on_key_down((e, cx) => {
-          if (e.key !== "escape") return;
+          if (String(e.key ?? "").toLowerCase() !== "escape") return;
           if (query) {
             view.searchInputs?.en?.set_value("");
             view.searchInputs?.zh?.set_value("");
@@ -255,7 +256,7 @@ export function renderHeader(view, t, cx) {
             .min_w(0)
             .child(Input.new(activeSearch).h(22).text_size(11.5).text_color(t.foreground)),
         )
-        .when(Boolean(trimmedQuery) && headerLayout.searchWidth >= 140 && totalTasksCount > 0, (el) =>
+        .when(showSearchCount, (el) =>
           el.child(
             div()
               .id("kb-search-count")
@@ -957,14 +958,27 @@ export function renderTerminalsBar(view, t) {
   const totalTabs = allSpaces.reduce((acc, s) => acc + (s.tabs?.length ?? 0), 0);
   const paneList = panes();
   const termByAddr = new Map(terminals().map((tm) => [tm.address, tm]));
+  const panesByTabId = new Map();
+  for (const pane of paneList ?? []) {
+    if (!pane?.tab) continue;
+    let list = panesByTabId.get(pane.tab);
+    if (!list) {
+      list = [];
+      panesByTabId.set(pane.tab, list);
+    }
+    list.push(pane);
+  }
   const collapsed = view.isDockCollapsed();
   const blockedAgents = agents().filter((a) => a.status === "blocked");
 
   let urgentStatus = null;
   let urgentRank = 0;
+  const activeTabStatus = new Map();
   for (const s of allSpaces) {
     for (const tb of s.tabs ?? []) {
-      const { status } = tabStatusOf(tb, paneList, termByAddr);
+      const info = tabStatusOf(tb, paneList, termByAddr, panesByTabId);
+      if (s === active) activeTabStatus.set(tb.id, info);
+      const { status } = info;
       if (status && STATUS_META[status].rank > urgentRank) {
         urgentStatus = status;
         urgentRank = STATUS_META[status].rank;
@@ -1051,7 +1065,7 @@ export function renderTerminalsBar(view, t) {
           spaceTabs.length === 0
             ? [div().px(4).text_size(11.5).text_color(t.dim).flex_none().child(tr(lang, "dockEmpty"))]
             : spaceTabs.map((tb) => {
-                const { status, lead } = tabStatusOf(tb, paneList, termByAddr);
+                const { status, lead } = activeTabStatus.get(tb.id) ?? tabStatusOf(tb, paneList, termByAddr, panesByTabId);
                 const stMeta = status ? STATUS_META[status] : null;
                 const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.dim;
                 const label = formatTerminalTabLabel(tb, lead);

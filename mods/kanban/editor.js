@@ -111,10 +111,17 @@ export function renderEditor(view, t, cx) {
                   .child(tr(lang, "attachFilesBtn")),
                 `${tr(lang, "attachFilesPrompt")} · ${tr(lang, "editorDropHint")}`,
                 (_e, cx) => {
+                  if (view.pickingFiles) return;
+                  view.pickingFiles = true;
                   const prompt = tr(lang, "attachFilesPrompt");
                   cx.spawn(async (cx) => {
-                    const paths = await pickFiles({ prompt, multiple: true });
-                    view.attachPathsToEditor(paths, cx);
+                    try {
+                      const paths = await pickFiles({ prompt, multiple: true });
+                      if (!view.disposed) view.attachPathsToEditor(paths, cx);
+                    } catch {
+                    } finally {
+                      view.pickingFiles = false;
+                    }
                   });
                 },
                 { h: 22, px: 8 },

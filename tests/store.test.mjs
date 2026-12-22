@@ -78,6 +78,7 @@ import {
   resolveLiveElapsedSince,
   resolveEffectiveDensity,
   formatSpaceMark,
+  sliceGraphemes,
   truncateGraphemes,
   computeProgramInkColors,
 } from "../mods/kanban/store.js";
@@ -1855,4 +1856,238 @@ test("buildTerminalMenuItems mirrors Herdr pane menu actions, shortcuts, toggles
     keys,
   });
   assert.deepEqual(detached.map((i) => i.id), ["kb-tm-right-click"]);
+});
+
+test("sliceGraphemes, truncateGraphemes, and formatSpaceMark handle grapheme boundaries and fast paths", () => {
+  const family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+  const combining = "e\u0301";
+  const loneSurrogate = /[\uD800-\uDFFF]/u;
+
+  assert.equal(sliceGraphemes("abc", 5), "abc");
+  assert.equal(sliceGraphemes("abc", 3), "abc");
+  assert.equal(sliceGraphemes("abc", 2), "ab");
+  assert.equal(sliceGraphemes("abc", 0), "");
+  assert.equal(sliceGraphemes("abc", -4), "");
+  assert.equal(sliceGraphemes("", 4), "");
+  assert.equal(sliceGraphemes(null, 4), "");
+  assert.equal(sliceGraphemes(undefined, 4), "");
+  assert.equal(sliceGraphemes("🦊🦊", 2), "🦊🦊");
+
+  assert.equal(sliceGraphemes(`${family}abc`, 1), family);
+  assert.equal(sliceGraphemes(`${family}abc`, 2), `${family}a`);
+  assert.equal(sliceGraphemes(`${combining}x`, 1), combining);
+  assert.equal(sliceGraphemes("🦊x", 1, false), "🦊");
+  assert.equal(sliceGraphemes("🦊x", 2, false), "🦊x");
+
+  assert.equal(truncateGraphemes("abc", 3), "abc");
+  assert.equal(truncateGraphemes("abc", 10), "abc");
+  assert.equal(truncateGraphemes("abcd", 3), "ab…");
+  assert.equal(truncateGraphemes("", 4), "");
+  assert.equal(truncateGraphemes("   \n\t ", 4), "");
+  assert.equal(truncateGraphemes(family, 1), family);
+  assert.equal(truncateGraphemes(`${family}tail`, 1), `${family}…`);
+  assert.equal(truncateGraphemes(`${family}tail`, 5), `${family}tail`);
+  assert.equal(truncateGraphemes(`${combining}${combining}${combining}`, 2), `${combining}…`);
+  assert.equal(truncateGraphemes(`${combining}${combining}`, 2), `${combining}${combining}`);
+  assert.equal(truncateGraphemes("abcdef", 4, false), "abc…");
+
+  assert.equal(loneSurrogate.test(sliceGraphemes(`${family}tail`, 1)), false);
+  assert.equal(loneSurrogate.test(truncateGraphemes(`${family}tail`, 1)), false);
+
+  assert.equal(formatSpaceMark(`${combining}clair`), "E\u0301");
+  assert.equal(formatSpaceMark(`  ${family} crew`), family);
+});
+
+test("orderEligibleDependencies matches wouldCycle across graph shapes and preserves selected-first ordering", () => {
+  const compare = (tasks, editingId, selectedIds = []) => {
+    const selected = new Set(selectedIds);
+    const expected = tasks
+      .filter((task) => task.id !== editingId && !wouldCycle(tasks, editingId, task.id))
+      .map((task) => task.id);
+    const expectedOrdered = [
+      ...expected.filter((id) => selected.has(id)),
+      ...expected.filter((id) => !selected.has(id)),
+    ];
+    assert.deepEqual(
+      orderEligibleDependencies(tasks, editingId, selectedIds).map((task) => task.id),
+      expectedOrdered,
+      `editingId=${String(editingId)}`,
+    );
+  };
+
+  const chain = [
+    { id: "T-1", dependsOn: [] },
+    { id: "T-2", dependsOn: ["T-1"] },
+    { id: "T-3", dependsOn: ["T-2"] },
+    { id: "T-4", dependsOn: ["T-3"] },
+  ];
+  compare(chain, "T-1");
+  compare(chain, "T-2", ["T-1"]);
+  compare(chain, "T-4", ["T-2", "T-4", "T-1"]);
+
+  const diamond = [
+    { id: "T-1", dependsOn: [] },
+    { id: "T-2", dependsOn: ["T-1"] },
+    { id: "T-3", dependsOn: ["T-1"] },
+    { id: "T-4", dependsOn: ["T-2", "T-3"] },
+  ];
+  for (const id of ["T-1", "T-2", "T-3", "T-4"]) compare(diamond, id);
+  compare(diamond, "T-2", ["T-3", "T-1"]);
+
+  const cyclic = [
+    { id: "T-1", dependsOn: ["T-2"] },
+    { id: "T-2", dependsOn: ["T-1"] },
+    { id: "T-3", dependsOn: ["T-2"] },
+    { id: "T-4", dependsOn: [] },
+  ];
+  for (const id of ["T-1", "T-2", "T-3", "T-4"]) compare(cyclic, id, ["T-4", "T-1"]);
+
+  const disconnected = [
+    { id: "T-1", dependsOn: [] },
+    { id: "T-2", dependsOn: ["T-1"] },
+    { id: "T-3", dependsOn: [] },
+    { id: "T-4", dependsOn: ["T-3"] },
+    { id: "T-5", dependsOn: ["T-2", "T-4"] },
+  ];
+  for (const id of ["T-1", "T-2", "T-3", "T-4", "T-5"]) compare(disconnected, id, ["T-3", "T-1", "T-5"]);
+
+  for (const editingId of [null, undefined, ""]) {
+    compare(disconnected, editingId, ["T-4", "T-2"]);
+  }
+
+  assert.deepEqual(
+    orderEligibleDependencies(diamond, "T-4", ["T-3", "T-1"]).map((task) => task.id),
+    ["T-1", "T-3", "T-2"],
+  );
+  assert.deepEqual(
+    orderEligibleDependencies(diamond, "T-4", ["T-2"]).map((task) => task.id),
+    ["T-2", "T-1", "T-3"],
+  );
+});
+
+test("normalizeStore keeps the first task per ID across tasks and archived and sanitizes after dedupe", () => {
+  const dupInTasks = normalizeStore({
+    nextSeq: 1,
+    tasks: [
+      { id: "T-1", title: "First active" },
+      { id: "T-2", title: "Second active" },
+      { id: "T-1", title: "Duplicate active" },
+    ],
+  });
+  assert.deepEqual(
+    dupInTasks.tasks.map((t) => [t.id, t.title]),
+    [
+      ["T-1", "First active"],
+      ["T-2", "Second active"],
+    ],
+  );
+  assert.equal(dupInTasks.nextSeq, 3);
+
+  const dupInArchived = normalizeStore({
+    archived: [
+      { id: "T-5", title: "First archived", column: "done" },
+      { id: "T-5", title: "Duplicate archived", column: "done" },
+      { id: "T-6", title: "Other archived", column: "done" },
+    ],
+  });
+  assert.deepEqual(
+    dupInArchived.archived.map((t) => [t.id, t.title]),
+    [
+      ["T-5", "First archived"],
+      ["T-6", "Other archived"],
+    ],
+  );
+  assert.equal(dupInArchived.nextSeq, 7);
+
+  const acrossLists = normalizeStore({
+    tasks: [{ id: "T-1", title: "Active wins" }],
+    archived: [
+      { id: "T-1", title: "Archived collision", column: "done" },
+      { id: "T-2", title: "Archived kept", column: "done" },
+    ],
+  });
+  assert.deepEqual(acrossLists.tasks.map((t) => [t.id, t.title]), [["T-1", "Active wins"]]);
+  assert.deepEqual(acrossLists.archived.map((t) => [t.id, t.title]), [["T-2", "Archived kept"]]);
+  assert.equal(acrossLists.nextSeq, 3);
+
+  const sanitized = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "First", dependsOn: ["T-2"] },
+      { id: "T-2", title: "First two", dependsOn: ["T-1"] },
+      { id: "T-2", title: "Duplicate two", dependsOn: [] },
+      { id: "T-3", title: "Third", dependsOn: ["T-404"] },
+    ],
+  });
+  assert.deepEqual(sanitized.tasks.map((t) => t.id), ["T-1", "T-2", "T-3"]);
+  assert.deepEqual(sanitized.tasks.map((t) => t.title), ["First", "First two", "Third"]);
+  assert.deepEqual(sanitized.tasks.map((t) => t.dependsOn), [["T-2"], [], []]);
+});
+
+test("moveOrReorderTask treats dropping a card before its immediate same-column successor as a no-op", () => {
+  const store = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "A", column: "todo", updatedAt: 100 },
+      { id: "T-4", title: "Other column", column: "in_progress", updatedAt: 100 },
+      { id: "T-2", title: "B", column: "todo", updatedAt: 100 },
+      { id: "T-5", title: "Also other", column: "done", updatedAt: 100 },
+      { id: "T-3", title: "C", column: "todo", updatedAt: 100 },
+    ],
+  });
+  const before = store.tasks.map((t) => [t.id, t.updatedAt]);
+  const res = moveOrReorderTask(store, "T-1", "todo", "T-2", 999);
+  assert.deepEqual(res, { changed: false, blocked: [] });
+  assert.deepEqual(store.tasks.map((t) => [t.id, t.updatedAt]), before);
+  assert.deepEqual(store.tasks.map((t) => t.id), ["T-1", "T-4", "T-2", "T-5", "T-3"]);
+
+  const mid = moveOrReorderTask(store, "T-2", "todo", "T-3", 999);
+  assert.deepEqual(mid, { changed: false, blocked: [] });
+  assert.deepEqual(store.tasks.map((t) => [t.id, t.updatedAt]), before);
+});
+
+test("moveOrReorderTask reorders before a later same-column card with interleaved columns", () => {
+  const store = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "A", column: "todo", updatedAt: 100 },
+      { id: "T-4", title: "Other column", column: "in_progress", updatedAt: 100 },
+      { id: "T-2", title: "B", column: "todo", updatedAt: 100 },
+      { id: "T-5", title: "Done", column: "done", updatedAt: 100 },
+      { id: "T-3", title: "C", column: "todo", updatedAt: 100 },
+    ],
+  });
+  const res = moveOrReorderTask(store, "T-1", "todo", "T-3", 555);
+  assert.deepEqual(res, { changed: true, blocked: [] });
+  assert.deepEqual(
+    store.tasks.filter((t) => t.column === "todo").map((t) => t.id),
+    ["T-2", "T-1", "T-3"],
+  );
+  assert.equal(store.tasks.find((t) => t.id === "T-1").updatedAt, 555);
+  assert.equal(store.tasks.find((t) => t.id === "T-2").updatedAt, 100);
+});
+
+test("moveOrReorderTask supports opt-in same-column appendToEnd without no-op timestamp churn", () => {
+  const store = normalizeStore({
+    tasks: [
+      { id: "T-1", title: "A", column: "todo", updatedAt: 10 },
+      { id: "T-2", title: "B", column: "todo", updatedAt: 10 },
+      { id: "T-3", title: "C", column: "todo", updatedAt: 10 },
+    ],
+  });
+  const t1 = store.tasks.find((t) => t.id === "T-1");
+
+  const legacy = moveOrReorderTask(store, "T-1", "todo", null, 400);
+  assert.deepEqual(legacy, { changed: false, blocked: [] });
+  assert.equal(t1.updatedAt, 10);
+  const explicitFalse = moveOrReorderTask(store, "T-1", "todo", null, 400, { appendToEnd: false });
+  assert.deepEqual(explicitFalse, { changed: false, blocked: [] });
+  assert.equal(t1.updatedAt, 10);
+
+  const moved = moveOrReorderTask(store, "T-1", "todo", null, 500, { appendToEnd: true });
+  assert.deepEqual(moved, { changed: true, blocked: [] });
+  assert.deepEqual(store.tasks.map((t) => t.id), ["T-2", "T-3", "T-1"]);
+  assert.equal(t1.updatedAt, 500);
+
+  const alreadyLast = moveOrReorderTask(store, "T-1", "todo", null, 700, { appendToEnd: true });
+  assert.deepEqual(alreadyLast, { changed: false, blocked: [] });
+  assert.equal(t1.updatedAt, 500);
+  assert.deepEqual(store.tasks.map((t) => t.id), ["T-2", "T-3", "T-1"]);
 });
