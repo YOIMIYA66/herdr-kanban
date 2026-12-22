@@ -2,7 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea } from "gpui-base";
 import { agents, spaces, panes, terminals, props, settings, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, MAX_TASK_TAGS, MAX_TASK_SUBTASKS, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList, getBuiltinTemplates, summarizeSubtasks } from "./store.js";
+import { COLUMNS, PRIORITIES, MAX_TASK_TAGS, MAX_TASK_SUBTASKS, orderEligibleDependencies, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList, getBuiltinTemplates, summarizeSubtasks } from "./store.js";
+import { truncateGraphemes } from "./layout-math.js";
 import { getLang, isSmoothMotion, executorLabel, matchLiveTask, segmented, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, renderHorizontalSpringStrip, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderEditor(view, t, cx) {

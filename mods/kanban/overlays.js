@@ -2,7 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, keys, window, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr, trCount } from "./i18n.js";
-import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask, buildTerminalMenuItems, summarizeSubtasks } from "./store.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, toggleArchiveTagQuery, stepQuickLookTask, buildTerminalMenuItems, summarizeSubtasks } from "./store.js";
+import { CARD_MENU_ROW_HEIGHT, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, normalizeNavKey, truncateGraphemes } from "./layout-math.js";
 import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderCardMenu(view, t) {

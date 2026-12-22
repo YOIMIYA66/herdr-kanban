@@ -33,9 +33,11 @@ import {
   isColumnSortedByPriority,
   computeColumnSelectionState,
   shouldShowFilterStrip,
+} from "./store.js";
+import {
   normalizeHeaderWidth,
   computeBatchBarLayout,
-} from "./store.js";
+} from "./layout-math.js";
 import {
   SCOPE_KEY,
   PRIO_KEY,

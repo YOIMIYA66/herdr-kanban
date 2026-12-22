@@ -2,7 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, setShared } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, formatElapsedAge, resolveLiveElapsedSince, truncateGraphemes, summarizeSubtasks } from "./store.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, formatElapsedAge, resolveLiveElapsedSince, summarizeSubtasks } from "./store.js";
+import { truncateGraphemes } from "./layout-math.js";
 import {
   TAG_KEY,
   STATUS_META,

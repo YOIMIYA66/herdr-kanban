@@ -44,16 +44,8 @@ import {
   hasExceededDragDeadzone,
   resolveEffectiveDensity,
   buildNewMenuChoices,
-  computeNewMenuLayout,
   countOpenTasksBySpace,
-  computeSpacePickerLayout,
-  SPACE_PICKER_ROW_HEIGHT,
-  SPACE_PICKER_ROW_GAP,
-  SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
-  computeRowRevealScrollY,
   pickDefaultReviewer,
-  computeCardMenuWidth,
-  computeCardMenuHeight,
   normalizeTags,
   normalizeSubtasks,
   normalizeTemplates,
@@ -62,9 +54,19 @@ import {
   isTaskVisibleUnderFilters,
   resolveEditorCreateDefaults,
   buildTerminalMenuItems,
+} from "./store.js";
+import {
+  computeNewMenuLayout,
+  computeSpacePickerLayout,
+  SPACE_PICKER_ROW_HEIGHT,
+  SPACE_PICKER_ROW_GAP,
+  SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
+  computeRowRevealScrollY,
+  computeCardMenuWidth,
+  computeCardMenuHeight,
   CARD_MENU_ROW_HEIGHT,
   CARD_MENU_PADDING_Y,
-} from "./store.js";
+} from "./layout-math.js";
 import {
   REV_KEY,
   SELF_FP_KEY,
