@@ -394,7 +394,7 @@ export function renderEditor(view, t, cx) {
                   cx.notify();
                 }),
               )
-              .child(div().text_size(10.5).text_color(t.dim).child(tr(lang, "unlinkTip"))),
+              .child(div().flex_1().min_w(0).text_size(10.5).text_color(t.dim).child(tr(lang, "unlinkTip"))),
           ),
         )
         .when(view.unlinkRequested, (el) =>

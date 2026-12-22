@@ -501,7 +501,11 @@ export function renderBoard(view, t, cx) {
                               .bg(m.wellBg)
                               .border(1)
                               .border_color(view.quickAddFocused ? m.accentFocusRing : m.inputBorder)
-                              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                              .cursor_text()
+                              .on_mouse_down("left", (_e, cx) => {
+                                cx.stop_propagation();
+                                if (!view.quickAddFocused) view.activeQuickAddInput()?.focus?.();
+                              })
                               .on_key_down((e, cx) => {
                                 const key = String(e.key ?? "").toLowerCase();
                                 if (key === "escape") {
@@ -765,6 +769,7 @@ export function renderBoard(view, t, cx) {
     .children(
       renderBoardBottomBars(view, t, {
         lang,
+        zoom,
         smooth,
         allTasks,
         filtered,

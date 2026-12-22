@@ -459,7 +459,7 @@ export function renderArchive(view, t, cx) {
       }
     })
     .size_full()
-    .p(18)
+    .p(20)
     .gap(10)
     .bg(m.popoverBg)
     .text_color(t.foreground)
@@ -635,8 +635,12 @@ export function renderHandoff(view, t, cx) {
     .id("kanban-handoff")
     .track_focus(view.handle)
     .on_key_down((e, cx) => {
-      if (e.key === "escape") {
+      const key = String(e.key ?? "").toLowerCase();
+      if (key === "escape") {
         closeOverlay(p.overlay);
+        cx.stop_propagation();
+      } else if ((e.modifiers?.control || e.modifiers?.platform) && key === "enter" && canStart) {
+        view.startHandoff(cx);
         cx.stop_propagation();
       }
     })
@@ -769,6 +773,9 @@ export function renderQuickLook(view, t, cx) {
       } else if (!mod && !e.modifiers?.alt && (key === "right" || key === "]" || ch === "]")) {
         stepQuickLook(1, cx);
         cx.stop_propagation();
+      } else if (key === "enter" && task && !isDoneCol) {
+        view.runOrFocusTask?.(cx, task, live, unmet, p.overlay);
+        cx.stop_propagation();
       } else if (key === "e" && task) {
         view.skipBoardRefocusOnClose = true;
         close();
@@ -784,7 +791,7 @@ export function renderQuickLook(view, t, cx) {
       }
     })
     .size_full()
-    .p(16)
+    .p(20)
     .gap(10)
     .bg(m.popoverBg)
     .text_color(t.foreground)
@@ -864,7 +871,7 @@ export function renderQuickLook(view, t, cx) {
         )
         .child(sheetEscBtn(t, "kb-ql-close", close)),
     )
-    .when(!task, (el) => el.child(div().flex_1().items_center().justify_center().text_size(12).text_color(t.dim).child(tr(lang, "qlTaskMissing"))))
+    .when(!task, (el) => el.child(div().flex().flex_1().items_center().justify_center().text_size(12).text_color(t.dim).child(tr(lang, "qlTaskMissing"))))
     .when(Boolean(task), (el) =>
       el
         .child(div().flex_none().text_size(16).font_semibold().text_color(t.foreground).child(task.title))
@@ -942,8 +949,11 @@ export function renderQuickLook(view, t, cx) {
                 .child(
                   h_flex()
                     .flex_none()
+                    .pt(12)
+                    .pb(4)
+                    .gap(8)
                     .items_center()
-                    .child(div().flex_1().child(sheetSectionLabel(t, tr(lang, "qlLiveTerminal"))))
+                    .child(div().flex_1().text_size(11.5).font_medium().text_color(t.muted).child(tr(lang, "qlLiveTerminal")))
                     .child(action("kb-ql-refresh", "↻", (_e, cx) => { view.load?.(cx); cx.notify(); }, "ghost", tr(lang, "qlRefreshTerminal"))),
                 )
                 .when(tail === null, (terminal) => terminal.child(div().flex_none().text_size(11).text_color(t.dim).child(tr(lang, "qlTerminalDetached"))))
@@ -1297,6 +1307,9 @@ export function renderRenamePane(view, t) {
       const key = String(e.key ?? "").toLowerCase();
       if (key === "escape") {
         close();
+        cx.stop_propagation();
+      } else if ((e.modifiers?.control || e.modifiers?.platform) && key === "enter") {
+        view.submitRenamePane?.();
         cx.stop_propagation();
       }
     })

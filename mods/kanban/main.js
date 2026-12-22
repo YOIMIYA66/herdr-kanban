@@ -60,6 +60,9 @@ import {
   isTaskVisibleUnderFilters,
   resolveEditorCreateDefaults,
   planCloseAction,
+  buildTerminalMenuItems,
+  CARD_MENU_ROW_HEIGHT,
+  CARD_MENU_PADDING_Y,
 } from "./store.js";
 import {
   REV_KEY,
@@ -512,6 +515,7 @@ export default class Kanban extends View {
       this.boardHandle = cx.focus_handle();
       this.selectedTaskId = null;
       this.tagBarScroll = createHorizontalScrollState();
+      this.unlinkedAgentsScroll = createHorizontalScrollState();
       this.selectedIds = new Set();
       this.selectMode = false;
       this.selectionAnchorId = null;
@@ -674,6 +678,7 @@ export default class Kanban extends View {
     disposeSpringScrollState(this.spaceScroll);
     disposeSpringScrollState(this.dockTabsScroll);
     disposeSpringScrollState(this.tagBarScroll);
+    disposeSpringScrollState(this.unlinkedAgentsScroll);
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
@@ -1379,6 +1384,26 @@ export default class Kanban extends View {
       return;
     }
     if (plan.command?.name) run(plan.command.name, plan.command.args ?? {});
+  }
+
+  openTerminalMenu(paneId, terminalAddr = null) {
+    if (!paneId && !terminalAddr) return;
+    const target = { pane: paneId ?? "", terminal: terminalAddr ?? "" };
+    const items = buildTerminalMenuItems({ target, panes: panes(), terminals: terminals() });
+    if (items.length === 0) return;
+    const dividers = items.filter((item) => item.dividerBefore).length;
+    const height = items.length * CARD_MENU_ROW_HEIGHT + dividers * 9 + CARD_MENU_PADDING_Y * 2;
+    openOverlay({
+      mod: "kanban",
+      kind: "popup",
+      at: "pointer",
+      width: 232,
+      height,
+      props: {
+        tab: "pane",
+        target,
+      },
+    });
   }
 
   openRenamePane(paneId, currentValue = "") {

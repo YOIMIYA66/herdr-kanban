@@ -129,6 +129,7 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
       newMenuScrollState: { y: 0, viewportH: 227, kind: "wheel", active: false, railHovered: false, drag: null },
       dockTabsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
       tagBarScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+      unlinkedAgentsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
       executorsFailed: false,
       executorsLoading: false,
       cardMenuCursor: -1,
@@ -1074,6 +1075,13 @@ test("terminal right-click menu resolves terminal-menu role, localizes ZH/EN lab
     // Closing terminal-menu never steals focus back to the board
     menuView.close();
     assert.equal(sharedState.has("kanban.focusBoard"), false);
+
+    // Pane header right-click opens terminal-menu sized exactly to its item count with zero dead space
+    menuView.openTerminalMenu("p-1", "t-1");
+    const tmOverlay = overlays.at(-1);
+    assert.equal(tmOverlay.width, 232);
+    assert.equal(tmOverlay.height, 6 * 31 + 9 + 10);
+    assert.deepEqual(tmOverlay.props, { tab: "pane", target: { pane: "p-1", terminal: "t-1" } });
   } finally {
     deregister();
     delete globalThis[runtimeKey];

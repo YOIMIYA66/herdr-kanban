@@ -196,6 +196,10 @@ export function renderCard(
         .on_mouse_down("right", (_e, cx) => {
           cx.stop_propagation();
           view.clearDragState();
+          if (view.selectedTaskId !== task.id) {
+            view.selectedTaskId = task.id;
+            cx.notify();
+          }
           view.openCardMenu(task, live, unmet, isChecked);
         })
         .on_mouse_move((e, cx) => {
@@ -356,7 +360,16 @@ export function renderCard(
               .gap(5)
               .items_center()
               .child(dot(t.blocked, 5))
-              .child(div().flex_1().min_w(0).text_size(10.5).text_color(t.blocked).truncate().tooltip(blockedText).child(blockedText)),
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .text_size(10.5)
+                  .text_color(t.blocked)
+                  .truncate()
+                  .when(blockedText.length > 26, (tip) => tip.tooltip(blockedText))
+                  .child(blockedText),
+              ),
           );
         })
         .when(
@@ -376,7 +389,7 @@ export function renderCard(
                       .text_size(11)
                       .text_color(t.dim)
                       .truncate()
-                      .tooltip(task.description)
+                      .when(task.description.length > 36, (tip) => tip.tooltip(task.description))
                       .child(task.description.replace(/\s+/g, " ")),
                   ),
                 )

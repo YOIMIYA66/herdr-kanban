@@ -1056,6 +1056,21 @@ export function renderTerminalsBar(view, t) {
                 const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.dim;
                 const label = formatTerminalTabLabel(tb, lead);
                 const isSelected = Boolean(tb.active);
+                const closeThisTab = () => {
+                  const tabIds = new Set(spaceTabs.map((item) => item.id));
+                  const tabPanes = paneList.filter((item) => item.tab === tb.id);
+                  const spacePanes = paneList.filter((item) => tabIds.has(item.tab));
+                  const plan = planCloseAction({
+                    kind: "tab",
+                    space: active,
+                    tab: { ...tb, name: label },
+                    spaceTabs,
+                    tabPanes,
+                    spacePanes,
+                  });
+                  if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan, { skipBoardRefocus: true });
+                  else if (plan?.command?.name) run(plan.command.name, plan.command.args ?? {});
+                };
 
                 return h_flex()
                   .id(`kb-dock-tab-${tb.id}`)
@@ -1078,6 +1093,10 @@ export function renderTerminalsBar(view, t) {
                     s.bg(status === "blocked" ? m.dangerTintHover : isSelected ? m.thumbBg : m.controlHover),
                   )
                   .active((s) => s.opacity(0.80))
+                  .on_mouse_down("middle", (_e, cx) => {
+                    cx.stop_propagation();
+                    closeThisTab();
+                  })
                   .on_click(() => {
                     view.expandDock();
                     run("tab.select", { id: tb.id });
@@ -1085,7 +1104,8 @@ export function renderTerminalsBar(view, t) {
                   .when(status === "working", (el) =>
                     el.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(750)),
                   )
-                  .when(status !== "working", (el) => el.child(dot(stColor, 6)))
+                  .when(status === "blocked", (el) => el.child(breathingDot(t.blocked, 6, smooth)))
+                  .when(status !== "working" && status !== "blocked", (el) => el.child(dot(stColor, 6)))
                   .child(icon(lead?.program, 12, isSelected ? t.foreground : t.muted))
                   .child(
                     div()
@@ -1109,21 +1129,7 @@ export function renderTerminalsBar(view, t) {
                       .tooltip(tr(lang, "dockCloseTabTip"))
                       .hover((s) => s.bg(m.dangerTint).text_color(m.danger))
                       .on_mouse_down("left", stop)
-                      .on_click(() => {
-                        const tabIds = new Set(spaceTabs.map((item) => item.id));
-                        const tabPanes = paneList.filter((item) => item.tab === tb.id);
-                        const spacePanes = paneList.filter((item) => tabIds.has(item.tab));
-                        const plan = planCloseAction({
-                          kind: "tab",
-                          space: active,
-                          tab: { ...tb, name: label },
-                          spaceTabs,
-                          tabPanes,
-                          spacePanes,
-                        });
-                        if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan, { skipBoardRefocus: true });
-                        else if (plan?.command?.name) run(plan.command.name, plan.command.args ?? {});
-                      })
+                      .on_click(closeThisTab)
                       .child(svg("mods/workspace-chrome/x.svg").size(10)),
                   );
               }),
@@ -1277,9 +1283,29 @@ export function renderPaneHeader(view, t) {
       view.paneHovered = hovered;
       cx.notify();
     })
+    .on_mouse_down("left", (e, cx) => {
+      if (e.click_count >= 2 && p?.pane) {
+        cx.stop_propagation();
+        view.openRenamePane?.(p.pane, p.name ?? "");
+      }
+    })
+    .on_mouse_down("right", (_e, cx) => {
+      if (!p?.pane) return;
+      cx.stop_propagation();
+      view.openTerminalMenu?.(p.pane, p.terminal ?? null);
+    })
     .on_click(() => p?.pane && run("pane.focus", { pane: p.pane }))
     .child(icon(p?.program, 13, p?.focused || bg ? pt.foreground : pt.dim))
-    .child(div().max_w(220).text_size(11.5).font_medium().text_color(pt.foreground).truncate().tooltip(paneTitle).child(paneTitle))
+    .child(
+      div()
+        .max_w(220)
+        .text_size(11.5)
+        .font_medium()
+        .text_color(pt.foreground)
+        .truncate()
+        .when(paneTitle.length > 18, (el) => el.tooltip(paneTitle))
+        .child(paneTitle),
+    )
     .child(
       div()
         .flex_1()

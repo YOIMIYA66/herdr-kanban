@@ -10,6 +10,7 @@ import {
   QUERY_KEY,
   STATUS_META,
   dot,
+  breathingDot,
   ghostIconBtn,
   cardPillBtn,
   tagPill,
@@ -336,6 +337,7 @@ export function renderBoardBottomBars(
   t,
   {
     lang,
+    zoom = 1,
     smooth,
     allTasks,
     filtered,
@@ -371,40 +373,40 @@ export function renderBoardBottomBars(
         .border_color(m.divider)
         .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(tr(lang, "otherAgentsLabel")))
         .child(
-          h_flex()
-            .flex_1()
-            .min_w(0)
-            .gap(6)
-            .overflow_x_scrollbar()
-            .mode("hover")
-            .children(
-              unlinkedAgents.map((a) => {
-                const st = STATUS_META[a.status];
-                const stColor = st ? (t[st.token] ?? t.dim) : t.dim;
-                const isBlocked = a.status === "blocked";
-                return h_flex()
-                  .id(`kb-unlinked-${a.address}`)
-                  .h(22)
-                  .px(8.5)
-                  .gap(5)
-                  .flex_none()
-                  .items_center()
-                  .rounded(7)
-                  .bg(isBlocked ? m.dangerTint : m.controlBg)
-                  .when(isBlocked, (el) => el.border(1).border_color(m.dangerRim))
-                  .cursor_pointer()
-                  .hover((s) => s.bg(isBlocked ? m.dangerTintHover : m.controlHover))
-                  .active((s) => s.opacity(0.76))
-                  .on_click(() => {
-                    view.expandDock();
-                    run("agent.focus", { terminal: a.address });
-                  })
-                  .tooltip(`${a.tab_name} · ${a.space_name}`)
-                  .child(dot(stColor, 6))
-                  .child(div().max_w(160).text_size(11).text_color(t.foreground).truncate().child(a.tab_name))
-                  .child(div().max_w(100).text_size(10).text_color(t.dim).truncate().child(a.space_name));
-              }),
-            ),
+          renderHorizontalSpringStrip(view, t, view.unlinkedAgentsScroll, {
+            idPrefix: "kb-unlinked-agents",
+            zoom,
+            smooth,
+            height: 24,
+            gap: 6,
+            children: unlinkedAgents.map((a) => {
+              const st = STATUS_META[a.status];
+              const stColor = st ? (t[st.token] ?? t.dim) : t.dim;
+              const isBlocked = a.status === "blocked";
+              return h_flex()
+                .id(`kb-unlinked-${a.address}`)
+                .h(22)
+                .px(8.5)
+                .gap(5)
+                .flex_none()
+                .items_center()
+                .rounded(7)
+                .bg(isBlocked ? m.dangerTint : m.controlBg)
+                .when(isBlocked, (el) => el.border(1).border_color(m.dangerRim))
+                .cursor_pointer()
+                .hover((s) => s.bg(isBlocked ? m.dangerTintHover : m.controlHover))
+                .active((s) => s.opacity(0.76))
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click(() => {
+                  view.expandDock();
+                  run("agent.focus", { terminal: a.address });
+                })
+                .tooltip(`${a.tab_name} · ${a.space_name}`)
+                .child(isBlocked ? breathingDot(t.blocked, 6, smooth) : dot(stColor, 6))
+                .child(div().max_w(160).text_size(11).text_color(t.foreground).truncate().child(a.tab_name))
+                .child(div().max_w(100).text_size(10).text_color(t.dim).truncate().child(a.space_name));
+            }),
+          }),
         ),
     );
   }
