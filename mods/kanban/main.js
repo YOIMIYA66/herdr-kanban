@@ -47,6 +47,10 @@ import {
   computeNewMenuLayout,
   countOpenTasksBySpace,
   computeSpacePickerLayout,
+  SPACE_PICKER_ROW_HEIGHT,
+  SPACE_PICKER_ROW_GAP,
+  SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
+  computeRowRevealScrollY,
   pickDefaultReviewer,
   computeCardMenuHeight,
   normalizeTags,
@@ -92,6 +96,9 @@ import {
   cachedExecutors,
   readStore,
   mutateStore,
+  createSpringScrollState,
+  createHorizontalScrollState,
+  disposeSpringScrollState,
 } from "./ui.js";
 import { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } from "./chrome.js";
 import { renderEditor, renderAiPlanner } from "./editor.js";
@@ -136,7 +143,10 @@ export default class Kanban extends View {
     this.clearSearchTimer = null;
     this.clearingSearchInputs = false;
     if (this.role === "pane") this.paneHovered = false;
-    if (this.role === "terminals" && !checking()) setShared(NEW_MENU_OPEN_KEY, null);
+    if (this.role === "terminals") {
+      this.dockTabsScroll = createHorizontalScrollState();
+      if (!checking()) setShared(NEW_MENU_OPEN_KEY, null);
+    }
 
     if (this.role === "header") {
       this.headerRawWidth = 0;
@@ -171,7 +181,7 @@ export default class Kanban extends View {
       this.handle.focus();
       this.confirmDelete = false;
       this.menuBusy = false;
-      this.cardMenuCursor = 0;
+      this.cardMenuCursor = -1;
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
         cx.timer.after(0, (cx) => {
@@ -244,9 +254,28 @@ export default class Kanban extends View {
     }
 
     if (this.role === "space-picker") {
-      const activeIdx = spaces().findIndex((s) => s.active);
+      const p = props() ?? {};
+      const allSpaces = spaces();
+      const activeIdx = allSpaces.findIndex((s) => s.active);
       this.spaceCursor = activeIdx >= 0 ? activeIdx : 0;
       this.spaceKeyNav = false;
+      this.spaceScroll = createSpringScrollState();
+      if (activeIdx > 0 && allSpaces.length > 6) {
+        const fallbackSpec = computeSpacePickerLayout({ spaceCount: allSpaces.length });
+        const cardH = Number(p.cardHeight) || fallbackSpec.cardHeight;
+        const viewportH = Math.max(SPACE_PICKER_ROW_HEIGHT, cardH - SPACE_PICKER_VIEWPORT_CHROME_OFFSET);
+        const contentH = allSpaces.length * SPACE_PICKER_ROW_HEIGHT + (allSpaces.length - 1) * SPACE_PICKER_ROW_GAP + 4;
+        this.spaceScroll.y = computeRowRevealScrollY({
+          scrollY: 0,
+          maxScroll: Math.max(0, contentH - viewportH),
+          rowIndex: activeIdx,
+          rowHeight: SPACE_PICKER_ROW_HEIGHT,
+          rowGap: SPACE_PICKER_ROW_GAP,
+          topPad: 2,
+          viewportHeight: viewportH,
+          edgeMargin: 6,
+        });
+      }
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
         cx.timer.after(0, (cx) => {
@@ -266,16 +295,7 @@ export default class Kanban extends View {
       this.executors = Array.isArray(p.executors) && p.executors.length > 0 ? p.executors : cachedExecutors(activeMachine);
       this.executorsFailed = false;
       this.newMenuCursor = -1;
-      this.newMenuScrollY = 0;
-      this.newMenuViewportH = 0;
-      this.newMenuScrollKind = "wheel";
-      this.newMenuScrollActive = false;
-      this.newMenuRailHovered = false;
-      this.newMenuThumbDrag = null;
-      this.newMenuLastWheelAt = 0;
-      this.newMenuLastWheelDir = 0;
-      this.newMenuWheelStreak = 0;
-      this.newMenuScrollIdleTimer = null;
+      this.newMenuScrollState = createSpringScrollState();
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
         cx.timer.after(0, (cx) => {
@@ -463,7 +483,7 @@ export default class Kanban extends View {
       this.boardRawWidth = 0;
       this.boardHandle = cx.focus_handle();
       this.selectedTaskId = null;
-      this.hoveredCardId = null;
+      this.tagBarScroll = createHorizontalScrollState();
       this.selectedIds = new Set();
       this.selectMode = false;
       this.selectionAnchorId = null;
@@ -622,9 +642,10 @@ export default class Kanban extends View {
       try { h.release(); } catch {}
     }
     this.colScrollHandles = null;
-    try { this.newMenuScrollIdleTimer?.cancel?.(); } catch {}
-    this.newMenuScrollIdleTimer = null;
-    this.newMenuThumbDrag = null;
+    disposeSpringScrollState(this.newMenuScrollState);
+    disposeSpringScrollState(this.spaceScroll);
+    disposeSpringScrollState(this.dockTabsScroll);
+    disposeSpringScrollState(this.tagBarScroll);
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;

@@ -1316,6 +1316,15 @@ export function formatHerdrShortcut(rawKeys, isMac = false) {
     .join(", ");
 }
 
+export function normalizeNavKey(rawKey) {
+  const key = String(rawKey ?? "").toLowerCase();
+  if (key === "arrowup") return "up";
+  if (key === "arrowdown") return "down";
+  if (key === "arrowleft") return "left";
+  if (key === "arrowright") return "right";
+  return key;
+}
+
 export const NEW_MENU_MAX_UNSCROLLED_AGENTS = 6;
 export const NEW_MENU_FIXED_CHROME_HEIGHT = 191;
 export const NEW_MENU_VIEWPORT_CHROME_OFFSET = 187;
@@ -1405,6 +1414,49 @@ export function applySmoothWheelDelta({
     lastWheelAt: now,
     lastWheelDir: dir,
     streak: 0,
+  };
+}
+
+export function applyHorizontalWheelDelta({
+  scrollX = 0,
+  maxScroll = 0,
+  deltaX = 0,
+  deltaY = 0,
+  deltaLinesX = null,
+  deltaLinesY = null,
+  now = 0,
+  lastWheelAt = 0,
+  lastWheelDir = 0,
+  streak = 0,
+} = {}) {
+  const hasLinesX = typeof deltaLinesX === "number" && Number.isFinite(deltaLinesX) && deltaLinesX !== 0;
+  const hasLinesY = typeof deltaLinesY === "number" && Number.isFinite(deltaLinesY) && deltaLinesY !== 0;
+  const activeLines = hasLinesX ? deltaLinesX : hasLinesY ? deltaLinesY : null;
+  const activeDelta =
+    activeLines !== null
+      ? 0
+      : typeof deltaX === "number" && Number.isFinite(deltaX) && deltaX !== 0
+        ? deltaX
+        : typeof deltaY === "number" && Number.isFinite(deltaY)
+          ? deltaY
+          : 0;
+  const res = applySmoothWheelDelta({
+    scrollY: scrollX,
+    maxScroll,
+    deltaY: activeDelta,
+    deltaLinesY: activeLines,
+    now,
+    lastWheelAt,
+    lastWheelDir,
+    streak,
+  });
+  return {
+    scrollX: res.scrollY,
+    changed: res.changed,
+    inputKind: res.inputKind,
+    lastWheelAt: res.lastWheelAt,
+    lastWheelDir: res.lastWheelDir,
+    streak: res.streak,
   };
 }
 
@@ -1555,19 +1607,29 @@ export function countOpenTasksBySpace(tasks) {
   return counts;
 }
 
+export const SPACE_PICKER_MAX_UNSCROLLED_ROWS = 6;
+export const SPACE_PICKER_ROW_HEIGHT = 32;
+export const SPACE_PICKER_ROW_GAP = 2;
+export const SPACE_PICKER_VIEWPORT_CHROME_OFFSET = 117;
+export const SPACE_PICKER_FIXED_CHROME_HEIGHT = 121;
+
 export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macInset = 14, zoom = 1 } = {}) {
   const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const safeInset = typeof macInset === "number" && Number.isFinite(macInset) && macInset >= 0 ? macInset : 14;
-  const cardWidth = 256;
+  const cardWidth = 272;
   const padX = 8;
   const padTop = 2;
   const padBottom = 16;
   const gapY = 5;
 
-  const rows = Math.max(1, Math.min(6, Math.max(0, Math.floor(Number(spaceCount) || 0))));
-  const listHeight = rows * 32 + Math.max(0, rows - 1) * 2;
-  // border(2) + padding(12) + heading(22) + list + divider(9) + actions(62) + gaps(6) + rounding(2)
-  const cardHeight = 2 + 12 + 22 + listHeight + 9 + 62 + 6 + 2;
+  const totalRows = Math.max(1, Math.floor(Number(spaceCount) || 0));
+  const scrollable = totalRows > SPACE_PICKER_MAX_UNSCROLLED_ROWS;
+  const listHeight = scrollable
+    ? SPACE_PICKER_MAX_UNSCROLLED_ROWS * SPACE_PICKER_ROW_HEIGHT +
+      (SPACE_PICKER_MAX_UNSCROLLED_ROWS - 1) * SPACE_PICKER_ROW_GAP +
+      16
+    : totalRows * SPACE_PICKER_ROW_HEIGHT + Math.max(0, totalRows - 1) * SPACE_PICKER_ROW_GAP;
+  const cardHeight = SPACE_PICKER_FIXED_CHROME_HEIGHT + listHeight;
 
   const hasBounds =
     bounds &&
@@ -1584,6 +1646,7 @@ export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macIns
 
   return {
     at: { x: overlayX, y: overlayY },
+    scrollable,
     cardWidth,
     cardHeight,
     padLeft,

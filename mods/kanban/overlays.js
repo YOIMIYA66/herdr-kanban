@@ -2,8 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
-import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
+import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
@@ -79,13 +79,7 @@ export function renderCardMenu(view, t) {
       .cursor_pointer()
       .when(Boolean(r.tooltipText), (el) => el.tooltip(r.tooltipText))
       .hover((s) => s.bg(t.hover).text_color(r.color === t.muted ? t.foreground : r.color))
-      .active((s) => s.bg(t.selected))
-      .on_hover((hovered, cx) => {
-        if (hovered && view.cardMenuCursor !== idx) {
-          view.cardMenuCursor = idx;
-          cx.notify();
-        }
-      })
+      .active((s) => s.bg(t.selected).opacity(0.85))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((e, cx) => r.onClick(e, cx))
       .when(Boolean(r.iconPath), (el) => el.child(svg(r.iconPath).size(13).text_color(r.color).flex_none()))
@@ -191,7 +185,8 @@ export function renderCardMenu(view, t) {
     t.blocked,
   );
 
-  const cursor = rows.length > 0 ? Math.max(0, Math.min(rows.length - 1, view.cardMenuCursor ?? 0)) : -1;
+  const storedCursor = typeof view.cardMenuCursor === "number" ? view.cardMenuCursor : -1;
+  const cursor = rows.length > 0 && storedCursor >= 0 && storedCursor < rows.length ? storedCursor : -1;
   const invokeRow = (idx, cx) => {
     const r = rows[idx];
     if (!r) return;
@@ -203,22 +198,23 @@ export function renderCardMenu(view, t) {
     .track_focus(view.handle)
     .on_mouse_down("left", () => closeOverlay(p.overlay))
     .on_key_down((e, cx) => {
-      if (e.key === "escape") {
+      const key = normalizeNavKey(e.key);
+      if (key === "escape") {
         closeOverlay(p.overlay);
         cx.stop_propagation();
         return;
       }
       if (rows.length === 0) return;
-      if (e.key === "down" || e.key === "j") {
-        view.cardMenuCursor = (cursor + 1) % rows.length;
+      if (key === "down" || key === "j") {
+        view.cardMenuCursor = cursor >= 0 ? (cursor + 1) % rows.length : 0;
         cx.notify();
         cx.stop_propagation();
-      } else if (e.key === "up" || e.key === "k") {
-        view.cardMenuCursor = (cursor - 1 + rows.length) % rows.length;
+      } else if (key === "up" || key === "k") {
+        view.cardMenuCursor = cursor >= 0 ? (cursor - 1 + rows.length) % rows.length : rows.length - 1;
         cx.notify();
         cx.stop_propagation();
-      } else if (e.key === "enter") {
-        invokeRow(cursor, cx);
+      } else if (key === "enter") {
+        invokeRow(cursor >= 0 ? cursor : 0, cx);
         cx.stop_propagation();
       }
     })
@@ -421,13 +417,11 @@ export function renderArchive(view, t, cx) {
         ),
     )
     .child(
-      v_flex()
-        .flex_1()
-        .min_h(0)
-        .overflow_y_scrollbar()
-        .pr(3)
-        .gap(7)
-        .when(filtered.length === 0, (el) =>
+      scrollableSection(
+        "kb-archive-scroll",
+        v_flex()
+          .gap(7)
+          .when(filtered.length === 0, (el) =>
           el.child(div().p(18).rounded(9).bg(t.background).border(1).border_color(t.border).text_size(11.5).text_color(t.dim).child(tr(lang, archived.length === 0 ? "archiveEmpty" : "archiveNoMatches"))),
         )
         .children(filtered.map((task) =>
@@ -501,6 +495,8 @@ export function renderArchive(view, t, cx) {
                 .child(cardPillBtn(t, `kb-archive-delete-${task.id}`, "×", tr(lang, "archiveDeleteTip", { id: task.id }), (_e, cx) => view.deleteArchiveTask(cx, task.id), { kind: "blocked", h: 23, px: 8 })),
             ),
         )),
+        { gutter: 12 },
+      ),
     )
     .when(archived.length > 0, (el) =>
       el.child(
@@ -542,12 +538,10 @@ export function renderHandoff(view, t, cx) {
         .child(sheetEscBtn(t, "kb-handoff-esc", () => closeOverlay(p.overlay))),
     )
     .child(
-      v_flex()
-        .flex_1()
-        .min_h(0)
-        .overflow_y_scrollbar()
-        .pr(3)
-        .child(div().text_size(12).font_semibold().child(task ? `${task.id} · ${task.title}` : ""))
+      scrollableSection(
+        "kb-handoff-scroll",
+        v_flex()
+          .child(div().text_size(12).font_semibold().child(task ? `${task.id} · ${task.title}` : ""))
         .child(div().pt(5).text_size(11).text_color(t.dim).child(tr(lang, "handoffBody", { id: task?.id ?? "" })))
         .child(sheetSectionLabel(t, tr(lang, "handoffReviewer")))
         .child(
@@ -582,6 +576,8 @@ export function renderHandoff(view, t, cx) {
             .text_size(12)
             .text_color(t.foreground),
         ),
+        { gutter: 12 },
+      ),
     )
     .child(
       h_flex()
@@ -641,20 +637,20 @@ export function renderQuickLook(view, t, cx) {
     .id("kanban-quick-look")
     .track_focus(view.handle)
     .on_key_down((e, cx) => {
-      const key = String(e.key ?? "").toLowerCase();
+      const key = normalizeNavKey(e.key);
       const ch = String(e.key_char ?? "");
       const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
       if (key === "escape" || key === "space" || key === " " || ch === " ") {
         close();
         cx.stop_propagation();
-      } else if ((key === "backspace" || (e.modifiers?.alt && key === "arrowleft")) && view.qlHistory.length > 0) {
+      } else if ((key === "backspace" || (e.modifiers?.alt && key === "left")) && view.qlHistory.length > 0) {
         view.qlTaskId = view.qlHistory.pop() ?? view.qlTaskId;
         cx.notify();
         cx.stop_propagation();
-      } else if (!mod && !e.modifiers?.alt && (key === "arrowleft" || key === "[" || ch === "[")) {
+      } else if (!mod && !e.modifiers?.alt && (key === "left" || key === "[" || ch === "[")) {
         stepQuickLook(-1, cx);
         cx.stop_propagation();
-      } else if (!mod && !e.modifiers?.alt && (key === "arrowright" || key === "]" || ch === "]")) {
+      } else if (!mod && !e.modifiers?.alt && (key === "right" || key === "]" || ch === "]")) {
         stepQuickLook(1, cx);
         cx.stop_propagation();
       } else if (key === "e" && task) {
@@ -786,13 +782,11 @@ export function renderQuickLook(view, t, cx) {
           );
         })
         .child(
-          v_flex()
-            .flex_1()
-            .min_h(0)
-            .overflow_y_scrollbar()
-            .pr(3)
-            .gap(8)
-            .child(sheetSectionLabel(t, tr(lang, "qlPrompt")))
+          scrollableSection(
+            "kb-ql-scroll",
+            v_flex()
+              .gap(8)
+              .child(sheetSectionLabel(t, tr(lang, "qlPrompt")))
             .when(Boolean(task.description.trim()), (section) =>
               section.child(
                 div()
@@ -858,6 +852,8 @@ export function renderQuickLook(view, t, cx) {
                   ),
                 ),
             ),
+            { gutter: 12 },
+          ),
         )
         .child(
           h_flex()
@@ -996,12 +992,12 @@ export function renderShortcuts(view, t) {
         .child(sheetEscBtn(t, "kb-shortcuts-esc", () => closeOverlay(p.overlay))),
     )
     .child(
-      v_flex()
-        .flex_1()
-        .min_h(0)
-        .overflow_y_scrollbar()
-        .pr(4)
-        .gap(8)
-        .children(groups.map((item) => group(item.titleKey, item.rows))),
+      scrollableSection(
+        "kb-shortcuts-scroll",
+        v_flex()
+          .gap(8)
+          .children(groups.map((item) => group(item.titleKey, item.rows))),
+        { gutter: 12 },
+      ),
     );
 }

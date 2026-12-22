@@ -1,8 +1,8 @@
 import { div, svg, image } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex, Scrollbar } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, window, layout, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify, layoutOptions, terminalRows } from "herdr";
 import { tr } from "./i18n.js";
-import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry } from "./store.js";
+import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta } from "./store.js";
 
 export const REV_KEY = "kanban.rev";
 export const SELF_FP_KEY = "kanban.selfFp";
@@ -389,8 +389,8 @@ export function segmented(t, id, items, opts = {}) {
               .opacity(activeIdx >= 0 ? 1 : 0)
               .when(smooth, (el) =>
                 el
-                  .spring("left", { response: 185, damping: 0.94 })
-                  .spring("width", { response: 185, damping: 0.94 }),
+                  .spring("left", { response: 150, damping: 1 })
+                  .spring("width", { response: 150, damping: 1 }),
               ),
             ...items.map((it) =>
               h_flex()
@@ -483,6 +483,7 @@ export function headerBtn(t, id, iconPath, label, tooltipText, onClick, opts = {
 export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
   const stop = (_e, cx) => cx.stop_propagation();
   const disabled = Boolean(opts.disabled);
+  const active = Boolean(opts.active);
   return h_flex()
     .id(id)
     .size(opts.size ?? 24)
@@ -490,13 +491,14 @@ export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
     .items_center()
     .justify_center()
     .rounded(6)
-    .text_color(opts.color ?? t.dim)
+    .when(active && !disabled, (el) => el.bg(t.raised))
+    .text_color(active && !disabled ? (opts.color ?? t.accent) : (opts.color ?? t.dim))
     .tooltip(tooltipText)
     .when(disabled, (el) => el.opacity(opts.disabledOpacity ?? 0.34))
     .when(!disabled, (el) =>
       el
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(opts.hoverColor ?? t.foreground))
+        .hover((s) => s.bg(active ? t.raised : t.hover).text_color(opts.hoverColor ?? (active ? t.accent : t.foreground)))
         .active((s) => s.opacity(0.76))
         .on_click(onClick),
     )
@@ -747,4 +749,410 @@ export function sheetFooterBtn(t, id, label, kind, onClick, tooltipText = "") {
         .on_click(onClick),
     )
     .child(label);
+}
+
+// Decoupled hover-mode vertical scrollbar with breathing-room gutter for dialogs and board columns.
+export function scrollableSection(
+  id,
+  contentEl,
+  { gutter = 12, mode = "hover", top = 4, bottom = 4, right = 0, scrollHandle = null } = {},
+) {
+  return div()
+    .relative()
+    .flex_1()
+    .min_h(0)
+    .child(
+      contentEl
+        .id(id)
+        .size_full()
+        .overflow_y_scroll()
+        .pr(gutter)
+        .when(Boolean(scrollHandle), (el) => el.track_scroll(scrollHandle)),
+    )
+    .child(
+      Scrollbar.vertical(id)
+        .mode(mode)
+        .absolute()
+        .top(top)
+        .bottom(bottom)
+        .left(0)
+        .right(right),
+    );
+}
+
+export function createSpringScrollState() {
+  return {
+    y: 0,
+    viewportH: 0,
+    kind: "wheel",
+    active: false,
+    railHovered: false,
+    drag: null,
+    lastWheelAt: 0,
+    lastWheelDir: 0,
+    streak: 0,
+    idleTimer: null,
+  };
+}
+
+export function createHorizontalScrollState() {
+  return {
+    x: 0,
+    viewportW: 0,
+    contentW: 0,
+    kind: "wheel",
+    active: false,
+    lastWheelAt: 0,
+    lastWheelDir: 0,
+    streak: 0,
+    idleTimer: null,
+  };
+}
+
+export function disposeSpringScrollState(state) {
+  if (!state) return;
+  try { state.idleTimer?.cancel?.(); } catch {}
+  state.idleTimer = null;
+  if ("drag" in state) state.drag = null;
+}
+
+export function pulseSpringScrollActivity(view, state, cx, delayMs = 560) {
+  if (!state) return;
+  state.active = true;
+  try { state.idleTimer?.cancel?.(); } catch {}
+  state.idleTimer =
+    cx?.timer?.after?.(delayMs, (cx) => {
+      if (!view?.disposed) {
+        state.active = false;
+        state.idleTimer = null;
+        cx.notify();
+      }
+    }) ?? null;
+}
+
+export function handleSpringThumbMove(e, cx, state, zoom = 1) {
+  const drag = state?.drag;
+  if (!drag) return false;
+  if (e.pressed_button !== "left") {
+    state.drag = null;
+    cx.notify();
+    return true;
+  }
+  if (drag.thumbTravel <= 0 || drag.maxScroll <= 0) return true;
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const deltaLogical = (Number(e.position?.y ?? drag.startY) - drag.startY) / safeZoom;
+  const nextY = Math.max(0, Math.min(drag.maxScroll, drag.startScrollY + (deltaLogical / drag.thumbTravel) * drag.maxScroll));
+  if (Math.abs(nextY - (state.y ?? 0)) >= 0.5) {
+    state.y = Math.round(nextY);
+    state.kind = "drag";
+    cx.notify();
+  }
+  return true;
+}
+
+export function handleSpringThumbUp(view, cx, state) {
+  if (!state?.drag) return false;
+  state.drag = null;
+  pulseSpringScrollActivity(view, state, cx);
+  cx.notify();
+  return true;
+}
+
+// Native GPUI GPU-spring vertical smooth scroll with slim floating pill scrollbar and breathing gutter.
+export function renderSpringScrollViewport(
+  view,
+  t,
+  state,
+  { idPrefix, zoom = 1, smooth = true, contentHeight = 0, fallbackViewportHeight = 120, rowGap = 2, children = [], extraChild = null },
+) {
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const viewportHeight = state?.viewportH > 0 ? state.viewportH : fallbackViewportHeight;
+  const metrics = computeSmoothScrollMetrics({
+    contentHeight,
+    viewportHeight,
+    scrollY: state?.y ?? 0,
+    trackPadding: 6,
+    minThumbHeight: 30,
+  });
+  const isScrollable = metrics.scrollable;
+  const scrollY = metrics.scrollY;
+  const scrollInputKind = state?.kind ?? "wheel";
+  const scrollSpringResponse =
+    scrollInputKind === "touch" ? 60 : scrollInputKind === "key" ? 145 : 175;
+  const useScrollSpring = smooth && isScrollable && scrollInputKind !== "drag";
+  const thumbHot = Boolean(state?.active || state?.railHovered || state?.drag);
+
+  const track = v_flex()
+    .id(`${idPrefix}-track`)
+    .absolute()
+    .left(0)
+    .right(0)
+    .top(-scrollY)
+    .py(2)
+    .when(isScrollable, (el) => el.pr(18))
+    .when(useScrollSpring, (el) =>
+      el.spring("top", { response: scrollSpringResponse, damping: 1, epsilon: 0.25 }),
+    )
+    .gap(rowGap)
+    .children(children)
+    .when(Boolean(extraChild), (el) => el.child(extraChild));
+
+  return {
+    metrics,
+    viewportHeight,
+    element: div()
+      .id(`${idPrefix}-viewport`)
+      .relative()
+      .flex_1()
+      .min_h(0)
+      .overflow_hidden()
+      .on_size_change((size, cx) => {
+        if (!state) return;
+        const logicalH = Math.round((Number(size?.height) || 0) / safeZoom);
+        if (logicalH > 0 && Math.abs(logicalH - (state.viewportH ?? 0)) >= 1) {
+          state.viewportH = logicalH;
+          const nextMax = Math.max(0, Math.round(contentHeight - logicalH));
+          if ((state.y ?? 0) > nextMax) state.y = nextMax;
+          cx.notify();
+        }
+      })
+      .when(isScrollable, (el) =>
+        el.on_scroll_wheel((e, cx) => {
+          if (!state) return;
+          const res = applySmoothWheelDelta({
+            scrollY,
+            maxScroll: metrics.maxScroll,
+            deltaY: e?.delta?.y ?? 0,
+            deltaLinesY: e?.delta_lines?.y ?? null,
+            now: Date.now(),
+            lastWheelAt: state.lastWheelAt ?? 0,
+            lastWheelDir: state.lastWheelDir ?? 0,
+            streak: state.streak ?? 0,
+          });
+          state.lastWheelAt = res.lastWheelAt;
+          state.lastWheelDir = res.lastWheelDir;
+          state.streak = res.streak;
+          state.kind = res.inputKind;
+          if (res.changed) {
+            state.y = res.scrollY;
+            pulseSpringScrollActivity(view, state, cx);
+            cx.notify();
+          }
+          cx.stop_propagation();
+        }),
+      )
+      .child(track)
+      .when(isScrollable, (el) =>
+        el
+          .child(
+            div()
+              .id(`${idPrefix}-top-hairline`)
+              .absolute()
+              .top(0)
+              .left(6)
+              .right(18)
+              .h(1)
+              .bg(t.border)
+              .opacity(metrics.canScrollUp ? 0.65 : 0)
+              .when(smooth, (bar) => bar.transition("opacity", { duration: 120, easing: "ease-out" })),
+          )
+          .child(
+            div()
+              .id(`${idPrefix}-scroll-rail`)
+              .absolute()
+              .top(6)
+              .bottom(6)
+              .right(1)
+              .w(12)
+              .cursor_pointer()
+              .on_hover((hovered, cx) => {
+                if (!state) return;
+                if (Boolean(state.railHovered) !== hovered) {
+                  state.railHovered = hovered;
+                  cx.notify();
+                }
+              })
+              .on_mouse_down("left", (e, cx) => {
+                cx.stop_propagation();
+                if (!state) return;
+                const localY = Number(e?.local_position?.y ?? 0) / safeZoom;
+                const inThumb =
+                  localY >= metrics.thumbTop - 4 &&
+                  localY <= metrics.thumbTop + metrics.thumbHeight + 4;
+                let nextScrollY = scrollY;
+                if (!inThumb && metrics.thumbTravel > 0) {
+                  const targetThumbTop = Math.max(
+                    0,
+                    Math.min(metrics.thumbTravel, localY - metrics.thumbHeight / 2),
+                  );
+                  nextScrollY = Math.round((targetThumbTop / metrics.thumbTravel) * metrics.maxScroll);
+                  state.y = nextScrollY;
+                  state.kind = "key";
+                }
+                state.drag = {
+                  startY: Number(e?.position?.y ?? 0),
+                  startScrollY: nextScrollY,
+                  thumbTravel: metrics.thumbTravel,
+                  maxScroll: metrics.maxScroll,
+                };
+                cx.notify();
+              })
+              .child(
+                div()
+                  .id(`${idPrefix}-scroll-thumb`)
+                  .absolute()
+                  .left(thumbHot ? 3 : 4)
+                  .top(metrics.thumbTop)
+                  .w(thumbHot ? 5 : 4)
+                  .h(metrics.thumbHeight)
+                  .rounded(4)
+                  .bg(thumbHot ? t.muted : t.dim)
+                  .opacity(thumbHot ? 0.78 : 0.34)
+                  .when(useScrollSpring, (thumb) =>
+                    thumb.spring("top", { response: scrollSpringResponse, damping: 1, epsilon: 0.25 }),
+                  )
+                  .when(smooth, (thumb) =>
+                    thumb
+                      .transition("opacity", { duration: 180, easing: "ease-out" })
+                      .transition("left", { duration: 120, easing: "ease-out" })
+                      .transition("width", { duration: 120, easing: "ease-out" }),
+                  ),
+              ),
+          ),
+      ),
+  };
+}
+
+// Native GPUI horizontal spring strip accepting vertical Windows mouse wheel for tabs and tag bars.
+export function renderHorizontalSpringStrip(
+  view,
+  t,
+  state,
+  { idPrefix, zoom = 1, smooth = true, height = 28, gap = 5, children = [] },
+) {
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const metrics = computeSmoothScrollMetrics({
+    contentHeight: state?.contentW ?? 0,
+    viewportHeight: state?.viewportW ?? 0,
+    scrollY: state?.x ?? 0,
+    trackPadding: 4,
+    minThumbHeight: 24,
+  });
+  const isScrollable = metrics.scrollable;
+  const scrollX = metrics.scrollY;
+  const springResponse = state?.kind === "touch" ? 60 : 165;
+  const hot = Boolean(state?.active);
+
+  return div()
+    .id(`${idPrefix}-vp`)
+    .relative()
+    .flex_1()
+    .min_w(0)
+    .h(height)
+    .overflow_hidden()
+    .on_size_change((size, cx) => {
+      if (!state) return;
+      const logicalW = Math.round((Number(size?.width) || 0) / safeZoom);
+      if (logicalW > 0 && Math.abs(logicalW - (state.viewportW ?? 0)) >= 1) {
+        state.viewportW = logicalW;
+        const nextMax = Math.max(0, Math.round((state.contentW ?? 0) - logicalW));
+        if ((state.x ?? 0) > nextMax) state.x = nextMax;
+        cx.notify();
+      }
+    })
+    .when(isScrollable, (el) =>
+      el.on_scroll_wheel((e, cx) => {
+        if (!state) return;
+        const res = applyHorizontalWheelDelta({
+          scrollX,
+          maxScroll: metrics.maxScroll,
+          deltaX: e?.delta?.x ?? 0,
+          deltaY: e?.delta?.y ?? 0,
+          deltaLinesX: e?.delta_lines?.x ?? null,
+          deltaLinesY: e?.delta_lines?.y ?? null,
+          now: Date.now(),
+          lastWheelAt: state.lastWheelAt ?? 0,
+          lastWheelDir: state.lastWheelDir ?? 0,
+          streak: state.streak ?? 0,
+        });
+        state.lastWheelAt = res.lastWheelAt;
+        state.lastWheelDir = res.lastWheelDir;
+        state.streak = res.streak;
+        state.kind = res.inputKind;
+        if (res.changed) {
+          state.x = res.scrollX;
+          pulseSpringScrollActivity(view, state, cx, 520);
+          cx.notify();
+        }
+        cx.stop_propagation();
+      }),
+    )
+    .child(
+      h_flex()
+        .id(`${idPrefix}-track`)
+        .absolute()
+        .top(0)
+        .bottom(0)
+        .left(-scrollX)
+        .items_center()
+        .gap(gap)
+        .on_size_change((size, cx) => {
+          if (!state) return;
+          const logicalW = Math.round((Number(size?.width) || 0) / safeZoom);
+          if (Math.abs(logicalW - (state.contentW ?? 0)) >= 1) {
+            state.contentW = logicalW;
+            const nextMax = Math.max(0, Math.round(logicalW - (state.viewportW ?? 0)));
+            if ((state.x ?? 0) > nextMax) state.x = nextMax;
+            cx.notify();
+          }
+        })
+        .when(smooth && isScrollable, (el) =>
+          el.spring("left", { response: springResponse, damping: 1, epsilon: 0.25 }),
+        )
+        .children(children),
+    )
+    .when(isScrollable, (el) =>
+      el
+        .child(
+          div()
+            .id(`${idPrefix}-left-edge`)
+            .absolute()
+            .left(0)
+            .top(3)
+            .bottom(3)
+            .w(1)
+            .bg(t.border)
+            .opacity(metrics.canScrollUp ? 0.7 : 0)
+            .when(smooth, (edge) => edge.transition("opacity", { duration: 120, easing: "ease-out" })),
+        )
+        .child(
+          div()
+            .id(`${idPrefix}-right-edge`)
+            .absolute()
+            .right(0)
+            .top(3)
+            .bottom(3)
+            .w(1)
+            .bg(t.border)
+            .opacity(metrics.canScrollDown ? 0.7 : 0)
+            .when(smooth, (edge) => edge.transition("opacity", { duration: 120, easing: "ease-out" })),
+        )
+        .child(
+          div()
+            .id(`${idPrefix}-h-thumb`)
+            .absolute()
+            .bottom(0)
+            .left(4 + metrics.thumbTop)
+            .w(metrics.thumbHeight)
+            .h(2)
+            .rounded(2)
+            .bg(hot ? t.muted : t.dim)
+            .opacity(hot ? 0.72 : 0.26)
+            .when(smooth, (bar) =>
+              bar
+                .spring("left", { response: springResponse, damping: 1, epsilon: 0.25 })
+                .transition("opacity", { duration: 180, easing: "ease-out" }),
+            ),
+        ),
+    );
 }

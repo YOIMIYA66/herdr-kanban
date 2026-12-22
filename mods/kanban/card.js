@@ -41,7 +41,6 @@ export function renderCard(
   const stColor = stMeta ? (t[stMeta.token] ?? t.dim) : t.accent;
   const isFocused = Boolean(live && (live.focused || (live.address && live.address === activeAddr)));
   const isSelected = view.selectedTaskId === task.id;
-  const isHovered = view.hoveredCardId === task.id;
   const cardHighlighted = isChecked || isSelected || isFocused;
   const smooth = isSmoothMotion();
   const isDoneCol = task.column === "done";
@@ -131,7 +130,6 @@ export function renderCard(
         .when(view.dragTaskId === task.id, (el) => el.cursor_grabbing())
         .when(isDragging, (el) => el.opacity(0.42))
         .when(cardHighlighted, (el) => el.shadow_xs())
-        .when(!cardHighlighted && isHovered, (el) => el.shadow_2xs())
         .hover((s) =>
           s
             .border_color(
@@ -147,13 +145,6 @@ export function renderCard(
             )
             .bg(isChecked ? t.selected : t.raised),
         )
-        .on_hover((hovered, cx) => {
-          const next = hovered ? task.id : view.hoveredCardId === task.id ? null : view.hoveredCardId;
-          if (next !== view.hoveredCardId) {
-            view.hoveredCardId = next;
-            cx.notify();
-          }
-        })
         .on_mouse_down("left", (e, cx) => {
           const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
           const shift = Boolean(e.modifiers?.shift);
@@ -271,7 +262,16 @@ export function renderCard(
                   .when(isDoneCol || (live?.status !== "working" && live?.status !== "blocked"), (s) =>
                     s.child(dot(statusBadgeColor, 6)),
                   )
-                  .child(div().min_w(0).text_size(10.5).font_medium().text_color(statusBadgeColor).truncate().tooltip(statusLabel).child(statusLabel))
+                  .child(
+                    div()
+                      .min_w(0)
+                      .text_size(10.5)
+                      .font_medium()
+                      .text_color(statusBadgeColor)
+                      .truncate()
+                      .when(statusLabel.length > 14, (s) => s.tooltip(statusLabel))
+                      .child(statusLabel),
+                  )
                   .when(Boolean(elapsedLabel), (s) =>
                     s.child(div().text_size(10).text_color(t.dim).flex_none().child(`· ${elapsedLabel}`)),
                   ),
@@ -292,7 +292,7 @@ export function renderCard(
                 .font_semibold()
                 .text_color(isDoneCol ? t.muted : t.foreground)
                 .truncate()
-                .tooltip(task.title)
+                .when(task.title.length > 22, (el) => el.tooltip(task.title))
                 .child(task.title),
             ),
         )
@@ -410,8 +410,8 @@ export function renderCard(
                 .gap(1)
                 .flex_none()
                 .items_center()
-                .opacity(isHovered || isSelected ? 1 : 0.68)
-                .when(smooth, (el) => el.spring("opacity", { response: 150, damping: 1 }))
+                .opacity(isSelected ? 1 : 0.78)
+                .hover((s) => s.opacity(1))
                 .when(colIdx > 0 && !isDoneCol, (el) =>
                   el.child(
                     ghostIconBtn(

@@ -46,6 +46,7 @@ import {
   normalizeWorkspaceMode,
   normalizeDensity,
   normalizeMotionMode,
+  normalizeNavKey,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
   NEW_MENU_MAX_UNSCROLLED_AGENTS,
@@ -54,8 +55,14 @@ import {
   computeNewMenuLayout,
   computeSmoothScrollMetrics,
   applySmoothWheelDelta,
+  applyHorizontalWheelDelta,
   computeRowRevealScrollY,
   countOpenTasksBySpace,
+  SPACE_PICKER_MAX_UNSCROLLED_ROWS,
+  SPACE_PICKER_ROW_HEIGHT,
+  SPACE_PICKER_ROW_GAP,
+  SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
+  SPACE_PICKER_FIXED_CHROME_HEIGHT,
   computeSpacePickerLayout,
   computeCompletionProgress,
   formatElapsedAge,
@@ -932,6 +939,12 @@ test("computeProgramInkColors chooses readable dynamic ink and rejects malformed
 });
 
 test("computeSpacePickerLayout anchors flush under trigger bounds and scales across zoom levels", () => {
+  assert.equal(SPACE_PICKER_MAX_UNSCROLLED_ROWS, 6);
+  assert.equal(SPACE_PICKER_ROW_HEIGHT, 32);
+  assert.equal(SPACE_PICKER_ROW_GAP, 2);
+  assert.equal(SPACE_PICKER_VIEWPORT_CHROME_OFFSET, 117);
+  assert.equal(SPACE_PICKER_FIXED_CHROME_HEIGHT, 121);
+
   const fromBounds = computeSpacePickerLayout({
     spaceCount: 2,
     bounds: { x: 47, y: 15, width: 120, height: 35 },
@@ -942,20 +955,30 @@ test("computeSpacePickerLayout anchors flush under trigger bounds and scales acr
   assert.equal(fromBounds.padLeft, 8);
   // Trigger bottom is 50; gapY(5) - padTop(2) = 3 * 1.25 = 3.75 -> 54
   assert.equal(fromBounds.at.y, 54);
-  assert.equal(fromBounds.cardWidth, 256);
-  assert.equal(fromBounds.cardHeight, 181);
-  assert.equal(fromBounds.overlayWidth, 272);
-  assert.equal(fromBounds.overlayHeight, 199);
+  assert.equal(fromBounds.cardWidth, 272);
+  assert.equal(fromBounds.cardHeight, 187);
+  assert.equal(fromBounds.overlayWidth, 288);
+  assert.equal(fromBounds.overlayHeight, 205);
+  assert.equal(fromBounds.scrollable, false);
 
   const fallback = computeSpacePickerLayout({ spaceCount: 1, macInset: 14, zoom: 1 });
   assert.equal(fallback.at.x, 30);
   assert.equal(fallback.at.y, 43);
-  assert.equal(fallback.cardHeight, 147);
+  assert.equal(fallback.cardHeight, 153);
+  assert.equal(fallback.scrollable, false);
 
   const macFallback = computeSpacePickerLayout({ spaceCount: 10, macInset: 80, zoom: 1 });
   assert.equal(macFallback.at.x, 96);
-  // Capped at 6 visible rows so large space lists scroll cleanly
-  assert.equal(macFallback.cardHeight, 317);
+  // Capped at 6 visible rows with a 16px seventh-row peek so large space lists scroll cleanly
+  assert.equal(macFallback.cardHeight, 339);
+  assert.equal(macFallback.scrollable, true);
+
+  const atThreshold = computeSpacePickerLayout({ spaceCount: 6 });
+  assert.equal(atThreshold.scrollable, false);
+  assert.equal(atThreshold.cardHeight, 121 + 6 * 32 + 5 * 2);
+  const pastThreshold = computeSpacePickerLayout({ spaceCount: 7 });
+  assert.equal(pastThreshold.scrollable, true);
+  assert.equal(pastThreshold.cardHeight, 339);
 
   const nearLeftEdge = computeSpacePickerLayout({
     spaceCount: 1,
@@ -1164,6 +1187,120 @@ test("computeSmoothScrollMetrics, applySmoothWheelDelta, and computeRowRevealScr
     computeRowRevealScrollY({ scrollY: 120, maxScroll: 128, rowIndex: 0, viewportHeight: 223 }),
     0,
   );
+});
+
+test("normalizeNavKey canonicalizes GPUI and DOM arrow key names", () => {
+  assert.equal(normalizeNavKey("ArrowUp"), "up");
+  assert.equal(normalizeNavKey("ARROWDOWN"), "down");
+  assert.equal(normalizeNavKey("arrowleft"), "left");
+  assert.equal(normalizeNavKey("ArrowRight"), "right");
+  assert.equal(normalizeNavKey("up"), "up");
+  assert.equal(normalizeNavKey("down"), "down");
+  assert.equal(normalizeNavKey("left"), "left");
+  assert.equal(normalizeNavKey("right"), "right");
+  assert.equal(normalizeNavKey("Escape"), "escape");
+  assert.equal(normalizeNavKey("Enter"), "enter");
+  assert.equal(normalizeNavKey("J"), "j");
+  assert.equal(normalizeNavKey(""), "");
+  assert.equal(normalizeNavKey(null), "");
+  assert.equal(normalizeNavKey(undefined), "");
+});
+
+test("applyHorizontalWheelDelta maps vertical Windows wheel notches to horizontal scroll", () => {
+  const down = applyHorizontalWheelDelta({ scrollX: 0, maxScroll: 300, deltaLinesY: -3, now: 1000 });
+  assert.deepEqual(down, {
+    scrollX: 54,
+    changed: true,
+    inputKind: "wheel",
+    lastWheelAt: 1000,
+    lastWheelDir: 1,
+    streak: 0,
+  });
+  const up = applyHorizontalWheelDelta({ scrollX: 120, maxScroll: 300, deltaLinesY: 3, now: 1000 });
+  assert.equal(up.scrollX, 66);
+  assert.equal(up.lastWheelDir, -1);
+});
+
+test("applyHorizontalWheelDelta prefers native horizontal wheel lines and pixel deltas", () => {
+  const horizontalLines = applyHorizontalWheelDelta({
+    scrollX: 100,
+    maxScroll: 300,
+    deltaLinesX: 1,
+    deltaLinesY: -5,
+    now: 1000,
+  });
+  assert.equal(horizontalLines.scrollX, 82);
+  assert.equal(horizontalLines.lastWheelDir, -1);
+  assert.equal(horizontalLines.inputKind, "wheel");
+
+  const horizontalPixels = applyHorizontalWheelDelta({
+    scrollX: 40,
+    maxScroll: 300,
+    deltaX: 10,
+    deltaY: -12.5,
+    now: 2000,
+  });
+  assert.equal(horizontalPixels.scrollX, 30);
+  assert.equal(horizontalPixels.inputKind, "touch");
+
+  const verticalPixelFallback = applyHorizontalWheelDelta({
+    scrollX: 40,
+    maxScroll: 300,
+    deltaX: 0,
+    deltaY: -12.5,
+    now: 2000,
+  });
+  assert.equal(verticalPixelFallback.scrollX, 52.5);
+  assert.equal(verticalPixelFallback.inputKind, "touch");
+  assert.equal(verticalPixelFallback.changed, true);
+});
+
+test("applyHorizontalWheelDelta accelerates rapid flicks and clamps at both bounds", () => {
+  const notch1 = applyHorizontalWheelDelta({ scrollX: 0, maxScroll: 300, deltaLinesY: -3, now: 1000 });
+  const notch2 = applyHorizontalWheelDelta({
+    scrollX: notch1.scrollX,
+    maxScroll: 300,
+    deltaLinesY: -3,
+    now: 1060,
+    lastWheelAt: notch1.lastWheelAt,
+    lastWheelDir: notch1.lastWheelDir,
+    streak: notch1.streak,
+  });
+  assert.equal(notch2.streak, 1);
+  assert.ok(notch2.scrollX - notch1.scrollX > 54);
+
+  const slow = applyHorizontalWheelDelta({
+    scrollX: notch2.scrollX,
+    maxScroll: 300,
+    deltaLinesY: -3,
+    now: 1300,
+    lastWheelAt: notch2.lastWheelAt,
+    lastWheelDir: notch2.lastWheelDir,
+    streak: notch2.streak,
+  });
+  assert.equal(slow.streak, 0);
+
+  const clampedLow = applyHorizontalWheelDelta({ scrollX: 10, maxScroll: 300, deltaLinesY: 3, now: 1000 });
+  assert.equal(clampedLow.scrollX, 0);
+  assert.equal(clampedLow.changed, true);
+
+  const clampedHigh = applyHorizontalWheelDelta({ scrollX: 280, maxScroll: 300, deltaLinesY: -5, now: 1000 });
+  assert.equal(clampedHigh.scrollX, 300);
+  assert.equal(clampedHigh.changed, true);
+
+  const atBound = applyHorizontalWheelDelta({ scrollX: 300, maxScroll: 300, deltaLinesY: -3, now: 1000 });
+  assert.equal(atBound.scrollX, 300);
+  assert.equal(atBound.changed, false);
+
+  const noScroll = applyHorizontalWheelDelta({ scrollX: 40, maxScroll: 0, deltaLinesY: -3, now: 5000 });
+  assert.deepEqual(noScroll, {
+    scrollX: 0,
+    changed: false,
+    inputKind: "wheel",
+    lastWheelAt: 5000,
+    lastWheelDir: 0,
+    streak: 0,
+  });
 });
 
 test("countOpenTasksBySpace aggregates open tasks per space and skips done or unscoped tasks", () => {

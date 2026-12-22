@@ -53,6 +53,7 @@ import {
   ghostIconBtn,
   cardPillBtn,
   tagPill,
+  scrollableSection,
 } from "./ui.js";
 import { renderCard } from "./card.js";
 import { renderBoardTopBars, renderBoardBottomBars } from "./board-bars.js";
@@ -222,6 +223,7 @@ export function renderBoard(view, t, cx) {
     .children(
       renderBoardTopBars(view, t, {
         lang,
+        zoom,
         smooth,
         showTagBar,
         activeTagKey,
@@ -602,152 +604,153 @@ export function renderBoard(view, t, cx) {
                   )
               )
               .child(
-                v_flex()
-                  .flex_1()
-                  .min_h(0)
-                  .overflow_y_scrollbar()
-                  .when(Boolean(view.colScrollHandles?.[col.key]), (el) => el.track_scroll(view.colScrollHandles[col.key]))
-                  .gap(compact ? 5 : 8)
-                  .when(showWelcome, (el) =>
-                    el.child(
-                      v_flex()
-                        .id("kb-welcome-card")
-                        .w_full()
-                        .rounded(12)
-                        .p(14)
-                        .gap(10)
-                        .bg(t.surface)
-                        .border(1)
-                        .border_color(t.border)
-                        .child(
-                          h_flex()
-                            .gap(7)
-                            .items_center()
-                            .child(svg("mods/kanban/sparkle.svg").size(16).text_color(t.accent).flex_none())
-                            .child(
-                              div()
-                                .flex_1()
-                                .min_w(0)
-                                .text_size(13)
-                                .font_semibold()
-                                .text_color(t.foreground)
-                                .child(tr(lang, "welcomeTitle")),
-                            )
-                            .child(
-                              ghostIconBtn(
-                                t,
-                                "kb-welcome-dismiss",
-                                "mods/workspace-chrome/x.svg",
-                                tr(lang, "welcomeDismissTip"),
-                                (_e, cx) => view.dismissWelcome(cx),
-                                { size: 22, iconSize: 11 },
+                scrollableSection(
+                  `kb-col-scroll-${col.key}`,
+                  v_flex()
+                    .gap(compact ? 5 : 8)
+                    .when(showWelcome, (el) =>
+                      el.child(
+                        v_flex()
+                          .id("kb-welcome-card")
+                          .w_full()
+                          .rounded(12)
+                          .p(14)
+                          .gap(10)
+                          .bg(t.surface)
+                          .border(1)
+                          .border_color(t.border)
+                          .child(
+                            h_flex()
+                              .gap(7)
+                              .items_center()
+                              .child(svg("mods/kanban/sparkle.svg").size(16).text_color(t.accent).flex_none())
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .text_size(13)
+                                  .font_semibold()
+                                  .text_color(t.foreground)
+                                  .child(tr(lang, "welcomeTitle")),
+                              )
+                              .child(
+                                ghostIconBtn(
+                                  t,
+                                  "kb-welcome-dismiss",
+                                  "mods/workspace-chrome/x.svg",
+                                  tr(lang, "welcomeDismissTip"),
+                                  (_e, cx) => view.dismissWelcome(cx),
+                                  { size: 22, iconSize: 11 },
+                                ),
                               ),
-                            ),
-                        )
-                        .child(div().text_size(11).text_color(t.muted).child(tr(lang, "welcomeBody")))
-                        .child(
-                          h_flex()
-                            .id("kb-welcome-ai-scan")
-                            .h(34)
-                            .px(11)
-                            .gap(7)
-                            .items_center()
-                            .justify_center()
-                            .rounded(8)
-                            .bg(t.solid)
-                            .text_size(11.5)
-                            .font_medium()
-                            .text_color(t.solid_foreground)
-                            .cursor_pointer()
-                            .hover((s) => s.opacity(0.88))
-                            .active((s) => s.opacity(0.76))
-                            .on_click((_e, cx) => {
-                              view.dismissWelcome(cx);
-                              view.openAiPlanner("repo");
-                            })
-                            .child(svg("mods/kanban/sparkle.svg").size(13).text_color(t.solid_foreground).flex_none())
-                            .child(tr(lang, "welcomeAiScanBtn")),
-                        )
-                        .child(
-                          h_flex()
-                            .id("kb-welcome-starter")
-                            .h(34)
-                            .px(11)
-                            .items_center()
-                            .justify_center()
-                            .rounded(8)
-                            .bg(t.raised)
-                            .border(1)
-                            .border_color(t.border)
-                            .text_size(11.5)
-                            .font_medium()
-                            .text_color(t.foreground)
-                            .cursor_pointer()
-                            .hover((s) => s.bg(t.hover))
-                            .active((s) => s.opacity(0.76))
-                            .on_click((_e, cx) => view.seedStarterTasks(cx))
-                            .child(tr(lang, "welcomeStarterBtn")),
-                        ),
-                    ),
-                  )
-                  .when(cards.length === 0 && !showWelcome, (el) =>
-                    el.child(
-                      v_flex()
-                        .px(11)
-                        .py(12)
-                        .gap(8)
-                        .rounded(10)
-                        .border(1)
-                        .border_color(t.border)
-                        .bg(t.surface)
-                        .child(
-                          div()
-                            .text_size(11.5)
-                            .text_color(t.dim)
-                            .child(hasFilters ? tr(lang, "emptySearch") : col.key === "todo" ? tr(lang, "emptyTodo") : tr(lang, "emptyCol")),
-                        )
-                        .when(hasFilters && filtered.length === 0 && allTasks.length > 0 && col.key === "todo", (box) =>
-                          box.child(
-                            h_flex().child(
-                              cardPillBtn(
-                                t,
-                                "kb-empty-clear-filters",
-                                tr(lang, "clearFiltersBtn"),
-                                tr(lang, "clearFiltersTip"),
-                                (_e, cx) => {
-                                  setShared(SCOPE_KEY, "all");
-                                  setShared(PRIO_KEY, "all");
-                                  setShared(TAG_KEY, "");
-                                  setShared(QUERY_KEY, "");
-                                  cx.notify();
-                                },
-                                { kind: "accent", h: 22, px: 9 },
+                          )
+                          .child(div().text_size(11).text_color(t.muted).child(tr(lang, "welcomeBody")))
+                          .child(
+                            h_flex()
+                              .id("kb-welcome-ai-scan")
+                              .h(34)
+                              .px(11)
+                              .gap(7)
+                              .items_center()
+                              .justify_center()
+                              .rounded(8)
+                              .bg(t.solid)
+                              .text_size(11.5)
+                              .font_medium()
+                              .text_color(t.solid_foreground)
+                              .cursor_pointer()
+                              .hover((s) => s.opacity(0.88))
+                              .active((s) => s.opacity(0.76))
+                              .on_click((_e, cx) => {
+                                view.dismissWelcome(cx);
+                                view.openAiPlanner("repo");
+                              })
+                              .child(svg("mods/kanban/sparkle.svg").size(13).text_color(t.solid_foreground).flex_none())
+                              .child(tr(lang, "welcomeAiScanBtn")),
+                          )
+                          .child(
+                            h_flex()
+                              .id("kb-welcome-starter")
+                              .h(34)
+                              .px(11)
+                              .items_center()
+                              .justify_center()
+                              .rounded(8)
+                              .bg(t.raised)
+                              .border(1)
+                              .border_color(t.border)
+                              .text_size(11.5)
+                              .font_medium()
+                              .text_color(t.foreground)
+                              .cursor_pointer()
+                              .hover((s) => s.bg(t.hover))
+                              .active((s) => s.opacity(0.76))
+                              .on_click((_e, cx) => view.seedStarterTasks(cx))
+                              .child(tr(lang, "welcomeStarterBtn")),
+                          ),
+                      ),
+                    )
+                    .when(cards.length === 0 && !showWelcome, (el) =>
+                      el.child(
+                        v_flex()
+                          .px(11)
+                          .py(12)
+                          .gap(8)
+                          .rounded(10)
+                          .border(1)
+                          .border_color(t.border)
+                          .bg(t.surface)
+                          .child(
+                            div()
+                              .text_size(11.5)
+                              .text_color(t.dim)
+                              .child(hasFilters ? tr(lang, "emptySearch") : col.key === "todo" ? tr(lang, "emptyTodo") : tr(lang, "emptyCol")),
+                          )
+                          .when(hasFilters && filtered.length === 0 && allTasks.length > 0 && col.key === "todo", (box) =>
+                            box.child(
+                              h_flex().child(
+                                cardPillBtn(
+                                  t,
+                                  "kb-empty-clear-filters",
+                                  tr(lang, "clearFiltersBtn"),
+                                  tr(lang, "clearFiltersTip"),
+                                  (_e, cx) => {
+                                    setShared(SCOPE_KEY, "all");
+                                    setShared(PRIO_KEY, "all");
+                                    setShared(TAG_KEY, "");
+                                    setShared(QUERY_KEY, "");
+                                    cx.notify();
+                                  },
+                                  { kind: "accent", h: 22, px: 9 },
+                                ),
                               ),
                             ),
                           ),
+                      ),
+                    )
+                    .children(
+                      cards.map((task) =>
+                        renderCard(
+                          view,
+                          t,
+                          task,
+                          byId,
+                          liveByTaskId.get(task.id) ?? null,
+                          activeAddr,
+                          scope === "all" && spaceList.length > 1,
+                          compact,
+                          spaceById,
+                          {
+                            multiActive,
+                            isChecked: Boolean(view.selectedIds?.has(task.id)),
+                            colCards: cards,
+                            activeTagKey,
+                          },
                         ),
-                    ),
-                  )
-                  .children(
-                    cards.map((task) =>
-                      renderCard(view, 
-                        t,
-                        task,
-                        byId,
-                        liveByTaskId.get(task.id) ?? null,
-                        activeAddr,
-                        scope === "all" && spaceList.length > 1,
-                        compact,
-                        spaceById,
-                        {
-                          multiActive,
-                          isChecked: Boolean(view.selectedIds?.has(task.id)),
-                          colCards: cards,
-                          activeTagKey,
-                        },
                       ),
                     ),
-                  ),
+                  { gutter: 10, mode: "hover", top: 4, bottom: 4, right: 0, scrollHandle: view.colScrollHandles?.[col.key] ?? null },
+                ),
               );
           }),
         ),

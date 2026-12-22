@@ -124,12 +124,15 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
       searchInputs: { en: { focus: () => {}, set_value: () => {} }, zh: { focus: () => {}, set_value: () => {} } },
       popupRevealed: true,
       spaceCursor: 0,
-      newMenuCursor: 0,
+      spaceScroll: { y: 0, viewportH: 200, kind: "wheel", active: false, railHovered: false, drag: null },
+      newMenuCursor: -1,
+      newMenuScrollState: { y: 0, viewportH: 227, kind: "wheel", active: false, railHovered: false, drag: null },
+      dockTabsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+      tagBarScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
       executorsFailed: false,
       executorsLoading: false,
-      cardMenuCursor: 0,
+      cardMenuCursor: -1,
       paneHovered: false,
-      tabsScroll: {},
       editingId: "T-1",
       editingTask: task,
       titleInput: {},
@@ -391,6 +394,140 @@ test("macOS traffic lights inset, WSL distro badge, and remote machine chips ren
     assert.doesNotThrow(() => renderCard(view, t, task, byId, null, null, true, true, spaceById));
   } finally {
     deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("Quick-Look, Space Picker, and Card Menu handle GPUI native arrow keys and scroll reveal cleanly", async () => {
+  const runtimeKey = "__kanbanOverlayNavKeyTest";
+  const tasks = [
+    { id: "T-1", title: "First", description: "", column: "todo", priority: "high", role: "codex", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 1, updatedAt: 1 },
+    { id: "T-2", title: "Second", description: "", column: "in_progress", priority: "medium", role: "codex", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 2, updatedAt: 2 },
+  ];
+  const manySpaces = Array.from({ length: 10 }, (_, idx) => ({
+    id: `s-${idx + 1}`,
+    name: `repo-${idx + 1}`,
+    active: idx === 0,
+    folder: `/work/repo-${idx + 1}`,
+    tabs: [],
+  }));
+  const capturedKeyHandlers = new Map();
+  let lastId = "";
+  const { registerHooks } = await import("node:module");
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
+    "settings", "keys", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
+    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
+    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => manySpaces,
+    panes: () => [],
+    terminals: () => [],
+    focused: () => ({}),
+    props: () => ({ lang: "en", overlay: "ov-test", task: tasks[0], taskId: "T-1" }),
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
+    home: () => "/home/user",
+    terminalRows: () => ({ total: 0, rows: [] }),
+    updates: () => ({ app: {}, mode: "auto" }),
+    __captureKey: (id, fn) => capturedKeyHandlers.set(id, fn),
+    __setLastId: (id) => { lastId = id; },
+    __getLastId: () => lastId,
+  };
+  const elementSource = `
+    const createElement = () => {
+      let ownId = "";
+      const element = new Proxy({}, {
+        get: (_target, prop) => (...args) => {
+          if (prop === "id") { ownId = String(args[0] ?? ""); globalThis.${runtimeKey}.__setLastId(ownId); }
+          if (prop === "on_key_down" && ownId) globalThis.${runtimeKey}.__captureKey(ownId, args[0]);
+          return element;
+        },
+      });
+      return element;
+    };
+  `;
+  const herdrSource = `const r = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => r().${n}(...a);`).join("\n")}`;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${elementSource} export class View {}; export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${elementSource} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const Textarea = { new: createElement }; export const Scrollbar = { new: createElement, vertical: createElement, horizontal: createElement }; export const TextView = { new: createElement, markdown: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderQuickLook, renderCardMenu } = await import(`../mods/kanban/overlays.js?${runtimeKey}`);
+    const { renderSpacePicker } = await import(`../mods/kanban/chrome.js?${runtimeKey}`);
+    const t = createMockTheme();
+    const cx = createMockCx();
+
+    // Quick-Look steps with GPUI native "right" / "left" and returns via Alt + "left"
+    const qlView = {
+      handle: {},
+      store: { tasks, archived: [] },
+      allTasks: tasks,
+      executors: [],
+      qlTaskId: "T-1",
+      qlHistory: [],
+      syncIfStale: () => {},
+    };
+    renderQuickLook(qlView, t, cx);
+    const qlKey = capturedKeyHandlers.get("kanban-quick-look");
+    assert.equal(typeof qlKey, "function");
+    qlKey({ key: "right", modifiers: {} }, cx);
+    assert.equal(qlView.qlTaskId, "T-2");
+    qlView.qlHistory = ["T-1"];
+    qlKey({ key: "left", modifiers: { alt: true } }, cx);
+    assert.equal(qlView.qlTaskId, "T-1");
+    assert.deepEqual(qlView.qlHistory, []);
+
+    // Space Picker smoothly reveals off-screen space when stepping down with GPUI "down"
+    const spView = {
+      handle: {},
+      popupRevealed: true,
+      spaceCursor: 6,
+      spaceKeyNav: false,
+      spaceScroll: { y: 0, viewportH: 222, kind: "wheel", active: false, railHovered: false, drag: null, lastWheelAt: 0, lastWheelDir: 0, streak: 0, idleTimer: null },
+      activateSpaceEntry: () => {},
+    };
+    renderSpacePicker(spView, t);
+    const spKey = capturedKeyHandlers.get("kb-space-popup");
+    assert.equal(typeof spKey, "function");
+    spKey({ key: "down", modifiers: {} }, cx);
+    assert.equal(spView.spaceKeyNav, true);
+    assert.equal(spView.spaceCursor, 7);
+    assert.ok(spView.spaceScroll.y > 0, `expected spaceScroll.y (${spView.spaceScroll.y}) to advance to reveal row 7`);
+
+    // Card Menu starts unfocused (-1) and activates keyboard focus on "down"
+    const cmView = { handle: {}, popupRevealed: true, cardMenuCursor: -1, confirmDelete: false };
+    renderCardMenu(cmView, t);
+    const cmKey = capturedKeyHandlers.get("kb-card-menu");
+    assert.equal(typeof cmKey, "function");
+    cmKey({ key: "down", modifiers: {} }, cx);
+    assert.equal(cmView.cardMenuCursor, 0);
+  } finally {
+    hooks.deregister();
     delete globalThis[runtimeKey];
   }
 });

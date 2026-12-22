@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input, Textarea } from "gpui-base";
 import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
 import { COLUMNS, PRIORITIES, MAX_TASK_TAGS, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList } from "./store.js";
-import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn } from "./ui.js";
+import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection } from "./ui.js";
 
 export function renderEditor(view, t, cx) {
   const lang = getLang();
@@ -69,13 +69,11 @@ export function renderEditor(view, t, cx) {
         .child(sheetEscBtn(t, "ed-esc", () => closeOverlay(p.overlay))),
     )
     .child(
-      v_flex()
-        .flex_1()
-        .min_h(0)
-        .overflow_y_scrollbar()
-        .pr(4)
-        .pb(8)
-        .child(sectionLabel(tr(lang, "fieldTitle")))
+      scrollableSection(
+        "kb-editor-scroll",
+        v_flex()
+          .pb(8)
+          .child(sectionLabel(tr(lang, "fieldTitle")))
         .child(
           Input.new(view.titleInput)
             .h(34)
@@ -393,6 +391,8 @@ export function renderEditor(view, t, cx) {
         .when(view.unlinkRequested, (el) =>
           el.child(div().pt(10).text_size(11).text_color(t.accent).child(tr(lang, "unlinkedNote"))),
         ),
+        { gutter: 12 },
+      ),
     )
     .when(Boolean(view.error), (el) =>
       el.child(div().flex_none().pt(6).pb(2).text_size(11.5).font_medium().text_color(t.blocked).child(view.error)),
@@ -484,13 +484,11 @@ export function renderAiPlanner(view, t, cx) {
         .child(sheetEscBtn(t, "ai-esc", () => closeOverlay(p.overlay))),
     )
     .child(
-      v_flex()
-        .flex_1()
-        .min_h(0)
-        .overflow_y_scrollbar()
-        .pr(4)
-        .pb(8)
-        .child(sheetSectionLabel(t, tr(lang, "aiFieldMode")))
+      scrollableSection(
+        "kb-ai-planner-scroll",
+        v_flex()
+          .pb(8)
+          .child(sheetSectionLabel(t, tr(lang, "aiFieldMode")))
         .child(
           h_flex().child(
             segmented(
@@ -562,6 +560,8 @@ export function renderAiPlanner(view, t, cx) {
         .when(Boolean(activeSpace?.machine), (el) =>
           el.child(div().pt(10).text_size(11).text_color(t.dim).child(tr(lang, "aiRemoteNotice"))),
         ),
+        { gutter: 12 },
+      ),
     )
     .when(Boolean(view.aiError), (el) =>
       el.child(div().flex_none().pt(6).pb(2).text_size(11.5).font_medium().text_color(t.blocked).child(view.aiError)),

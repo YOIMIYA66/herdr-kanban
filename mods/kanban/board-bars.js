@@ -13,6 +13,7 @@ import {
   ghostIconBtn,
   cardPillBtn,
   tagPill,
+  renderHorizontalSpringStrip,
 } from "./ui.js";
 
 export function renderBoardTopBars(
@@ -20,6 +21,7 @@ export function renderBoardTopBars(
   t,
   {
     lang,
+    zoom = 1,
     smooth,
     showTagBar,
     activeTagKey,
@@ -62,13 +64,13 @@ export function renderBoardTopBars(
           .border_color(t.border)
           .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(tr(lang, "tagBarLabel")))
           .child(
-            h_flex()
-              .flex_1()
-              .min_w(0)
-              .gap(5)
-              .items_center()
-              .overflow_x_scrollbar()
-              .child(
+            renderHorizontalSpringStrip(view, t, view.tagBarScroll, {
+              idPrefix: "kb-tag-bar-list",
+              zoom,
+              smooth,
+              height: 24,
+              gap: 5,
+              children: [
                 h_flex()
                   .id("kb-tag-filter-all")
                   .h(20)
@@ -91,29 +93,27 @@ export function renderBoardTopBars(
                     cx.notify();
                   })
                   .child(tr(lang, "tagAll")),
-              )
-              .when(hasOrphanActiveTag, (el) =>
-                el.child(
-                  tagPill(t, `kb-tag-filter-${activeTagKey}`, tagFilter, {
-                    active: true,
-                    removable: true,
-                    count: 0,
-                    h: 20,
-                    px: 7,
-                    maxW: 156,
-                    textSize: 10.5,
-                    radius: 5,
-                    bg: t.raised,
-                    tooltip: tr(lang, "tagFilterTip", { tag: tagFilter }),
-                    onClick: (_e, cx) => {
-                      setShared(TAG_KEY, "");
-                      cx.notify();
-                    },
-                  }),
-                ),
-              )
-              .children(
-                tagCounts.map((entry) => {
+                ...(hasOrphanActiveTag
+                  ? [
+                      tagPill(t, `kb-tag-filter-${activeTagKey}`, tagFilter, {
+                        active: true,
+                        removable: true,
+                        count: 0,
+                        h: 20,
+                        px: 7,
+                        maxW: 156,
+                        textSize: 10.5,
+                        radius: 5,
+                        bg: t.raised,
+                        tooltip: tr(lang, "tagFilterTip", { tag: tagFilter }),
+                        onClick: (_e, cx) => {
+                          setShared(TAG_KEY, "");
+                          cx.notify();
+                        },
+                      }),
+                    ]
+                  : []),
+                ...tagCounts.map((entry) => {
                   const active = entry.key === activeTagKey;
                   return tagPill(t, `kb-tag-filter-${entry.key}`, entry.tag, {
                     active,
@@ -132,7 +132,8 @@ export function renderBoardTopBars(
                     },
                   });
                 }),
-              ),
+              ],
+            }),
           )
           .when(Boolean(activeTagKey) && !showFilterStrip, (el) =>
             el
@@ -382,6 +383,7 @@ export function renderBoardBottomBars(
             .min_w(0)
             .gap(6)
             .overflow_x_scrollbar()
+            .mode("hover")
             .children(
               unlinkedAgents.map((a) => {
                 const st = STATUS_META[a.status];
@@ -505,6 +507,7 @@ export function renderBoardBottomBars(
                         .gap(4)
                         .items_center()
                         .overflow_x_scrollbar()
+                        .mode("hover")
                         .children(
                           tagCounts.slice(0, 10).map((entry) => {
                             const allHave =
@@ -609,6 +612,7 @@ export function renderBoardBottomBars(
                     .gap(batchLayout.gap)
                     .items_center()
                     .overflow_x_scrollbar()
+                    .mode("hover")
                     .when(!batchLayout.hideGroupLabels, (el) =>
                       el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchMoveLabel"))),
                     )
