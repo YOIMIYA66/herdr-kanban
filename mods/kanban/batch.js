@@ -18,6 +18,7 @@ import {
   batchRemoveTag,
   batchArchiveTasks,
   batchDeleteTasks,
+  planWithinColumnReorder,
 } from "./store.js";
 import { REV_KEY, FOCUS_SEARCH_KEY, getLang, closeLinkedTerminals, mutateStore } from "./ui.js";
 
@@ -484,6 +485,29 @@ export const batchMethods = {
     }
     if (mod && !shift && key === "a") {
       this.selectAllVisible(cx, filtered);
+      cx.stop_propagation();
+      return;
+    }
+    if (alt && !mod && !shift && (key === "up" || key === "k" || key === "down" || key === "j")) {
+      const altSelectedTask = filtered.find((task) => task.id === this.selectedTaskId) ?? null;
+      if (altSelectedTask) {
+        const visibleColIds = filtered
+          .filter((t) => t.column === altSelectedTask.column)
+          .map((t) => t.id);
+        const delta = key === "up" || key === "k" ? -1 : 1;
+        const plan = planWithinColumnReorder(this.store?.tasks ?? [], altSelectedTask.id, delta, visibleColIds);
+        if (plan) {
+          this.moveTask(
+            cx,
+            altSelectedTask.id,
+            plan.targetCol,
+            plan.beforeTaskId,
+            null,
+            plan.appendToEnd ? { appendToEnd: true } : null,
+          );
+          this.colScrollHandles?.[plan.targetCol]?.scroll_to_item(plan.nextRowIdx);
+        }
+      }
       cx.stop_propagation();
       return;
     }
