@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, keys, window, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr, trCount } from "./i18n.js";
-import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask, buildTerminalMenuItems } from "./store.js";
+import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask, buildTerminalMenuItems, summarizeSubtasks } from "./store.js";
 import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderCardMenu(view, t) {
@@ -929,6 +929,86 @@ export function renderQuickLook(view, t, cx) {
               ),
             )
             .when(!task.description.trim(), (section) => section.child(div().flex_none().text_size(11.5).text_color(t.dim).child(tr(lang, "qlNoPrompt"))))
+            .when(Array.isArray(task.subtasks) && task.subtasks.length > 0, (section) => {
+              const qlSubSummary = summarizeSubtasks(task.subtasks);
+              return section
+                .child(
+                  h_flex()
+                    .flex_none()
+                    .pt(12)
+                    .pb(4)
+                    .gap(8)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                      h_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .gap(8)
+                        .items_center()
+                        .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(tr(lang, "qlSubtasks")))
+                        .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(tr(lang, "qlSubtasksHint"))),
+                    )
+                    .child(
+                      div()
+                        .px(6)
+                        .py(2)
+                        .rounded(5)
+                        .bg(qlSubSummary.allDone ? withAlpha(t.done, m.isDark ? 0.16 : 0.11, m.chipBg) : m.chipBg)
+                        .text_size(10)
+                        .font_medium()
+                        .text_color(qlSubSummary.allDone ? t.done : t.muted)
+                        .flex_none()
+                        .child(`${qlSubSummary.done}/${qlSubSummary.total}`),
+                    ),
+                )
+                .child(
+                  v_flex()
+                    .id(`kb-ql-subtasks-${task.id}`)
+                    .flex_none()
+                    .gap(4)
+                    .children(
+                      task.subtasks.map((sub) =>
+                        h_flex()
+                          .id(`kb-ql-sub-${sub.id}`)
+                          .flex_none()
+                          .px(10)
+                          .py(6)
+                          .gap(8)
+                          .items_center()
+                          .rounded(8)
+                          .bg(m.wellBg)
+                          .border(1)
+                          .border_color(m.hairlineFaint)
+                          .cursor_pointer()
+                          .hover((s) => s.bg(m.chipBg).border_color(m.hairline))
+                          .active((s) => s.opacity(0.76))
+                          .on_click((_e, cx) => view.toggleQuickLookSubtask?.(cx, task.id, sub.id))
+                          .child(
+                            h_flex()
+                              .size(15)
+                              .rounded(5)
+                              .flex_none()
+                              .items_center()
+                              .justify_center()
+                              .bg(sub.done ? t.done : m.controlBg)
+                              .when(!sub.done, (box) => box.border(1).border_color(m.hairlineStrong))
+                              .when(sub.done, (box) =>
+                                box.child(svg("mods/workspace-chrome/check.svg").size(9.5).text_color(t.solid_foreground)),
+                              ),
+                          )
+                          .child(
+                            div()
+                              .flex_1()
+                              .min_w(0)
+                              .text_size(12)
+                              .text_color(sub.done ? t.dim : t.foreground)
+                              .child(sub.text),
+                          ),
+                      ),
+                    ),
+                );
+            })
             .when(task.dependsOn.length > 0 || unblocks.length > 0, (section) =>
               section
                 .child(sheetSectionLabel(t, tr(lang, "qlDependencies")))
@@ -1006,6 +1086,7 @@ export function renderQuickLook(view, t, cx) {
               cx.write_to_clipboard(task.description?.trim() ? `${task.title}\n\n${task.description}` : task.title);
               notify({ title: tr(lang, "copiedClipboard"), level: "info" });
             }))
+            .child(action("kb-ql-copy-md", tr(lang, "qlCopyMd"), (_e, cx) => view.copyTaskMarkdown?.(cx, task), "ghost", tr(lang, "qlCopyMdTip")))
             .when(task.column === "in_progress" || task.column === "in_review", (footer) =>
               footer.child(action("kb-ql-handoff", tr(lang, "handoffMenu"), () => { view.skipBoardRefocusOnClose = true; close(); view.openHandoff(task); }, "accent")),
             )
@@ -1103,6 +1184,7 @@ export function renderShortcuts(view, t) {
         { keys: ["c"], labelKey: "shortcutDensity" },
         { keys: ["Ctrl/⌘ + Z"], labelKey: "shortcutUndo" },
         { keys: ["Ctrl/⌘ + Shift + Z"], labelKey: "shortcutRedo" },
+        { keys: ["Ctrl/⌘ + Shift + C"], labelKey: "shortcutExportMd" },
         { keys: ["Ctrl/⌘ + Enter"], labelKey: "shortcutSubmitDialog" },
         { keys: ["?"], labelKey: "shortcutOpenShortcuts" },
       ],
