@@ -2,7 +2,8 @@ import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, Scrollbar } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, window, layout, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify, layoutOptions, terminalRows } from "herdr";
 import { tr } from "./i18n.js";
-import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta, withAlpha, mixColors, computeSurfacePalette, planCloseAction } from "./store.js";
+import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, planCloseAction } from "./store.js";
+import { formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta, withAlpha, mixColors, computeSurfacePalette } from "./layout-math.js";
 
 const SURFACE_THEME_FIELDS = [
   "canvas",

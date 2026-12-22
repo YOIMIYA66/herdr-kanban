@@ -2,7 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, setShared } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, unmetDepsOf, formatElapsedAge, resolveLiveElapsedSince, truncateGraphemes } from "./store.js";
+import { COLUMNS, PRIORITIES, unmetDepsOf, formatElapsedAge, resolveLiveElapsedSince, summarizeSubtasks } from "./store.js";
+import { truncateGraphemes } from "./layout-math.js";
 import {
   TAG_KEY,
   STATUS_META,
@@ -18,6 +19,7 @@ import {
   cardPillBtn,
   tagPill,
   surfaceOf,
+  withAlpha,
 } from "./ui.js";
 
 export function renderCard(
@@ -52,6 +54,7 @@ export function renderCard(
   const cardHighlighted = isChecked || isSelected || isFocused;
   const isDoneCol = task.column === "done";
   const tags = Array.isArray(task.tags) ? task.tags : [];
+  const subSummary = summarizeSubtasks(task.subtasks);
   const maxVisibleTags = compact ? 2 : 3;
   const isDragging =
     view.dragTaskId === task.id &&
@@ -489,6 +492,47 @@ export function renderCard(
                     ),
                   ),
                 ),
+            )
+            .when(subSummary.total > 0, (el) =>
+              el.child(
+                h_flex()
+                  .id(`kb-subtasks-${task.id}`)
+                  .h(compact ? 18 : 20)
+                  .px(6)
+                  .gap(3.5)
+                  .flex_none()
+                  .items_center()
+                  .rounded(6)
+                  .bg(subSummary.allDone ? withAlpha(t.done, m.isDark ? 0.16 : 0.11, m.chipBg) : m.chipBg)
+                  .when(subSummary.allDone, (badge) =>
+                    badge.border(1).border_color(withAlpha(t.done, m.isDark ? 0.34 : 0.26, t.done)),
+                  )
+                  .text_size(compact ? 9.5 : 10)
+                  .font_medium()
+                  .text_color(subSummary.allDone ? t.done : t.muted)
+                  .cursor_pointer()
+                  .hover((s) =>
+                    s.bg(
+                      subSummary.allDone
+                        ? withAlpha(t.done, m.isDark ? 0.22 : 0.16, m.chipHover)
+                        : m.chipHover,
+                    ),
+                  )
+                  .active((s) => s.opacity(0.76))
+                  .tooltip(tr(lang, "cardSubtasksTip", { done: subSummary.done, total: subSummary.total }))
+                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    view.openQuickLook?.(task);
+                  })
+                  .child(
+                    svg("mods/workspace-chrome/circle-check.svg")
+                      .size(compact ? 9.5 : 10.5)
+                      .text_color(subSummary.allDone ? t.done : t.dim)
+                      .flex_none(),
+                  )
+                  .child(`${subSummary.done}/${subSummary.total}`),
+              ),
             )
             .child(div().flex_1())
             .when(isDoneCol && Boolean(live), (el) =>

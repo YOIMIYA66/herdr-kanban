@@ -1,5 +1,50 @@
 // Pure domain logic for Herdr Kanban (zero Herdr/GPUI runtime imports, unit-testable).
 
+import { sliceGraphemes, formatHerdrShortcut } from "./layout-math.js";
+
+export {
+  sliceGraphemes,
+  truncateGraphemes,
+  formatSpaceMark,
+  formatHerdrShortcut,
+  normalizeNavKey,
+  CARD_MENU_ROW_HEIGHT,
+  CARD_MENU_ROW_GAP,
+  CARD_MENU_HEADER_HEIGHT,
+  CARD_MENU_INLINE_ROW_HEIGHT,
+  CARD_MENU_INLINE_BLOCK_HEIGHT,
+  CARD_MENU_DIVIDER_HEIGHT,
+  CARD_MENU_PADDING_Y,
+  computeCardMenuWidth,
+  computeCardMenuHeight,
+  normalizeHeaderWidth,
+  computeHeaderLayout,
+  computeBatchBarLayout,
+  computeSegmentedThumbGeometry,
+  computeCompletionProgress,
+  NEW_MENU_MAX_UNSCROLLED_AGENTS,
+  NEW_MENU_FIXED_CHROME_HEIGHT,
+  NEW_MENU_VIEWPORT_CHROME_OFFSET,
+  NEW_MENU_ROW_HEIGHT,
+  NEW_MENU_ROW_GAP,
+  isNewMenuScrollable,
+  computeSmoothScrollMetrics,
+  applySmoothWheelDelta,
+  applyHorizontalWheelDelta,
+  computeRowRevealScrollY,
+  computeNewMenuLayout,
+  SPACE_PICKER_MAX_UNSCROLLED_ROWS,
+  SPACE_PICKER_ROW_HEIGHT,
+  SPACE_PICKER_ROW_GAP,
+  SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
+  SPACE_PICKER_FIXED_CHROME_HEIGHT,
+  computeSpacePickerLayout,
+  computeProgramInkColors,
+  withAlpha,
+  mixColors,
+  computeSurfacePalette,
+} from "./layout-math.js";
+
 export const COLUMNS = [
   { key: "todo", labelKey: "colTodo", token: "dim" },
   { key: "in_progress", labelKey: "colInProgress", token: "working" },
@@ -19,6 +64,10 @@ export const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 export const MAX_UNDO_STEPS = 10;
 export const MAX_TASK_TAGS = 8;
 export const MAX_TAG_LENGTH = 24;
+export const MAX_TASK_SUBTASKS = 20;
+export const MAX_SUBTASK_LENGTH = 160;
+export const MAX_TASK_TEMPLATES = 12;
+export const MAX_TEMPLATE_NAME_LENGTH = 36;
 
 export function normalizeTags(rawTags) {
   if (!Array.isArray(rawTags)) return [];
@@ -42,6 +91,312 @@ export function normalizeTags(rawTags) {
 
 export function parseTagsInput(text) {
   return normalizeTags(String(text ?? "").split(/[,，、;；\r\n]+/));
+}
+
+export function normalizeSubtasks(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const reserved = new Set();
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object") continue;
+    const rawId = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (rawId) reserved.add(rawId);
+  }
+  const used = new Set();
+  const result = [];
+  let nextId = 1;
+  for (const entry of rawList) {
+    if (result.length >= MAX_TASK_SUBTASKS) break;
+    const isObject = Boolean(entry) && typeof entry === "object";
+    const rawText = typeof entry === "string" ? entry : isObject ? entry.text : "";
+    if (typeof rawText !== "string") continue;
+    const text = sliceGraphemes(rawText.replace(/\s+/g, " ").trim(), MAX_SUBTASK_LENGTH);
+    if (!text) continue;
+    let id = isObject && typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!id || used.has(id)) {
+      do {
+        id = `s${nextId}`;
+        nextId += 1;
+      } while (used.has(id) || reserved.has(id));
+    }
+    used.add(id);
+    result.push({ id, text, done: Boolean(isObject && entry.done) });
+  }
+  return result;
+}
+
+export function summarizeSubtasks(subtasks) {
+  const list = Array.isArray(subtasks) ? subtasks : [];
+  let done = 0;
+  for (const item of list) {
+    if (item && item.done) done += 1;
+  }
+  const total = list.length;
+  return { total, done, remaining: total - done, allDone: total > 0 && done === total };
+}
+
+export function toggleTaskSubtask(data, taskId, subtaskId, now = Date.now()) {
+  const task = (Array.isArray(data?.tasks) ? data.tasks : []).find((item) => item?.id === taskId);
+  if (!task) return { changed: false, task: null, subtask: null };
+  const subtask = (Array.isArray(task.subtasks) ? task.subtasks : []).find((item) => item?.id === subtaskId);
+  if (!subtask) return { changed: false, task: null, subtask: null };
+  subtask.done = !subtask.done;
+  task.updatedAt = now;
+  return { changed: true, task, subtask };
+}
+
+export function buildTaskLaunchPrompt(task) {
+  const desc = String(task?.description ?? "").trim();
+  const unchecked = (Array.isArray(task?.subtasks) ? task.subtasks : []).filter(
+    (item) => item && !item.done && String(item.text ?? "").trim(),
+  );
+  if (!desc && unchecked.length === 0) return "";
+  let prompt = `${task.id}: ${task.title}`;
+  if (desc) prompt += `\n\n${desc}`;
+  if (unchecked.length > 0) {
+    prompt += `\n\nChecklist:\n${unchecked.map((item) => `- [ ] ${item.text}`).join("\n")}`;
+  }
+  return prompt;
+}
+
+const MARKDOWN_PRIORITY_LABELS = {
+  en: { high: "High", medium: "Medium", low: "Low" },
+  zh: { high: "高", medium: "中", low: "低" },
+};
+
+const MARKDOWN_COLUMN_LABELS = {
+  en: { todo: "Todo", in_progress: "In Progress", in_review: "In Review", done: "Done" },
+  zh: { todo: "待办", in_progress: "进行中", in_review: "待评审", done: "已完成" },
+};
+
+export function formatTaskMarkdown(task, { lang = "en" } = {}) {
+  if (!task || typeof task !== "object") return "";
+  const zh = lang === "zh";
+  const box = task.column === "done" ? "[x]" : "[ ]";
+  const id = String(task.id ?? "").trim();
+  const title = String(task.title ?? "").replace(/\s+/g, " ").trim();
+  const priorityKey = VALID_PRIORITIES.has(task.priority) ? task.priority : "medium";
+  const priorityLabel = MARKDOWN_PRIORITY_LABELS[zh ? "zh" : "en"][priorityKey];
+  const tags = normalizeTags(task.tags);
+  const deps = (Array.isArray(task.dependsOn) ? task.dependsOn : [])
+    .map((dep) => String(dep ?? "").trim())
+    .filter(Boolean);
+  const meta = [`[${priorityLabel}]`, ...tags.map((tag) => `#${tag}`)];
+  if (deps.length > 0) {
+    meta.push(zh ? `（前置依赖：${deps.join(", ")}）` : `(depends on: ${deps.join(", ")})`);
+  }
+  const headerParts = [`- ${box} **${id}**`];
+  if (title) headerParts.push(title);
+  const lines = [`${headerParts.join(" ")} · ${meta.join(" ")}`];
+  const subtasks = Array.isArray(task.subtasks) ? task.subtasks : [];
+  for (const item of subtasks) {
+    if (!item || !String(item.text ?? "").trim()) continue;
+    lines.push(`  - [${item.done ? "x" : " "}] ${String(item.text).trim()}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatBoardMarkdown(
+  tasks,
+  { lang = "en", title = "", filterSummary = "", columnKey = null } = {},
+) {
+  const zh = lang === "zh";
+  const list = Array.isArray(tasks) ? tasks : [];
+  const columns =
+    columnKey && VALID_COLUMNS.has(columnKey) ? COLUMNS.filter((col) => col.key === columnKey) : COLUMNS;
+  const labels = MARKDOWN_COLUMN_LABELS[zh ? "zh" : "en"];
+  const headingTitle = String(title ?? "").trim() || (zh ? "Herdr 看板" : "Herdr Kanban");
+  const blocks = [`# ${headingTitle}`];
+  const summary = String(filterSummary ?? "").trim();
+  if (summary) blocks.push(`> ${summary}`);
+  let matched = 0;
+  for (const col of columns) {
+    const colTasks = list.filter((task) => task && typeof task === "object" && task.column === col.key);
+    if (colTasks.length === 0) continue;
+    matched += colTasks.length;
+    const columnLines = [
+      `## ${labels[col.key]} (${colTasks.length})`,
+      ...colTasks.map((task) => formatTaskMarkdown(task, { lang })),
+    ];
+    blocks.push(columnLines.join("\n"));
+  }
+  if (matched === 0) {
+    blocks.push(zh ? "_当前视图暂无任务。_" : "_No tasks match the current view._");
+  }
+  return blocks
+    .join("\n\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .join("\n")
+    .trim();
+}
+
+export function normalizeTemplate(raw, fallbackId = "") {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const name = sliceGraphemes(
+    typeof raw.name === "string" ? raw.name.replace(/\s+/g, " ").trim() : "",
+    MAX_TEMPLATE_NAME_LENGTH,
+  );
+  if (!name) return null;
+  const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+  const fallback = typeof fallbackId === "string" ? fallbackId.trim() : "";
+  return {
+    id: rawId || fallback,
+    name,
+    priority: VALID_PRIORITIES.has(raw.priority) ? raw.priority : "medium",
+    role: typeof raw.role === "string" ? raw.role.trim() : "",
+    tags: normalizeTags(raw.tags),
+    description: typeof raw.description === "string" ? raw.description.trim() : "",
+    subtasks: normalizeSubtasks(raw.subtasks).map((subtask) => ({ ...subtask, done: false })),
+  };
+}
+
+export function normalizeTemplates(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const reserved = new Set();
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== "object") continue;
+    const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (rawId) reserved.add(rawId);
+  }
+  const result = [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+  let nextId = 1;
+  for (const raw of rawList) {
+    if (result.length >= MAX_TASK_TEMPLATES) break;
+    const template = normalizeTemplate(raw);
+    if (!template) continue;
+    const nameKey = template.name.toLowerCase();
+    if (seenNames.has(nameKey)) continue;
+    if (template.id && seenIds.has(template.id)) continue;
+    if (!template.id) {
+      do {
+        template.id = `tpl-${nextId}`;
+        nextId += 1;
+      } while (seenIds.has(template.id) || reserved.has(template.id));
+    }
+    seenIds.add(template.id);
+    seenNames.add(nameKey);
+    result.push(template);
+  }
+  return result;
+}
+
+export function getBuiltinTemplates(lang = "en") {
+  const zh = lang === "zh";
+  return [
+    {
+      id: "builtin-bug",
+      name: zh ? "修复缺陷" : "Bug Fix",
+      priority: "high",
+      role: "",
+      tags: ["bug"],
+      description: zh
+        ? "复现问题并确认触发条件，定位根因，实施最小化安全修复，并补充回归测试防止再次发生。"
+        : "Reproduce the issue, isolate the root cause, apply the smallest safe fix, and add a regression test to prevent recurrence.",
+      subtasks: [
+        { id: "s1", text: zh ? "复现问题并确认触发条件" : "Reproduce the bug and confirm the trigger", done: false },
+        { id: "s2", text: zh ? "定位并修复根因" : "Isolate and fix the root cause", done: false },
+        { id: "s3", text: zh ? "补充回归测试" : "Add a regression test", done: false },
+      ],
+      builtin: true,
+    },
+    {
+      id: "builtin-review",
+      name: zh ? "代码评审" : "Code Review",
+      priority: "medium",
+      role: "",
+      tags: ["review"],
+      description: zh
+        ? "检查当前改动的正确性、不变量、边界条件与测试覆盖，给出带文件引用的简洁可执行评审意见。"
+        : "Review current changes for correctness, invariants, edge cases, and test coverage. Report concise, actionable findings with file references.",
+      subtasks: [
+        { id: "s1", text: zh ? "检查不变量与边界条件" : "Check invariants and edge cases", done: false },
+        { id: "s2", text: zh ? "验证相关测试" : "Verify relevant tests", done: false },
+        { id: "s3", text: zh ? "汇总可执行的评审意见" : "Summarize actionable findings", done: false },
+      ],
+      builtin: true,
+    },
+    {
+      id: "builtin-refactor",
+      name: zh ? "重构整理" : "Refactor",
+      priority: "low",
+      role: "",
+      tags: ["refactor"],
+      description: zh
+        ? "在不改变行为的前提下重构目标区域，保持改动最小，并提升关键接缝的可读性。"
+        : "Refactor the target area without changing behavior, keeping the change minimal and clarifying the right seam.",
+      subtasks: [
+        { id: "s1", text: zh ? "确认基线测试" : "Capture baseline tests", done: false },
+        {
+          id: "s2",
+          text: zh ? "在不改变行为的前提下简化目标接缝" : "Simplify the target seam without behavior changes",
+          done: false,
+        },
+        { id: "s3", text: zh ? "重新运行完整验证" : "Re-run full verification", done: false },
+      ],
+      builtin: true,
+    },
+  ];
+}
+
+export function saveTaskTemplate(data, draft) {
+  const normalized = normalizeTemplate(draft);
+  if (!normalized) return { ok: false, reason: "empty_name", template: null };
+  data.templates = Array.isArray(data.templates) ? data.templates : [];
+  const allocateId = () => {
+    const used = new Set(
+      data.templates.map((item) => (item && typeof item.id === "string" ? item.id.trim() : "")).filter(Boolean),
+    );
+    let n = 1;
+    while (used.has(`tpl-${n}`)) n += 1;
+    return `tpl-${n}`;
+  };
+  const nameKey = normalized.name.toLowerCase();
+  const matchIndex = data.templates.findIndex((item) => {
+    if (!item || typeof item !== "object") return false;
+    if (normalized.id && item.id === normalized.id) return true;
+    return typeof item.name === "string" && item.name.trim().toLowerCase() === nameKey;
+  });
+  if (matchIndex !== -1) {
+    const existing = data.templates[matchIndex];
+    const updated = { ...normalized, id: existing.id || normalized.id || allocateId() };
+    data.templates[matchIndex] = updated;
+    return { ok: true, updated: true, template: updated };
+  }
+  if (data.templates.length >= MAX_TASK_TEMPLATES) {
+    return { ok: false, reason: "limit", template: null };
+  }
+  const created = { ...normalized, id: normalized.id || allocateId() };
+  data.templates.unshift(created);
+  return { ok: true, updated: false, template: created };
+}
+
+export function deleteTaskTemplate(data, templateId) {
+  if (!data || !Array.isArray(data.templates)) return { changed: false, removed: null };
+  const index = data.templates.findIndex((item) => item && item.id === templateId);
+  if (index === -1) return { changed: false, removed: null };
+  const [removed] = data.templates.splice(index, 1);
+  return { changed: true, removed };
+}
+
+export function applyTemplateToDraft(template, currentDraft = {}, installedRoles = []) {
+  const source = template && typeof template === "object" ? template : {};
+  const draft = currentDraft && typeof currentDraft === "object" ? currentDraft : {};
+  const fallbackPriority = VALID_PRIORITIES.has(draft.priority) ? draft.priority : "medium";
+  const priority = VALID_PRIORITIES.has(source.priority) ? source.priority : fallbackPriority;
+  const templateRole = typeof source.role === "string" ? source.role.trim() : "";
+  const roles = Array.isArray(installedRoles) ? installedRoles.filter((role) => typeof role === "string") : [];
+  const roleAllowed = templateRole === "shell" || (roles.length > 0 && roles.includes(templateRole));
+  const fallbackRole = typeof draft.role === "string" && draft.role.trim() ? draft.role.trim() : "shell";
+  const role = templateRole && roleAllowed ? templateRole : fallbackRole;
+  return {
+    priority,
+    role,
+    tags: normalizeTags(source.tags),
+    description: String(source.description ?? ""),
+    subtasks: normalizeSubtasks(source.subtasks).map((subtask) => ({ ...subtask, done: false })),
+  };
 }
 
 const QUICK_ADD_PRIORITY_TOKENS = new Map([
@@ -193,7 +548,7 @@ export function moveBoardSelection(columnsCards, currentTaskId, direction) {
 }
 
 export function emptyStore() {
-  return { version: 2, nextSeq: 1, tasks: [], archived: [] };
+  return { version: 2, nextSeq: 1, tasks: [], archived: [], templates: [] };
 }
 
 export function normalizeTask(raw) {
@@ -226,6 +581,7 @@ export function normalizeTask(raw) {
     folder: typeof raw.folder === "string" ? raw.folder : "",
     dependsOn,
     tags: normalizeTags(raw.tags),
+    subtasks: normalizeSubtasks(raw.subtasks),
     tabName: typeof raw.tabName === "string" ? raw.tabName : "",
     runCount: typeof raw.runCount === "number" && raw.runCount >= 0 ? Math.floor(raw.runCount) : raw.tabName ? 1 : 0,
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now(),
@@ -258,7 +614,7 @@ export function normalizeStore(parsed) {
   const parsedSeq = Number.isFinite(rawSeq) && rawSeq >= 1 ? Math.floor(rawSeq) : 1;
   const nextSeq = Math.max(parsedSeq, maxNum + 1);
   sanitizeDependencies(tasks);
-  return { version: 2, nextSeq, tasks, archived };
+  return { version: 2, nextSeq, tasks, archived, templates: normalizeTemplates(parsed.templates) };
 }
 
 export function cloneStoreSnapshot(store) {
@@ -268,7 +624,12 @@ export function cloneStoreSnapshot(store) {
 export function hasStoreContentChanged(prevStore, nextStore) {
   const canonical = (store) => {
     const normalized = cloneStoreSnapshot(store);
-    return JSON.stringify({ nextSeq: normalized.nextSeq, tasks: normalized.tasks, archived: normalized.archived });
+    return JSON.stringify({
+      nextSeq: normalized.nextSeq,
+      tasks: normalized.tasks,
+      archived: normalized.archived,
+      templates: normalized.templates,
+    });
   };
   return canonical(prevStore) !== canonical(nextStore);
 }
@@ -355,7 +716,8 @@ export function summarizeStoreDiff(prevStore, nextStore) {
       old.role !== task.role ||
       old.spaceId !== task.spaceId ||
       JSON.stringify(old.dependsOn ?? []) !== JSON.stringify(task.dependsOn ?? []) ||
-      JSON.stringify(old.tags ?? []) !== JSON.stringify(task.tags ?? [])
+      JSON.stringify(old.tags ?? []) !== JSON.stringify(task.tags ?? []) ||
+      JSON.stringify(old.subtasks ?? []) !== JSON.stringify(task.subtasks ?? [])
     ) {
       updated += 1;
     }
@@ -431,6 +793,7 @@ export function buildAiPlannerPrompt({
     "- spaceId, spaceName, folder: workspace binding (see Space)",
     "- dependsOn: array of task ids this task waits for; every id must exist in tasks",
     '- tags: optional array of up to 8 short module/area labels (e.g. ["auth", "ui"])',
+    '- subtasks: optional checklist array, e.g. ["step 1", "step 2"] or [{ "text": "...", "done": false }]',
     "- tabName: linked terminal tab name; keep unchanged",
     "- runCount: number of runs so far; keep unchanged",
     "- createdAt, updatedAt: epoch milliseconds",
@@ -472,41 +835,6 @@ export function unmetDepsOf(task, byId) {
     const dep = byId.get(depId);
     return dep && dep.column !== "done";
   });
-}
-
-export const CARD_MENU_ROW_HEIGHT = 31;
-export const CARD_MENU_ROW_GAP = 0;
-export const CARD_MENU_HEADER_HEIGHT = 24;
-export const CARD_MENU_INLINE_ROW_HEIGHT = 26;
-export const CARD_MENU_INLINE_BLOCK_HEIGHT = CARD_MENU_INLINE_ROW_HEIGHT * 2 + 6;
-export const CARD_MENU_DIVIDER_HEIGHT = 9;
-export const CARD_MENU_PADDING_Y = 5;
-
-export function computeCardMenuWidth(lang = "en") {
-  return lang === "zh" ? 260 : 284;
-}
-
-export function computeCardMenuHeight({ task, live } = {}) {
-  const isDoneCol = task?.column === "done";
-  const runtimeRows = isDoneCol
-    ? Number(Boolean(live)) + 2
-    : 1 +
-      Number(live?.status === "blocked" && Boolean(live.address)) +
-      Number(task?.column === "in_progress" && live?.status === "done") +
-      Number(task?.column === "in_review" && live?.status === "done");
-  const operationRows =
-    6 +
-    Number(task?.column === "in_progress" || task?.column === "in_review") +
-    Number(!isDoneCol) +
-    Number(Boolean(task?.tabName));
-  const totalRows = runtimeRows + operationRows;
-  // padding(10) + header(24) + 3*divider(27) + inlineBlock(58) = 119
-  const fixedChromeHeight =
-    CARD_MENU_PADDING_Y * 2 +
-    CARD_MENU_HEADER_HEIGHT +
-    CARD_MENU_DIVIDER_HEIGHT * 3 +
-    CARD_MENU_INLINE_BLOCK_HEIGHT;
-  return fixedChromeHeight + totalRows * (CARD_MENU_ROW_HEIGHT + CARD_MENU_ROW_GAP);
 }
 
 export function orderEligibleDependencies(tasks, editingId, selectedIds = []) {
@@ -595,6 +923,7 @@ export function duplicateTaskInStore(data, sourceTaskId, now = Date.now()) {
     folder: source.folder,
     dependsOn: [...(source.dependsOn ?? [])],
     tags: [...(source.tags ?? [])],
+    subtasks: normalizeSubtasks(source.subtasks).map((subtask) => ({ ...subtask, done: false })),
     tabName: "",
     runCount: 0,
     createdAt: now,
@@ -977,79 +1306,6 @@ export function shouldShowFilterStrip({
   return true;
 }
 
-export function computeHeaderLayout(
-  logicalWidth,
-  { lang = "en", hasSpaceBadge = false, searchActive = false } = {},
-) {
-  const full = {
-    compactMain: false,
-    compactNewTask: false,
-    hideScope: false,
-    searchWidth: searchActive ? 204 : 156,
-    spaceMaxWidth: hasSpaceBadge ? 230 : 168,
-    gap: 8,
-  };
-  if (typeof logicalWidth !== "number" || !Number.isFinite(logicalWidth) || logicalWidth <= 0) {
-    return full;
-  }
-  const isZh = lang === "zh";
-  if (logicalWidth < (isZh ? 850 : 780)) {
-    return {
-      compactMain: true,
-      compactNewTask: true,
-      hideScope: true,
-      searchWidth: searchActive ? 112 : 84,
-      spaceMaxWidth: hasSpaceBadge ? 124 : 98,
-      gap: 5,
-    };
-  }
-  if (logicalWidth < (isZh ? 1000 : 930)) {
-    return {
-      compactMain: true,
-      compactNewTask: true,
-      hideScope: false,
-      searchWidth: searchActive ? 124 : 96,
-      spaceMaxWidth: hasSpaceBadge ? 144 : 116,
-      gap: 6,
-    };
-  }
-  if (logicalWidth < (isZh ? 1100 : 1020)) {
-    return {
-      compactMain: true,
-      compactNewTask: false,
-      hideScope: false,
-      searchWidth: searchActive ? 144 : 110,
-      spaceMaxWidth: hasSpaceBadge ? 170 : 132,
-      gap: 7,
-    };
-  }
-  if (logicalWidth < (isZh ? 1220 : 1140)) {
-    return {
-      compactMain: false,
-      compactNewTask: false,
-      hideScope: false,
-      searchWidth: searchActive ? 172 : 132,
-      spaceMaxWidth: hasSpaceBadge ? 196 : 148,
-      gap: 8,
-    };
-  }
-  return full;
-}
-
-export function computeBatchBarLayout(logicalWidth, { lang = "en" } = {}) {
-  if (typeof logicalWidth !== "number" || !Number.isFinite(logicalWidth) || logicalWidth <= 0) {
-    return { compactLabels: false, hideGroupLabels: false, gap: 7 };
-  }
-  const isZh = lang === "zh";
-  if (logicalWidth < (isZh ? 960 : 940)) {
-    return { compactLabels: true, hideGroupLabels: true, gap: 4 };
-  }
-  if (logicalWidth < (isZh ? 1120 : 1080)) {
-    return { compactLabels: false, hideGroupLabels: true, gap: 5 };
-  }
-  return { compactLabels: false, hideGroupLabels: false, gap: 7 };
-}
-
 export function hasPendingHerdrUpdate(updateInfo) {
   const app = updateInfo?.app;
   if (!app || typeof app !== "object") return false;
@@ -1079,6 +1335,7 @@ export function matchesTaskSearch(task, query = "") {
     task.role,
     ...(task.tags ?? []),
     ...(task.tags ?? []).map((tg) => `#${tg}`),
+    ...(Array.isArray(task.subtasks) ? task.subtasks : []).map((subtask) => subtask?.text ?? ""),
   ]
     .map((value) => String(value ?? ""))
     .join(" ")
@@ -1114,33 +1371,6 @@ export function archiveDoneTasks(data, now = Date.now()) {
   }
   if (data.archived.length > 200) data.archived = data.archived.slice(0, 200);
   return doneList.length;
-}
-
-let graphemeSegmenter = null;
-
-function getGraphemeSegmenter() {
-  if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") return null;
-  if (!graphemeSegmenter) {
-    graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  }
-  return graphemeSegmenter;
-}
-
-export function sliceGraphemes(text, maxGraphemes, useSegmenter = true) {
-  const str = String(text ?? "");
-  const limit = Math.max(0, Math.floor(Number(maxGraphemes) || 0));
-  if (!str || limit === 0) return "";
-  if (str.length <= limit) return str;
-  const seg = useSegmenter ? getGraphemeSegmenter() : null;
-  if (!seg) return Array.from(str).slice(0, limit).join("");
-  let result = "";
-  let count = 0;
-  for (const { segment } of seg.segment(str)) {
-    result += segment;
-    count += 1;
-    if (count >= limit) break;
-  }
-  return result;
 }
 
 export function buildTabName(task) {
@@ -1194,11 +1424,17 @@ export function buildReviewTabName(task) {
 export function buildReviewerPrompt(task, focusNote = "") {
   const notes = String(task.description ?? "").trim();
   const focus = String(focusNote ?? "").trim();
+  const subtasks = (Array.isArray(task?.subtasks) ? task.subtasks : []).filter(
+    (item) => item && String(item.text ?? "").trim(),
+  );
   return [
     `Review task ${task.id}: ${task.title}`,
     "",
     "Original task prompt notes:",
     notes || "(none provided)",
+    ...(subtasks.length > 0
+      ? ["", "Checklist:", ...subtasks.map((item) => `- [${item.done ? "x" : " "}] ${item.text}`)]
+      : []),
     ...(focus ? ["", "Review focus:", focus] : []),
     "",
     "Review the uncommitted and branch changes for this task. Verify correctness, edge cases, and relevant tests.",
@@ -1362,370 +1598,11 @@ export function normalizeMotionMode(raw) {
   return raw === "reduced" ? "reduced" : "smooth";
 }
 
-export function computeSegmentedThumbGeometry(widths, activeIndex, gap = 2) {
-  if (!Array.isArray(widths) || widths.length === 0 || !Number.isInteger(activeIndex) || activeIndex < 0 || activeIndex >= widths.length) {
-    return { left: 0, width: 0 };
-  }
-  let left = 0;
-  for (let i = 0; i < activeIndex; i += 1) left += widths[i] + gap;
-  return { left, width: widths[activeIndex] };
-}
-
-export function normalizeHeaderWidth(width, zoom = 1) {
-  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  return Math.max(0, Math.round((width ?? 0) / safeZoom));
-}
-
 export function buildNewMenuChoices(executors, failed = false) {
   const list = Array.isArray(executors) ? executors.filter((a) => a && typeof a === "object" && a.key !== "shell") : [];
   const installed = list.filter((a) => Boolean(a.installed));
   const uninstalled = failed ? [] : list.filter((a) => !a.installed).slice(0, 2);
   return { installed, choices: [...installed, ...uninstalled] };
-}
-
-export function formatHerdrShortcut(rawKeys, isMac = false) {
-  const labels = isMac
-    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
-    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
-  const modifier = new Map([
-    ["ctrl", "control"],
-    ["alt", "alt"],
-    ["shift", "shift"],
-    ["fn", "function"],
-    ["cmd", "platform"],
-    ["super", "platform"],
-    ["win", "platform"],
-    ["secondary", isMac ? "platform" : "control"],
-  ]);
-  const keyLabels = new Map([
-    ...Object.entries(labels),
-    ["escape", "Esc"],
-    ["pageup", "Page Up"],
-    ["pagedown", "Page Down"],
-  ]);
-  return String(rawKeys ?? "")
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((stroke) => {
-      const parts = stroke.split("-");
-      const held = new Set();
-      let key;
-      for (let i = 0; i < parts.length; i += 1) {
-        const part = parts[i];
-        const lower = part.toLowerCase();
-        const mod = modifier.get(lower);
-        if (mod) {
-          held.add(mod);
-        } else if (i === parts.length - 1) {
-          if (/^[A-Z]$/.test(part)) held.add("shift");
-          key = lower;
-        } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
-          key = "-";
-          break;
-        } else if (parts[i + 1]?.length > 1 && parts[i + 1].startsWith(">")) {
-          key = part;
-          i += 1;
-        } else {
-          return stroke;
-        }
-      }
-      if (key === undefined) {
-        key = ["shift", "control", "alt", "platform", "function"].find((m) => held.has(m));
-        if (key === undefined) return stroke;
-        held.delete(key);
-      }
-      const first = [...key][0] ?? "";
-      const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
-      return [
-        ...Object.keys(labels)
-          .filter((m) => held.has(m))
-          .map((m) => labels[m]),
-        label,
-      ].join(isMac ? "" : " ");
-    })
-    .join(", ");
-}
-
-export function normalizeNavKey(rawKey) {
-  const key = String(rawKey ?? "").toLowerCase();
-  if (key === "arrowup") return "up";
-  if (key === "arrowdown") return "down";
-  if (key === "arrowleft") return "left";
-  if (key === "arrowright") return "right";
-  return key;
-}
-
-export const NEW_MENU_MAX_UNSCROLLED_AGENTS = 6;
-export const NEW_MENU_FIXED_CHROME_HEIGHT = 191;
-export const NEW_MENU_VIEWPORT_CHROME_OFFSET = 187;
-export const NEW_MENU_ROW_HEIGHT = 32;
-export const NEW_MENU_ROW_GAP = 3;
-
-export function isNewMenuScrollable(choiceCount, failed, cardHeight) {
-  const totalRows = Math.max(1, Math.floor(Number(choiceCount) || 0) + (failed ? 1 : 0));
-  const fullListHeight = totalRows * NEW_MENU_ROW_HEIGHT + Math.max(0, totalRows - 1) * NEW_MENU_ROW_GAP;
-  return Number(cardHeight) < NEW_MENU_FIXED_CHROME_HEIGHT + fullListHeight;
-}
-
-export function computeSmoothScrollMetrics({
-  contentHeight = 0,
-  viewportHeight = 0,
-  scrollY = 0,
-  trackPadding = 6,
-  minThumbHeight = 28,
-} = {}) {
-  const safeViewport = Math.max(0, Number(viewportHeight) || 0);
-  const safeContent = Math.max(0, Number(contentHeight) || 0);
-  const maxScroll = Math.max(0, Math.round(safeContent - safeViewport));
-  const clampedY = Math.max(0, Math.min(maxScroll, Number(scrollY) || 0));
-  const scrollable = maxScroll > 1;
-  const trackHeight = Math.max(0, Math.round(safeViewport - trackPadding * 2));
-  const thumbHeight =
-    scrollable && trackHeight > 0 && safeContent > 0
-      ? Math.min(trackHeight, Math.max(minThumbHeight, Math.round((safeViewport / safeContent) * trackHeight)))
-      : 0;
-  const thumbTravel = Math.max(0, trackHeight - thumbHeight);
-  const thumbTop = scrollable && maxScroll > 0 ? Math.round((clampedY / maxScroll) * thumbTravel) : 0;
-  return {
-    maxScroll,
-    scrollY: clampedY,
-    scrollable,
-    trackHeight,
-    thumbHeight,
-    thumbTop,
-    thumbTravel,
-    canScrollUp: clampedY > 1,
-    canScrollDown: clampedY < maxScroll - 1,
-  };
-}
-
-export function applySmoothWheelDelta({
-  scrollY = 0,
-  maxScroll = 0,
-  deltaY = 0,
-  deltaLinesY = null,
-  now = 0,
-  lastWheelAt = 0,
-  lastWheelDir = 0,
-  streak = 0,
-} = {}) {
-  const safeMax = Math.max(0, Number(maxScroll) || 0);
-  const current = Math.max(0, Math.min(safeMax, Number(scrollY) || 0));
-  if (safeMax <= 0) {
-    return { scrollY: 0, changed: false, inputKind: "wheel", lastWheelAt: now, lastWheelDir: 0, streak: 0 };
-  }
-  const hasLines = typeof deltaLinesY === "number" && Number.isFinite(deltaLinesY) && deltaLinesY !== 0;
-  if (hasLines) {
-    const dir = deltaLinesY < 0 ? 1 : -1;
-    const rapid = lastWheelDir === dir && now > lastWheelAt && now - lastWheelAt < 140;
-    const nextStreak = rapid ? Math.min(4, (Number(streak) || 0) + 1) : 0;
-    const boost = 1 + nextStreak * 0.18;
-    const base = Math.min(72, Math.abs(deltaLinesY) * 18);
-    const next = Math.max(0, Math.min(safeMax, Math.round(current + dir * base * boost)));
-    return {
-      scrollY: next,
-      changed: next !== current,
-      inputKind: "wheel",
-      lastWheelAt: now,
-      lastWheelDir: dir,
-      streak: nextStreak,
-    };
-  }
-  const safeDelta = typeof deltaY === "number" && Number.isFinite(deltaY) ? deltaY : 0;
-  if (safeDelta === 0) {
-    return { scrollY: current, changed: false, inputKind: "touch", lastWheelAt, lastWheelDir, streak };
-  }
-  const dir = safeDelta < 0 ? 1 : -1;
-  const next = Math.max(0, Math.min(safeMax, Math.round((current - safeDelta) * 10) / 10));
-  return {
-    scrollY: next,
-    changed: Math.abs(next - current) >= 0.1,
-    inputKind: "touch",
-    lastWheelAt: now,
-    lastWheelDir: dir,
-    streak: 0,
-  };
-}
-
-export function applyHorizontalWheelDelta({
-  scrollX = 0,
-  maxScroll = 0,
-  deltaX = 0,
-  deltaY = 0,
-  deltaLinesX = null,
-  deltaLinesY = null,
-  now = 0,
-  lastWheelAt = 0,
-  lastWheelDir = 0,
-  streak = 0,
-} = {}) {
-  const hasLinesX = typeof deltaLinesX === "number" && Number.isFinite(deltaLinesX) && deltaLinesX !== 0;
-  const hasLinesY = typeof deltaLinesY === "number" && Number.isFinite(deltaLinesY) && deltaLinesY !== 0;
-  const activeLines = hasLinesX ? deltaLinesX : hasLinesY ? deltaLinesY : null;
-  const activeDelta =
-    activeLines !== null
-      ? 0
-      : typeof deltaX === "number" && Number.isFinite(deltaX) && deltaX !== 0
-        ? deltaX
-        : typeof deltaY === "number" && Number.isFinite(deltaY)
-          ? deltaY
-          : 0;
-  const res = applySmoothWheelDelta({
-    scrollY: scrollX,
-    maxScroll,
-    deltaY: activeDelta,
-    deltaLinesY: activeLines,
-    now,
-    lastWheelAt,
-    lastWheelDir,
-    streak,
-  });
-  return {
-    scrollX: res.scrollY,
-    changed: res.changed,
-    inputKind: res.inputKind,
-    lastWheelAt: res.lastWheelAt,
-    lastWheelDir: res.lastWheelDir,
-    streak: res.streak,
-  };
-}
-
-export function computeRowRevealScrollY({
-  scrollY = 0,
-  maxScroll = 0,
-  rowIndex = 0,
-  rowHeight = NEW_MENU_ROW_HEIGHT,
-  rowGap = NEW_MENU_ROW_GAP,
-  topPad = 2,
-  viewportHeight = 0,
-  edgeMargin = 6,
-} = {}) {
-  const safeMax = Math.max(0, Number(maxScroll) || 0);
-  const current = Math.max(0, Math.min(safeMax, Number(scrollY) || 0));
-  const safeViewport = Math.max(0, Number(viewportHeight) || 0);
-  if (safeMax <= 0 || safeViewport <= 0) return 0;
-  const idx = Math.max(0, Math.floor(Number(rowIndex) || 0));
-  const rowTop = topPad + idx * (rowHeight + rowGap);
-  const rowBottom = rowTop + rowHeight;
-  let next = current;
-  if (rowTop - edgeMargin < current) next = rowTop - edgeMargin;
-  else if (rowBottom + edgeMargin > current + safeViewport) next = rowBottom + edgeMargin - safeViewport;
-  return Math.max(0, Math.min(safeMax, Math.round(next)));
-}
-
-export function computeNewMenuLayout({
-  choiceCount = 0,
-  failed = false,
-  bounds = null,
-  zoom = 1,
-  mode = "split",
-  boardWeight = null,
-  workspaceWeight = null,
-} = {}) {
-  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const cardWidth = 276;
-  const padX = 8;
-  const gapY = 6;
-  const headerHeight = 52;
-  const topMargin = 10;
-  const bottomMargin = 10;
-  const rowHeight = NEW_MENU_ROW_HEIGHT;
-  const rowGap = NEW_MENU_ROW_GAP;
-  // border(2) + padding(16) + terminal(32) + heading(24) + divider(11) + footer 3 rows(94) + 4 outer gaps(8) + cushion(2)
-  const fixedChromeHeight = NEW_MENU_FIXED_CHROME_HEIGHT;
-  // When overflowing past the cap, show 6 full spacious rows + a 16px peek of the 7th row as a native scroll cue.
-  const scrolledListHeight = 6 * rowHeight + 5 * rowGap + 16;
-  const minCardHeight = fixedChromeHeight + rowHeight;
-
-  const totalRows = Math.max(1, Math.floor(Number(choiceCount) || 0) + (failed ? 1 : 0));
-  const fullListHeight = totalRows * rowHeight + Math.max(0, totalRows - 1) * rowGap;
-  const desiredListHeight = totalRows <= NEW_MENU_MAX_UNSCROLLED_AGENTS ? fullListHeight : scrolledListHeight;
-  const desiredCardHeight = fixedChromeHeight + desiredListHeight;
-
-  const hasBounds =
-    Boolean(bounds) &&
-    typeof bounds.x === "number" &&
-    Number.isFinite(bounds.x) &&
-    typeof bounds.y === "number" &&
-    Number.isFinite(bounds.y) &&
-    typeof bounds.width === "number" &&
-    Number.isFinite(bounds.width) &&
-    typeof bounds.height === "number" &&
-    Number.isFinite(bounds.height);
-
-  if (!hasBounds) {
-    const padTop = 12;
-    const padBottom = 6;
-    return {
-      at: null,
-      placement: "above",
-      scrollable: totalRows > NEW_MENU_MAX_UNSCROLLED_AGENTS,
-      cardWidth,
-      cardHeight: desiredCardHeight,
-      padLeft: padX,
-      padRight: padX,
-      padTop,
-      padBottom,
-      overlayWidth: cardWidth + padX * 2,
-      overlayHeight: desiredCardHeight + padTop + padBottom,
-    };
-  }
-
-  const triggerTop = bounds.y / safeZoom;
-  const triggerBottom = (bounds.y + bounds.height) / safeZoom;
-  const triggerRight = (bounds.x + bounds.width) / safeZoom;
-  const availableAbove = Math.max(0, triggerTop - headerHeight - topMargin - gapY);
-
-  let availableBelow = 0;
-  if (mode !== "board") {
-    const boardLogicalH = Math.max(120, triggerTop - headerHeight - 8);
-    const wBoard = typeof boardWeight === "number" && Number.isFinite(boardWeight) && boardWeight > 0
-      ? boardWeight
-      : mode === "terminal"
-        ? 28
-        : 58;
-    const wWork = typeof workspaceWeight === "number" && Number.isFinite(workspaceWeight) && workspaceWeight > 0
-      ? workspaceWeight
-      : mode === "terminal"
-        ? 72
-        : 42;
-    const estimatedWorkspaceH = boardLogicalH * (wWork / wBoard);
-    availableBelow = Math.max(0, estimatedWorkspaceH - 38 - gapY - bottomMargin);
-  }
-
-  const placement =
-    mode !== "board" && availableAbove < desiredCardHeight && availableBelow > availableAbove ? "below" : "above";
-  const chosenSpace = placement === "below" ? availableBelow : availableAbove;
-  const cardHeight = Math.max(minCardHeight, Math.min(desiredCardHeight, Math.floor(chosenSpace)));
-  const scrollable = isNewMenuScrollable(choiceCount, failed, cardHeight);
-
-  const padTop = placement === "above" ? 12 : 4;
-  const padBottom = placement === "above" ? 6 : 16;
-
-  const cardLeftLogical = triggerRight - cardWidth;
-  const desiredOverlayX = (cardLeftLogical - padX) * safeZoom;
-  const overlayX = Math.max(0, Math.round(desiredOverlayX));
-  const padLeft = Math.max(0, Math.round((cardLeftLogical * safeZoom - overlayX) / safeZoom));
-  const padRight = padX;
-
-  const cardTopLogical = placement === "above" ? triggerTop - gapY - cardHeight : triggerBottom + gapY;
-  const desiredOverlayY = (cardTopLogical - padTop) * safeZoom;
-  const overlayY = Math.max(0, Math.round(desiredOverlayY));
-  const actualPadTop = Math.max(0, Math.round((cardTopLogical * safeZoom - overlayY) / safeZoom));
-
-  return {
-    at: { x: overlayX, y: overlayY },
-    placement,
-    scrollable,
-    cardWidth,
-    cardHeight,
-    padLeft,
-    padRight,
-    padTop: actualPadTop,
-    padBottom,
-    overlayWidth: cardWidth + padLeft + padRight,
-    overlayHeight: cardHeight + actualPadTop + padBottom,
-  };
 }
 
 export function countOpenTasksBySpace(tasks) {
@@ -1735,68 +1612,6 @@ export function countOpenTasksBySpace(tasks) {
     counts[task.spaceId] = (counts[task.spaceId] ?? 0) + 1;
   }
   return counts;
-}
-
-export const SPACE_PICKER_MAX_UNSCROLLED_ROWS = 6;
-export const SPACE_PICKER_ROW_HEIGHT = 32;
-export const SPACE_PICKER_ROW_GAP = 2;
-export const SPACE_PICKER_VIEWPORT_CHROME_OFFSET = 117;
-export const SPACE_PICKER_FIXED_CHROME_HEIGHT = 121;
-
-export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macInset = 14, zoom = 1 } = {}) {
-  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const safeInset = typeof macInset === "number" && Number.isFinite(macInset) && macInset >= 0 ? macInset : 14;
-  const cardWidth = 272;
-  const padX = 8;
-  const padTop = 2;
-  const padBottom = 16;
-  const gapY = 5;
-
-  const totalRows = Math.max(1, Math.floor(Number(spaceCount) || 0));
-  const scrollable = totalRows > SPACE_PICKER_MAX_UNSCROLLED_ROWS;
-  const listHeight = scrollable
-    ? SPACE_PICKER_MAX_UNSCROLLED_ROWS * SPACE_PICKER_ROW_HEIGHT +
-      (SPACE_PICKER_MAX_UNSCROLLED_ROWS - 1) * SPACE_PICKER_ROW_GAP +
-      16
-    : totalRows * SPACE_PICKER_ROW_HEIGHT + Math.max(0, totalRows - 1) * SPACE_PICKER_ROW_GAP;
-  const cardHeight = SPACE_PICKER_FIXED_CHROME_HEIGHT + listHeight;
-
-  const hasBounds =
-    bounds &&
-    Number.isFinite(Number(bounds.x)) &&
-    Number.isFinite(Number(bounds.y)) &&
-    Number.isFinite(Number(bounds.height));
-  const triggerLeft = hasBounds ? Number(bounds.x) : (safeInset + 23.5) * safeZoom;
-  const triggerBottom = hasBounds ? Number(bounds.y) + Number(bounds.height) : 40 * safeZoom;
-
-  const desiredX = triggerLeft - padX * safeZoom;
-  const overlayX = Math.max(0, Math.round(desiredX));
-  const padLeft = Math.max(0, Math.round((triggerLeft - overlayX) / safeZoom));
-  const overlayY = Math.max(0, Math.round(triggerBottom + (gapY - padTop) * safeZoom));
-
-  return {
-    at: { x: overlayX, y: overlayY },
-    scrollable,
-    cardWidth,
-    cardHeight,
-    padLeft,
-    padRight: padX,
-    padTop,
-    padBottom,
-    overlayWidth: cardWidth + padLeft + padX,
-    overlayHeight: cardHeight + padTop + padBottom,
-  };
-}
-
-export function computeCompletionProgress(tasks, trackWidth) {
-  const total = tasks.length;
-  const done = tasks.filter((t) => t?.column === "done").length;
-  const ratio = total > 0 ? done / total : 0;
-  const fillWidth =
-    total > 0 && trackWidth > 0
-      ? Math.max(0, Math.min(Math.round(trackWidth), Math.round(trackWidth * ratio)))
-      : 0;
-  return { total, done, ratio, fillWidth, allDone: total > 0 && done === total };
 }
 
 export function formatElapsedAge(sinceMs, nowMs = Date.now(), lang = "en") {
@@ -2015,210 +1830,3 @@ export function resolveEffectiveDensity(sharedRaw, optionDensity = "comfortable"
   return opt;
 }
 
-const LEADING_EMOJI_CLUSTER_RE =
-  /^(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*)/u;
-
-export function formatSpaceMark(name, useSegmenter = true) {
-  const trimmed = String(name ?? "").trimStart();
-  if (!trimmed) return "?";
-  let mark = "";
-  const seg = useSegmenter ? getGraphemeSegmenter() : null;
-  if (seg) {
-    mark = seg.segment(trimmed)[Symbol.iterator]().next().value?.segment ?? "";
-  } else {
-    mark = trimmed.match(LEADING_EMOJI_CLUSTER_RE)?.[0] ?? Array.from(trimmed)[0] ?? "";
-  }
-  return String(mark || "?").toUpperCase();
-}
-
-export function truncateGraphemes(text, maxGraphemes, useSegmenter = true) {
-  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
-  const limit = Math.max(1, Math.floor(Number(maxGraphemes) || 1));
-  if (!clean) return "";
-  if (clean.length <= limit) return clean;
-  const seg = useSegmenter ? getGraphemeSegmenter() : null;
-  if (!seg) {
-    const units = Array.from(clean);
-    if (units.length <= limit) return clean;
-    return `${units.slice(0, Math.max(1, limit - 1)).join("").trimEnd()}…`;
-  }
-  const units = [];
-  let exceeds = false;
-  for (const { segment } of seg.segment(clean)) {
-    if (units.length >= limit) {
-      exceeds = true;
-      break;
-    }
-    units.push(segment);
-  }
-  if (!exceeds) return clean;
-  return `${units.slice(0, Math.max(1, limit - 1)).join("").trimEnd()}…`;
-}
-
-export function computeProgramInkColors(baseTheme, programBg) {
-  if (typeof programBg !== "string" || !/^#[0-9a-fA-F]{6}$/.test(programBg)) return null;
-  const rgb = [1, 3, 5].map((offset) => Number.parseInt(programBg.slice(offset, offset + 2), 16));
-  const linear = rgb.map((channel) => {
-    const value = channel / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
-  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-  const blackContrast = (luminance + 0.05) / 0.05;
-  const whiteContrast = 1.05 / (luminance + 0.05);
-  const ink = blackContrast >= whiteContrast ? [0, 0, 0] : [255, 255, 255];
-  const hex = (channels) => "#" + channels.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("");
-  const mix = (inkWeight) => hex(ink.map((channel, index) => channel * inkWeight + rgb[index] * (1 - inkWeight)));
-  return {
-    ...baseTheme,
-    foreground: hex(ink),
-    muted: mix(0.72),
-    dim: mix(0.52),
-    hover: mix(0.12),
-    raised: mix(0.14),
-    accent: mix(0.9),
-    working: mix(0.84),
-    blocked: mix(0.94),
-    done: mix(0.66),
-  };
-}
-
-function parseHexRgb(color) {
-  if (typeof color !== "string") return null;
-  const raw = color.trim();
-  if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
-    return [1, 2, 3].map((i) => Number.parseInt(raw[i] + raw[i], 16));
-  }
-  if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(raw)) {
-    return [1, 3, 5].map((i) => Number.parseInt(raw.slice(i, i + 2), 16));
-  }
-  return null;
-}
-
-function formatHexRgb(rgb, alpha = null) {
-  const clampByte = (v) => Math.max(0, Math.min(255, Math.round(v)));
-  const hexByte = (v) => clampByte(v).toString(16).padStart(2, "0");
-  const base = "#" + rgb.map(hexByte).join("");
-  if (alpha === null || alpha === undefined) return base;
-  return base + hexByte(Math.max(0, Math.min(1, Number(alpha))) * 255);
-}
-
-function relativeLuminance(rgb) {
-  const linear = rgb.map((channel) => {
-    const value = channel / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-}
-
-export function withAlpha(color, alpha, fallback = color) {
-  const rgb = parseHexRgb(color);
-  if (!rgb) return fallback;
-  return formatHexRgb(rgb, alpha);
-}
-
-export function mixColors(colorA, colorB, weightB = 0.5, fallback = colorA) {
-  const rgbA = parseHexRgb(colorA);
-  const rgbB = parseHexRgb(colorB);
-  if (!rgbA || !rgbB) return fallback;
-  const w = Math.max(0, Math.min(1, Number(weightB) || 0));
-  return formatHexRgb(rgbA.map((channel, index) => channel * (1 - w) + rgbB[index] * w));
-}
-
-// Theme-adaptive satin surface, hairline, and iOS tinted semantic material palette.
-export function computeSurfacePalette(t = {}) {
-  const baseBgRgb = parseHexRgb(t.canvas) ?? parseHexRgb(t.background) ?? parseHexRgb(t.chrome);
-  const isDark = baseBgRgb ? relativeLuminance(baseBgRgb) < 0.38 : true;
-  const danger = t.blocked || t.ansi1 || t.working;
-  const accent = t.accent || t.foreground;
-  const warn = t.working || t.accent;
-  const done = t.ansi2 || t.done || t.accent;
-
-  const dangerRgb = parseHexRgb(danger);
-  const dangerSolidInk = dangerRgb
-    ? formatHexRgb(relativeLuminance(dangerRgb) > 0.42 ? [18, 20, 24] : [255, 255, 255])
-    : (t.solid_foreground ?? t.foreground);
-
-  const columnBg = isDark
-    ? mixColors(t.canvas, t.chrome, 0.72, t.chrome)
-    : mixColors(t.chrome, t.foreground, 0.025, t.chrome);
-  const cardBase = isDark
-    ? mixColors(t.surface, t.raised, 0.36, t.surface)
-    : (t.popover || t.surface);
-  const cardBg = isDark ? mixColors(cardBase, t.foreground, 0.02, cardBase) : cardBase;
-  const cardHoverBg = isDark
-    ? mixColors(t.surface, t.raised, 0.82, t.raised)
-    : mixColors(cardBg, t.foreground, 0.025, t.hover);
-
-  const wellBg = isDark
-    ? mixColors(t.canvas, t.background, 0.55, t.background)
-    : mixColors(t.chrome, t.foreground, 0.055, t.background);
-  const thumbBg = isDark
-    ? mixColors(t.raised, t.foreground, 0.075, t.raised)
-    : (t.popover || t.background);
-  const popoverBg = t.popover || t.surface;
-
-  return {
-    isDark,
-    danger,
-    dangerSolidInk,
-
-    // Translucent glass hairlines (prevents opaque 1px SDF stair-stepping on rounded corners)
-    hairlineFaint: withAlpha(t.foreground, isDark ? 0.06 : 0.065, t.border),
-    hairline: withAlpha(t.foreground, isDark ? 0.09 : 0.085, t.border),
-    inputBorder: withAlpha(t.foreground, isDark ? 0.125 : 0.14, t.input || t.border),
-    hairlineHover: withAlpha(t.foreground, isDark ? 0.16 : 0.15, t.muted),
-    hairlineStrong: withAlpha(t.foreground, isDark ? 0.24 : 0.22, t.muted),
-    divider: withAlpha(t.foreground, isDark ? 0.075 : 0.08, t.border),
-    thumbRim: withAlpha(t.foreground, isDark ? 0.13 : 0.08, t.border),
-    popoverBorder: withAlpha(t.foreground, isDark ? 0.125 : 0.10, t.border),
-
-    // 5-step satin elevation ladder
-    columnBg,
-    columnDropBg: mixColors(columnBg, accent, isDark ? 0.10 : 0.07, t.raised),
-    columnBlockedDropBg: mixColors(columnBg, danger, isDark ? 0.10 : 0.07, t.raised),
-    emptyWellBg: withAlpha(t.foreground, isDark ? 0.026 : 0.03, t.surface),
-
-    cardBg,
-    cardHoverBg,
-    cardSelectedBg: mixColors(cardHoverBg, accent, isDark ? 0.09 : 0.06, t.raised),
-    cardCheckedBg: mixColors(cardHoverBg, accent, isDark ? 0.15 : 0.10, t.selected),
-    cardBlockedBg: mixColors(cardBg, danger, isDark ? 0.08 : 0.05, cardBg),
-    cardBlockedHoverBg: mixColors(cardHoverBg, danger, isDark ? 0.11 : 0.07, t.raised),
-
-    wellBg,
-    thumbBg,
-    popoverBg,
-    batchBarBg: mixColors(t.chrome, accent, isDark ? 0.06 : 0.04, t.chrome),
-    batchBarBorder: withAlpha(accent, isDark ? 0.34 : 0.28, accent),
-
-    // Borderless Apple tonal fills for neutral interactive controls
-    controlBg: withAlpha(t.foreground, isDark ? 0.06 : 0.05, t.surface),
-    controlHover: withAlpha(t.foreground, isDark ? 0.11 : 0.09, t.hover),
-    controlActive: withAlpha(t.foreground, isDark ? 0.15 : 0.13, t.selected),
-    pillBg: withAlpha(t.foreground, isDark ? 0.065 : 0.055, t.chrome),
-    pillHover: withAlpha(t.foreground, isDark ? 0.12 : 0.10, t.hover),
-    chipBg: withAlpha(t.foreground, isDark ? 0.055 : 0.05, t.chrome),
-    chipHover: withAlpha(t.foreground, isDark ? 0.105 : 0.09, t.hover),
-    rowHover: t.hover || withAlpha(t.foreground, isDark ? 0.09 : 0.06, t.hover),
-    rowActive: t.selected || withAlpha(t.foreground, isDark ? 0.14 : 0.10, t.selected),
-
-    // iOS tinted semantic materials
-    accentTint: withAlpha(accent, isDark ? 0.14 : 0.10, t.raised),
-    accentTintHover: withAlpha(accent, isDark ? 0.22 : 0.16, t.hover),
-    accentRim: withAlpha(accent, isDark ? 0.28 : 0.24, accent),
-    accentFocusRing: withAlpha(accent, isDark ? 0.50 : 0.45, accent),
-
-    dangerTint: withAlpha(danger, isDark ? 0.15 : 0.10, t.raised),
-    dangerTintHover: withAlpha(danger, isDark ? 0.24 : 0.16, t.hover),
-    dangerRim: withAlpha(danger, isDark ? 0.30 : 0.26, danger),
-    dangerFocusRing: withAlpha(danger, isDark ? 0.52 : 0.46, danger),
-
-    warnTint: withAlpha(warn, isDark ? 0.14 : 0.11, t.raised),
-    warnTintHover: withAlpha(warn, isDark ? 0.22 : 0.17, t.hover),
-    warnRim: withAlpha(warn, isDark ? 0.28 : 0.24, warn),
-
-    doneTint: withAlpha(done, isDark ? 0.14 : 0.10, t.raised),
-    doneTintHover: withAlpha(done, isDark ? 0.22 : 0.16, t.hover),
-    doneRim: withAlpha(done, isDark ? 0.28 : 0.24, done),
-  };
-}

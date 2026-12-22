@@ -85,6 +85,12 @@
       "command": "kanban.lang",
       "group": "Kanban",
       "words": "chinese english i18n"
+    },
+    {
+      "title": "Kanban: Export Board as Markdown",
+      "command": "kanban.export_markdown",
+      "group": "Kanban",
+      "words": "export copy markdown md report summary clipboard"
     }
   ]
 }

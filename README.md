@@ -231,7 +231,7 @@ Switch to `kanban` from **Settings → Look** or the Command Palette (`Ctrl+Shif
 
 ## Command Palette
 
-The mod registers 14 commands, all listed in Herdr's Command Palette under **Kanban** and declared in [`mods/kanban/mod.json`](mods/kanban/mod.json):
+The mod registers 15 commands, all listed in Herdr's Command Palette under **Kanban** and declared in [`mods/kanban/mod.json`](mods/kanban/mod.json):
 
 | Mod command | Palette title | Action |
 |---|---|---|
@@ -249,6 +249,7 @@ The mod registers 14 commands, all listed in Herdr's Command Palette under **Kan
 | `kanban.undo` | Kanban: Undo Last Change | Undo the last board change (up to 10 steps) |
 | `kanban.redo` | Kanban: Redo Last Change | Redo the last undone board change (up to 10 steps) |
 | `kanban.lang` | Kanban: Switch Language (EN/中文) | Toggle between English and 简体中文 |
+| `kanban.export_markdown` | Kanban: Export Board as Markdown | Copy the current board view as Markdown |
 
 ### Optional Keybindings
 
@@ -280,6 +281,7 @@ Press `?` on the board to open the built-in dialog. The full reference lives in 
 |---|---|
 | `↑ ↓ ← →` / `h j k l` | Select card (2D) |
 | `Shift + ← / →` | Move card(s) across lanes |
+| `Alt + ↑ / ↓` | Reorder card within column (also `Alt + j / k`) |
 | `Shift + ↑ / ↓` | Extend multi-select up / down (also `Shift + j / k`) |
 | `x` | Toggle multi-select on card |
 | `Ctrl/⌘ + A` | Select all visible cards |
@@ -296,6 +298,7 @@ Press `?` on the board to open the built-in dialog. The full reference lives in 
 | `c` | Comfortable / Compact density |
 | `Ctrl/⌘ + Z` | Undo last change (up to 10) |
 | `Ctrl/⌘ + Shift + Z` | Redo last change (also `Ctrl + Y`) |
+| `Ctrl/⌘ + Shift + C` | Export current board as Markdown |
 | `Ctrl/⌘ + Enter` | Save / launch active dialog |
 | `?` | Open this shortcuts dialog |
 | `Esc` | Clear selection / close |
@@ -341,15 +344,16 @@ herdr-kanban/
 │   ├── chrome.js                # Header bar, Space switcher, scrollable dock new-menu, stacked terminal dock, and pane header
 │   ├── editor.js                # Task editor modal and AI Plan & Organize launcher
 │   ├── overlays.js              # Card context menu, Archive browser, Reviewer handoff, Quick-Look, and Shortcuts
-│   ├── store.js                 # Pure domain logic (schema, tags, multi-token search, priority sort, batch ops, quick-add parser, DAG, undo stack, AI prompts)
+│   ├── store.js                 # Pure domain logic (schema, subtasks, templates, Markdown export, tags, search, batch ops, DAG, undo stack, AI prompts)
+│   ├── layout-math.js           # Zero-import pure geometry, spring-scroll physics, color/satin-surface math, and grapheme utilities
 │   ├── i18n.js                  # English & Simplified Chinese dictionary
-│   ├── mod.json                 # Mod manifest with 14 Command Palette commands
+│   ├── mod.json                 # Mod manifest with 15 Command Palette commands
 │   ├── arrow-down-wide-narrow.svg # Monochrome sort icon for per-column priority sorting
 │   ├── sparkle.svg              # Monochrome 4-point star icon for AI Plan & Organize
 │   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install/uninstall scripts + unified verify.mjs gate
-├── tests/                       # 172 zero-dependency Node.js tests (store, batch-tags, renderers, controller, helpers)
+├── tests/                       # 205 zero-dependency Node.js tests (store, batch-tags, renderers, controller, helpers)
 └── .github/                     # CI workflow, Issue forms, and PR template
 ```
 

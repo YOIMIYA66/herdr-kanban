@@ -483,6 +483,11 @@ export const batchMethods = {
       cx.stop_propagation();
       return;
     }
+    if (mod && shift && key === "c") {
+      this.exportCurrentBoardMarkdown(cx, { tasks: filtered });
+      cx.stop_propagation();
+      return;
+    }
     if (mod && !shift && key === "a") {
       this.selectAllVisible(cx, filtered);
       cx.stop_propagation();

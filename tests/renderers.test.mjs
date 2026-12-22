@@ -9,6 +9,12 @@ test("Kanban renderer and controller modules are acyclic and export their public
     name,
     readFileSync(new URL(`../mods/kanban/${name}.js`, import.meta.url), "utf8"),
   ]));
+  const layoutMathSrc = readFileSync(new URL("../mods/kanban/layout-math.js", import.meta.url), "utf8");
+  const storeSrc = readFileSync(new URL("../mods/kanban/store.js", import.meta.url), "utf8");
+  assert.doesNotMatch(layoutMathSrc, /\bfrom\s+["']/);
+  const storeImports = [...storeSrc.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map((match) => match[1]);
+  assert.ok(storeImports.length > 0);
+  assert.ok(storeImports.every((specifier) => specifier === "./layout-math.js"));
   for (const name of files.slice(0, -1)) {
     assert.doesNotMatch(sources[name], /from\s+["']\.\/main\.js["']/);
   }
@@ -276,6 +282,7 @@ test("kanban manifest registers the complete native command palette", () => {
       "kanban.undo",
       "kanban.redo",
       "kanban.lang",
+      "kanban.export_markdown",
     ],
   );
   for (const entry of manifest.palette) {
@@ -1918,6 +1925,265 @@ test("renderPaneHeader close button routes through shared planPaneClose", async 
       runCalls.length = 0;
       directClose({}, cx);
       assert.deepEqual(runCalls, [["pane.close", { pane: "p-1" }]]);
+    },
+  );
+});
+
+test("renderCard renders interactive subtask progress pill and opens Quick Look on click", async () => {
+  const runtimeKey = "__kanbanCardSubtasksPillTest";
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      props: () => ({ lang: "en" }),
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderCard } = await importModule("card");
+      const t = createMockTheme();
+      const quickLookCalls = [];
+      const view = {
+        executors: [],
+        selectedTaskId: null,
+        selectedIds: new Set(),
+        dragTaskId: null,
+        dragOverCol: null,
+        dragOverTaskId: null,
+        openQuickLook: (task) => quickLookCalls.push(task.id),
+        readCachedTail: () => "",
+      };
+      const taskWithSubs = {
+        id: "T-1",
+        title: "Build checklist",
+        description: "",
+        column: "todo",
+        priority: "medium",
+        role: "shell",
+        dependsOn: [],
+        tags: [],
+        subtasks: [
+          { id: "s1", text: "Step one", done: true },
+          { id: "s2", text: "Step two", done: false },
+        ],
+        tabName: "",
+        runCount: 0,
+      };
+      const taskWithoutSubs = { ...taskWithSubs, id: "T-2", subtasks: [] };
+      const byId = new Map([
+        ["T-1", taskWithSubs],
+        ["T-2", taskWithoutSubs],
+      ]);
+
+      renderCard(view, t, taskWithSubs, byId, null, null, false, false, null, { lang: "en", smooth: false });
+      const badgeClick = runtime.__handlers.get("click:kb-subtasks-T-1");
+      assert.equal(typeof badgeClick, "function");
+      assert.ok(runtime.__records.flatMap((r) => r.texts).includes("1/2"));
+      let stopped = 0;
+      badgeClick({}, { stop_propagation: () => { stopped += 1; } });
+      assert.equal(stopped, 1);
+      assert.deepEqual(quickLookCalls, ["T-1"]);
+
+      runtime.__handlers.clear();
+      renderCard(view, t, taskWithoutSubs, byId, null, null, false, false, null, { lang: "en", smooth: false });
+      assert.equal(runtime.__handlers.has("click:kb-subtasks-T-2"), false);
+    },
+  );
+});
+
+test("renderEditor renders templates strip, save-template row, and interactive checklist controls", async () => {
+  const runtimeKey = "__kanbanEditorTemplatesSubtasksTest";
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      props: () => ({ lang: "en", overlay: "ov-ed" }),
+      settings: () => ({ zoom: 1 }),
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderEditor } = await importModule("editor");
+      const { createHorizontalScrollState } = await importModule("ui");
+      const t = createMockTheme();
+      const events = [];
+      let closedOverlay = null;
+      runtime.closeOverlay = (id) => { closedOverlay = id; };
+
+      const view = {
+        editingId: null,
+        editingTask: null,
+        allTasks: [],
+        executors: [{ key: "codex", name: "Codex", installed: true, run: ["codex"] }],
+        titleText: "Fix race",
+        descText: "",
+        colValue: "todo",
+        prioValue: "high",
+        roleValue: "codex",
+        spaceIdValue: "",
+        dependsOn: [],
+        tagsList: ["bug"],
+        tagsText: "bug",
+        subtasks: [{ id: "s1", text: "Reproduce", done: false }],
+        subtaskDraft: "Add test",
+        subtaskFocused: false,
+        subtaskInput: { value: () => "Add test" },
+        templates: [{ id: "tpl-custom", name: "My Preset", priority: "high", role: "codex", tags: ["bug"], description: "", subtasks: [] }],
+        templateNameOpen: true,
+        templateNameDraft: "My Preset",
+        templateNameFocused: false,
+        templateNameInput: { value: () => "My Preset" },
+        templateBusy: false,
+        editorTemplatesScroll: createHorizontalScrollState(),
+        titleInput: { value: () => "Fix race" },
+        descInput: { value: () => "" },
+        tagsInput: { value: () => "bug" },
+        handle: {},
+        applyEditorTemplate: (_cx, tpl) => events.push(["apply", tpl.id]),
+        deleteCustomTemplate: (_cx, id) => events.push(["deleteTpl", id]),
+        saveEditorAsTemplate: () => events.push(["saveTpl"]),
+        closeSaveTemplateMode: () => events.push(["closeSaveTpl"]),
+        addEditorSubtask: () => events.push(["addSub"]),
+        toggleEditorSubtask: (_cx, id) => events.push(["toggleSub", id]),
+        removeEditorSubtask: (_cx, id) => events.push(["removeSub", id]),
+      };
+
+      renderEditor(view, t, createMockCx());
+      assert.equal(typeof runtime.__handlers.get("click:ed-tpl-builtin-bug"), "function");
+      assert.equal(typeof runtime.__handlers.get("click:ed-tpl-tpl-custom"), "function");
+      assert.equal(typeof runtime.__handlers.get("click:ed-tpl-del-tpl-custom"), "function");
+      assert.equal(typeof runtime.__handlers.get("click:ed-template-confirm-save"), "function");
+      assert.equal(typeof runtime.__handlers.get("click:ed-subtask-s1"), "function");
+      assert.equal(typeof runtime.__handlers.get("click:ed-subtask-del-s1"), "function");
+      assert.equal(typeof runtime.__handlers.get("click:ed-subtask-add"), "function");
+
+      const cx = { ...createMockCx(), stop_propagation: () => {} };
+      runtime.__handlers.get("click:ed-tpl-builtin-bug")({}, cx);
+      runtime.__handlers.get("click:ed-tpl-del-tpl-custom")({}, cx);
+      runtime.__handlers.get("click:ed-template-confirm-save")({}, cx);
+      runtime.__handlers.get("click:ed-subtask-s1")({}, cx);
+      runtime.__handlers.get("click:ed-subtask-del-s1")({}, cx);
+      runtime.__handlers.get("click:ed-subtask-add")({}, cx);
+      // Escape while templateNameOpen closes save-template mode instead of closing the whole editor.
+      runtime.__handlers.get("key:kanban-editor")({ key: "escape", modifiers: {} }, cx);
+      assert.equal(closedOverlay, null);
+      assert.deepEqual(events, [
+        ["apply", "builtin-bug"],
+        ["deleteTpl", "tpl-custom"],
+        ["saveTpl"],
+        ["toggleSub", "s1"],
+        ["removeSub", "s1"],
+        ["addSub"],
+        ["closeSaveTpl"],
+      ]);
+    },
+  );
+});
+
+test("renderQuickLook, renderShortcuts, and board-bars wire subtasks toggle and Markdown export controls", async () => {
+  const runtimeKey = "__kanbanQlExportControlsTest";
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      props: () => ({ lang: "en", overlay: "ov-ql" }),
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderQuickLook, renderShortcuts } = await importModule("overlays");
+      const { renderBoardTopBars, renderBoardBottomBars } = await importModule("board-bars");
+      const { createHorizontalScrollState } = await importModule("ui");
+      const t = createMockTheme();
+      const events = [];
+      const task = {
+        id: "T-9",
+        title: "Ship v1.4",
+        description: "Checklist and export",
+        column: "in_progress",
+        priority: "high",
+        role: "shell",
+        dependsOn: [],
+        tags: ["release"],
+        subtasks: [{ id: "s1", text: "Write tests", done: false }],
+        tabName: "",
+        runCount: 0,
+      };
+      const view = {
+        syncIfStale: () => {},
+        store: { tasks: [task], archived: [] },
+        allTasks: [task],
+        qlTaskId: "T-9",
+        qlHistory: [],
+        executors: [],
+        handle: {},
+        selectedIds: new Set(["T-9"]),
+        selectMode: true,
+        tagBarScroll: createHorizontalScrollState(),
+        unlinkedAgentsScroll: createHorizontalScrollState(),
+        batchTagScroll: createHorizontalScrollState(),
+        batchActionsScroll: createHorizontalScrollState(),
+        undoStack: [],
+        redoStack: [],
+        toggleQuickLookSubtask: (_cx, taskId, subId) => events.push(["qlSub", taskId, subId]),
+        copyTaskMarkdown: (_cx, target) => events.push(["copyMd", target.id]),
+        exportCurrentBoardMarkdown: (_cx, opts) => events.push(["exportMd", opts.tasks.length]),
+        toggleSelectMode: () => {},
+      };
+
+      renderQuickLook(view, t, createMockCx());
+      runtime.__handlers.get("click:kb-ql-sub-s1")({}, createMockCx());
+      runtime.__handlers.get("click:kb-ql-copy-md")({}, createMockCx());
+
+      runtime.__records.length = 0;
+      renderShortcuts(view, t);
+      const shortcutTexts = runtime.__records.flatMap((r) => r.texts);
+      assert.ok(shortcutTexts.includes("Ctrl/⌘ + Shift + C"));
+      assert.ok(shortcutTexts.includes("Export current board as Markdown"));
+
+      renderBoardTopBars(view, t, {
+        lang: "en",
+        zoom: 1,
+        smooth: false,
+        scope: "all",
+        activeSpace: null,
+        prioFilter: "high",
+        prioMeta: { key: "high", labelKey: "prioHigh", token: "blocked" },
+        tagFilter: "release",
+        activeTagKey: "release",
+        trimmedQuery: "",
+        tagCounts: [{ key: "release", tag: "release", count: 1 }],
+        hasOrphanActiveTag: false,
+        showTagBar: true,
+        showFilterStrip: true,
+        multiActive: true,
+        allTasks: [task],
+        filtered: [task],
+      });
+      runtime.__handlers.get("click:kb-tagbar-export-md")({}, createMockCx());
+      runtime.__handlers.get("click:kb-filter-export-md")({}, createMockCx());
+
+      renderBoardBottomBars(view, t, {
+        lang: "en",
+        zoom: 1,
+        smooth: false,
+        allTasks: [task],
+        filtered: [task],
+        byId: new Map([["T-9", task]]),
+        unlinkedAgents: [],
+        multiActive: true,
+        selectedCount: 1,
+        selectedTasks: [task],
+        activeSelectedIds: ["T-9"],
+        allVisibleSelected: true,
+        batchLayout: { gap: 6, hideGroupLabels: false, compactLabels: false },
+        batchColumnKeys: { todo: "colTodo", in_progress: "colInProgressShort", in_review: "colInReviewShort", done: "colDone" },
+        batchTagClean: "",
+        tagCounts: [],
+        showInlineBatchUndo: false,
+        showStandaloneUndoBanner: false,
+        extLabel: "",
+      });
+      runtime.__handlers.get("click:kb-batch-export-md")({}, createMockCx());
+
+      assert.deepEqual(events, [
+        ["qlSub", "T-9", "s1"],
+        ["copyMd", "T-9"],
+        ["exportMd", 1],
+        ["exportMd", 1],
+        ["exportMd", 1],
+      ]);
     },
   );
 });

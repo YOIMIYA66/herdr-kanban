@@ -4,6 +4,8 @@ import {
   normalizeStore,
   cloneStoreSnapshot,
   archiveSingleTask,
+  MAX_TASK_SUBTASKS,
+  MAX_TASK_TEMPLATES,
 } from "../mods/kanban/store.js";
 import { loadKanbanModule } from "./helpers.mjs";
 
@@ -3007,6 +3009,678 @@ test("single-task deletes strip dangling dependsOn via batchDeleteTasks and clos
     assert.deepEqual(saved.tasks.find((t) => t.id === "T-3").dependsOn, ["T-2"]);
     assert.ok(runs.some((entry) => entry.cmd === "tab.close" && entry.args.id === "tab-1"));
     assert.deepEqual(closed, ["ov-del"]);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("runOrFocusTask includes unchecked subtasks in launch prompt even when description is empty", async () => {
+  const runtimeKey = "__kanbanLaunchPromptSubtasksTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const runs = [];
+    const notices = [];
+    const task = {
+      id: "T-1",
+      title: "Ship fix",
+      description: "",
+      column: "todo",
+      priority: "medium",
+      role: "claude",
+      spaceId: "s1",
+      spaceName: "App",
+      folder: "/work/app",
+      dependsOn: [],
+      subtasks: [
+        { id: "s1", text: "Write tests", done: false },
+        { id: "s2", text: "Already done", done: true },
+        { id: "s3", text: "Update docs", done: false },
+      ],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const runtime = {
+      raw: "",
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "s1", name: "App", active: true, folder: "/work/app", tabs: [] }],
+      panes: () => [],
+      layout: () => ({}),
+      run: (cmd, args) => runs.push({ cmd, args }),
+      notify: (msg) => notices.push(msg),
+      closeOverlay: () => {},
+      knownAgents: async () => [{ key: "claude", name: "Claude", installed: true, run: ["claude"] }],
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const makeView = () => {
+      const view = new Kanban();
+      Object.assign(view, {
+        role: "board",
+        disposed: false,
+        runBusy: false,
+        menuBusy: false,
+        skipBoardRefocusOnClose: false,
+        store: { version: 2, nextSeq: 2, tasks: [], archived: [] },
+        executors: [],
+        executorsMachine: "",
+      });
+      return view;
+    };
+
+    runtime.raw = JSON.stringify({ version: 2, nextSeq: 2, tasks: [task], archived: [] });
+    const view = makeView();
+    view.runOrFocusTask(cx, task, null, []);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    const launch = runs.find((entry) => entry.cmd === "tab.new");
+    assert.ok(launch);
+    assert.match(launch.args.task, /^T-1: Ship fix/);
+    assert.match(launch.args.task, /Checklist:/);
+    assert.match(launch.args.task, /- \[ \] Write tests/);
+    assert.match(launch.args.task, /- \[ \] Update docs/);
+    assert.equal(launch.args.task.includes("Already done"), false);
+    assert.equal(notices.length, 0);
+
+    // All-checked checklist with empty description omits the prompt entirely
+    runs.length = 0;
+    runtime.raw = JSON.stringify({
+      version: 2,
+      nextSeq: 2,
+      tasks: [{ ...task, subtasks: [{ id: "s1", text: "Done item", done: true }] }],
+      archived: [],
+    });
+    const checkedView = makeView();
+    checkedView.runOrFocusTask(cx, task, null, []);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    const checkedLaunch = runs.find((entry) => entry.cmd === "tab.new");
+    assert.ok(checkedLaunch);
+    assert.equal("task" in checkedLaunch.args, false);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("editor subtask helpers and saveEditor persist subtasks including pending draft", async () => {
+  const runtimeKey = "__kanbanEditorSubtasksTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const closed = [];
+    const task = {
+      id: "T-1",
+      title: "Base",
+      description: "",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "",
+      spaceName: "",
+      folder: "",
+      dependsOn: [],
+      tags: [],
+      subtasks: [{ id: "s1", text: "Existing step", done: true }],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const runtime = {
+      raw: "",
+      props: () => ({ lang: "en", overlay: "ov-ed" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [],
+      panes: () => [],
+      closeOverlay: (id) => closed.push(id),
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const makeEditor = () => {
+      const editor = new Kanban();
+      Object.assign(editor, {
+        role: "editor",
+        disposed: false,
+        saving: false,
+        editingId: "T-1",
+        editingTask: task,
+        titleText: "Base",
+        descText: "",
+        colValue: "todo",
+        prioValue: "medium",
+        roleValue: "shell",
+        spaceIdValue: "",
+        dependsOn: [],
+        unlinkRequested: false,
+        tagsText: "",
+        error: "",
+        subtasks: [{ id: "s1", text: "Existing step", done: true }],
+        subtaskDraft: "",
+      });
+      return editor;
+    };
+
+    const editor = makeEditor();
+    let draftValue = "   ";
+    editor.subtaskInput = {
+      value: () => draftValue,
+      set_value: (value) => { draftValue = value; },
+    };
+    editor.addEditorSubtask(cx);
+    assert.equal(editor.subtasks.length, 1);
+
+    draftValue = "  New step  ";
+    editor.subtaskDraft = draftValue;
+    editor.addEditorSubtask(cx);
+    assert.deepEqual(editor.subtasks.map((s) => s.text), ["Existing step", "New step"]);
+    assert.equal(editor.subtasks[1].done, false);
+    assert.equal(draftValue, "");
+    assert.equal(editor.subtaskDraft, "");
+    assert.equal(editor.error, "");
+
+    editor.subtasks = Array.from({ length: MAX_TASK_SUBTASKS }, (_, idx) => ({
+      id: `s${idx + 1}`,
+      text: `Step ${idx + 1}`,
+      done: false,
+    }));
+    draftValue = "Overflow step";
+    editor.addEditorSubtask(cx);
+    assert.equal(editor.subtasks.length, MAX_TASK_SUBTASKS);
+    assert.match(editor.error, new RegExp(String(MAX_TASK_SUBTASKS)));
+
+    const listBefore = editor.subtasks;
+    editor.toggleEditorSubtask(cx, "s2");
+    assert.notEqual(editor.subtasks, listBefore);
+    assert.equal(editor.subtasks.find((s) => s.id === "s2").done, true);
+    editor.removeEditorSubtask(cx, "s2");
+    assert.equal(editor.subtasks.some((s) => s.id === "s2"), false);
+    assert.equal(editor.subtasks.length, MAX_TASK_SUBTASKS - 1);
+
+    runtime.raw = JSON.stringify({ version: 2, nextSeq: 2, tasks: [task], archived: [] });
+    const saveView = makeEditor();
+    saveView.subtasks = [{ id: "s1", text: "Existing step", done: true }];
+    saveView.subtaskDraft = "  Typed but not submitted ";
+    saveView.saveEditor(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.deepEqual(closed, ["ov-ed"]);
+    const saved = JSON.parse(runtime.raw).tasks[0];
+    assert.deepEqual(saved.subtasks, [
+      { id: "s1", text: "Existing step", done: true },
+      { id: "s2", text: "Typed but not submitted", done: false },
+    ]);
+    assert.equal(saved.title, "Base");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("toggleQuickLookSubtask toggles checklist state on disk and in the quick-look store", async () => {
+  const runtimeKey = "__kanbanQuickLookSubtaskTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const task = {
+      id: "T-1",
+      title: "Review",
+      description: "",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "",
+      spaceName: "",
+      folder: "",
+      dependsOn: [],
+      tags: [],
+      subtasks: [
+        { id: "s1", text: "Check A", done: false },
+        { id: "s2", text: "Check B", done: true },
+      ],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    let writeCount = 0;
+    const runtime = {
+      raw: JSON.stringify({ version: 2, nextSeq: 2, tasks: [task], archived: [], templates: [] }),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => {
+        writeCount += 1;
+        runtime.raw = text;
+      },
+    };
+    globalThis[runtimeKey] = runtime;
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const view = new Kanban();
+    Object.assign(view, {
+      role: "quick-look",
+      disposed: false,
+      subtaskBusy: false,
+      store: JSON.parse(runtime.raw),
+    });
+
+    view.toggleQuickLookSubtask(cx, "T-1", "s1");
+    assert.equal(view.subtaskBusy, true);
+    view.toggleQuickLookSubtask(cx, "T-2", "s2");
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(view.subtaskBusy, false);
+    assert.equal(writeCount, 1);
+    assert.equal(JSON.parse(runtime.raw).tasks[0].subtasks[0].done, true);
+    assert.equal(view.store.tasks[0].subtasks[0].done, true);
+    assert.equal(sharedValues["kanban.lastMutation"].kind, "subtask");
+
+    // Unknown subtask id does not write or mutate the in-memory store
+    view.toggleQuickLookSubtask(cx, "T-1", "missing");
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(writeCount, 1);
+    assert.equal(view.store.tasks[0].subtasks[0].done, true);
+    assert.equal(view.subtaskBusy, false);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("applyEditorTemplate updates fields without touching title and falls back when template role is missing", async () => {
+  const runtimeKey = "__kanbanEditorTemplateApplyTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    globalThis[runtimeKey] = {
+      props: () => ({ lang: "en" }),
+      shared: () => undefined,
+      setShared: () => {},
+      checking: () => false,
+    };
+    let tagsInputValue = "";
+    let descInputValue = "";
+    let notifyCalls = 0;
+    const cx = { notify: () => { notifyCalls += 1; } };
+    const editor = new Kanban();
+    Object.assign(editor, {
+      role: "editor",
+      disposed: false,
+      titleText: "Keep my title",
+      prioValue: "low",
+      roleValue: "shell",
+      tagsList: ["old"],
+      tagsText: "old",
+      descText: "old description",
+      subtasks: [{ id: "s1", text: "old step", done: true }],
+      error: "stale error",
+      executors: [
+        { key: "shell", installed: true },
+        { key: "claude", installed: true },
+        { key: "codex", installed: false },
+      ],
+      tagsInput: { set_value: (value) => { tagsInputValue = value; } },
+      descInput: { set_value: (value) => { descInputValue = value; } },
+    });
+
+    editor.applyEditorTemplate(cx, {
+      id: "tpl-x",
+      name: "Bug Fix",
+      priority: "high",
+      role: "codex",
+      tags: ["bug", "ui"],
+      description: "Fix it",
+      subtasks: [{ id: "s1", text: "Reproduce", done: true }, { text: "Add test" }],
+    });
+    assert.equal(editor.titleText, "Keep my title");
+    assert.equal(editor.prioValue, "high");
+    assert.equal(editor.roleValue, "shell");
+    assert.deepEqual(editor.tagsList, ["bug", "ui"]);
+    assert.equal(editor.tagsText, "bug, ui");
+    assert.equal(tagsInputValue, "bug, ui");
+    assert.equal(editor.descText, "Fix it");
+    assert.equal(descInputValue, "Fix it");
+    assert.deepEqual(
+      editor.subtasks.map((s) => ({ text: s.text, done: s.done })),
+      [
+        { text: "Reproduce", done: false },
+        { text: "Add test", done: false },
+      ],
+    );
+    assert.equal(editor.error, "");
+    assert.equal(notifyCalls, 1);
+
+    editor.applyEditorTemplate(cx, {
+      id: "tpl-y",
+      name: "Claude task",
+      priority: "low",
+      role: "claude",
+      tags: [],
+      description: "",
+      subtasks: [],
+    });
+    assert.equal(editor.roleValue, "claude");
+    assert.equal(editor.prioValue, "low");
+    assert.deepEqual(editor.tagsList, []);
+    assert.equal(editor.descText, "");
+    assert.deepEqual(editor.subtasks, []);
+    assert.equal(editor.titleText, "Keep my title");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("saveEditorAsTemplate and deleteCustomTemplate persist templates and enforce the template limit", async () => {
+  const runtimeKey = "__kanbanEditorTemplatesCrudTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { tr } = await importModule("i18n");
+    const sharedValues = {};
+    const notices = [];
+    let writeCount = 0;
+    const runtime = {
+      raw: "",
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      notify: (msg) => notices.push(msg),
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => {
+        writeCount += 1;
+        runtime.raw = text;
+      },
+    };
+    globalThis[runtimeKey] = runtime;
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const makeEditor = (nameValue = "") => {
+      const editor = new Kanban();
+      Object.assign(editor, {
+        role: "editor",
+        disposed: false,
+        templateBusy: false,
+        templateNameOpen: true,
+        templateNameDraft: nameValue,
+        templateNameFocused: true,
+        titleText: "Draft title",
+        prioValue: "high",
+        roleValue: "claude",
+        tagsText: "auth, api",
+        descText: "  Describe work  ",
+        subtasks: [
+          { id: "s1", text: "Step one", done: true },
+          { id: "s2", text: "Step two", done: false },
+        ],
+        templates: [],
+        templateNameInput: {
+          value: () => nameValue,
+          set_value: (value) => { nameValue = value; },
+        },
+      });
+      return editor;
+    };
+
+    runtime.raw = JSON.stringify({ version: 2, nextSeq: 1, tasks: [], archived: [], templates: [] });
+
+    const blankEditor = makeEditor("");
+    blankEditor.saveEditorAsTemplate(cx);
+    assert.equal(jobs.length, 0);
+    assert.equal(blankEditor.error, tr("en", "templateEmptyName"));
+    assert.equal(blankEditor.templateBusy, false);
+
+    const editor = makeEditor("  My   Template ");
+    editor.saveEditorAsTemplate(cx);
+    assert.equal(editor.templateBusy, true);
+    editor.saveEditorAsTemplate(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(editor.templateBusy, false);
+    assert.equal(writeCount, 1);
+    const savedStore = JSON.parse(runtime.raw);
+    assert.equal(savedStore.templates.length, 1);
+    assert.equal(savedStore.templates[0].name, "My Template");
+    assert.equal(savedStore.templates[0].priority, "high");
+    assert.equal(savedStore.templates[0].role, "claude");
+    assert.deepEqual(savedStore.templates[0].tags, ["auth", "api"]);
+    assert.equal(savedStore.templates[0].description, "Describe work");
+    assert.deepEqual(
+      savedStore.templates[0].subtasks.map((s) => ({ text: s.text, done: s.done })),
+      [
+        { text: "Step one", done: false },
+        { text: "Step two", done: false },
+      ],
+    );
+    assert.equal(editor.templates.length, 1);
+    assert.equal(editor.templates[0].name, "My Template");
+    assert.equal(editor.templateNameOpen, false);
+    assert.equal(editor.templateNameDraft, "");
+    assert.equal(editor.error, "");
+    assert.equal(notices.at(-1).level, "info");
+    assert.match(notices.at(-1).title, /Saved template/);
+    const templateId = savedStore.templates[0].id;
+
+    // Saving an existing name updates it instead of duplicating
+    const updateEditor = makeEditor("my template");
+    updateEditor.prioValue = "low";
+    updateEditor.saveEditorAsTemplate(cx);
+    await jobs.shift()(cx);
+    const updatedStore = JSON.parse(runtime.raw);
+    assert.equal(updatedStore.templates.length, 1);
+    assert.equal(updatedStore.templates[0].id, templateId);
+    assert.equal(updatedStore.templates[0].priority, "low");
+    assert.match(notices.at(-1).title, /Updated template/);
+
+    // Limit reached warns without writing
+    const fullTemplates = Array.from({ length: MAX_TASK_TEMPLATES }, (_, idx) => ({
+      id: `tpl-${idx + 1}`,
+      name: `Template ${idx + 1}`,
+      priority: "medium",
+      role: "",
+      tags: [],
+      description: "",
+      subtasks: [],
+    }));
+    runtime.raw = JSON.stringify({ version: 2, nextSeq: 1, tasks: [], archived: [], templates: fullTemplates });
+    const writesBeforeLimit = writeCount;
+    const limitEditor = makeEditor("One too many");
+    limitEditor.saveEditorAsTemplate(cx);
+    await jobs.shift()(cx);
+    assert.equal(writeCount, writesBeforeLimit);
+    assert.equal(JSON.parse(runtime.raw).templates.length, MAX_TASK_TEMPLATES);
+    assert.equal(notices.at(-1).level, "warning");
+    assert.equal(notices.at(-1).title, tr("en", "templateLimitTitle"));
+    assert.match(notices.at(-1).body, new RegExp(String(MAX_TASK_TEMPLATES)));
+    assert.equal(limitEditor.templateBusy, false);
+
+    // Deleting a custom template removes it from disk and updates the cached list
+    const deleteEditor = new Kanban();
+    Object.assign(deleteEditor, { role: "editor", disposed: false, templateBusy: false, templates: [] });
+    deleteEditor.deleteCustomTemplate(cx, "tpl-2");
+    await jobs.shift()(cx);
+    const afterDelete = JSON.parse(runtime.raw);
+    assert.equal(afterDelete.templates.length, MAX_TASK_TEMPLATES - 1);
+    assert.equal(afterDelete.templates.some((tpl) => tpl.id === "tpl-2"), false);
+    assert.equal(deleteEditor.templates.length, MAX_TASK_TEMPLATES - 1);
+    assert.equal(notices.at(-1).level, "info");
+    assert.match(notices.at(-1).title, /Removed template/);
+    assert.match(notices.at(-1).title, /Template 2/);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("exportCurrentBoardMarkdown, Ctrl+Shift+C, and copyTaskMarkdown write Markdown and notify accurately", async () => {
+  const runtimeKey = "__kanbanMarkdownExportTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY } = await importModule("ui");
+    const { tr } = await importModule("i18n");
+    const sharedValues = {};
+    const notices = [];
+    let clipboard = "";
+    let stopCalls = 0;
+    const tasks = [
+      {
+        id: "T-1",
+        title: "Fix auth",
+        description: "Handle OAuth callback",
+        column: "todo",
+        priority: "high",
+        role: "shell",
+        spaceId: "s1",
+        spaceName: "App",
+        folder: "",
+        dependsOn: [],
+        tags: ["auth"],
+        subtasks: [{ id: "s1", text: "Add test", done: false }],
+        tabName: "",
+        runCount: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: "T-2",
+        title: "Write docs",
+        description: "",
+        column: "done",
+        priority: "low",
+        role: "shell",
+        spaceId: "s2",
+        spaceName: "Docs",
+        folder: "",
+        dependsOn: [],
+        tags: ["docs"],
+        subtasks: [],
+        tabName: "",
+        runCount: 0,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ];
+    const runtime = {
+      raw: JSON.stringify({ version: 2, nextSeq: 3, tasks, archived: [], templates: [] }),
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [
+        { id: "s1", name: "App", active: true, tabs: [] },
+        { id: "s2", name: "Docs", active: false, tabs: [] },
+      ],
+      notify: (msg) => notices.push(msg),
+    };
+    globalThis[runtimeKey] = runtime;
+    const cx = {
+      spawn: () => {},
+      notify: () => {},
+      stop_propagation: () => { stopCalls += 1; },
+      write_to_clipboard: (text) => { clipboard = text; },
+    };
+    const board = new Kanban();
+    Object.assign(board, {
+      role: "board",
+      disposed: false,
+      store: JSON.parse(runtime.raw),
+      executors: [],
+      selectedIds: new Set(),
+      selectMode: false,
+      selectionAnchorId: null,
+      selectionAnchorCol: null,
+      selectedTaskId: null,
+      quickAddOpen: false,
+      quickAddFocused: false,
+      batchTagOpen: false,
+      batchTagFocused: false,
+      undoStack: [],
+      redoStack: [],
+      colScrollHandles: {},
+    });
+
+    assert.equal(board.exportCurrentBoardMarkdown(cx), true);
+    assert.match(clipboard, /^# Herdr Kanban/);
+    assert.match(clipboard, /## Todo \(1\)/);
+    assert.match(clipboard, /## Done \(1\)/);
+    assert.match(clipboard, /- \[ \] \*\*T-1\*\* Fix auth/);
+    assert.match(clipboard, /  - \[ \] Add test/);
+    assert.match(clipboard, /- \[x\] \*\*T-2\*\* Write docs/);
+    assert.equal(notices.at(-1).title, "Copied 2 tasks as Markdown");
+    assert.equal(notices.at(-1).level, "info");
+
+    assert.equal(board.exportCurrentBoardMarkdown(cx, { tasks: [tasks[0]] }), true);
+    assert.equal(notices.at(-1).title, "Copied 1 task as Markdown");
+    assert.equal(board.exportCurrentBoardMarkdown(cx, { tasks: tasks.slice(), columnKey: "done" }), true);
+    assert.match(clipboard, /## Done \(1\)/);
+    assert.equal(clipboard.includes("Fix auth"), false);
+
+    clipboard = "keep";
+    assert.equal(board.exportCurrentBoardMarkdown(cx, { tasks: [] }), false);
+    assert.equal(clipboard, "keep");
+    assert.equal(notices.at(-1).title, tr("en", "exportMdEmpty"));
+
+    sharedValues[SCOPE_KEY] = "space";
+    sharedValues[PRIO_KEY] = "high";
+    sharedValues[TAG_KEY] = "auth";
+    sharedValues[QUERY_KEY] = "oauth";
+    assert.equal(board.exportCurrentBoardMarkdown(cx), true);
+    assert.match(clipboard, /> Filters: App · High · #auth · "oauth"/);
+    assert.match(clipboard, /Fix auth/);
+    assert.equal(clipboard.includes("Write docs"), false);
+    assert.equal(notices.at(-1).title, "Copied 1 task as Markdown");
+
+    sharedValues[SCOPE_KEY] = "all";
+    sharedValues[PRIO_KEY] = "all";
+    sharedValues[TAG_KEY] = "";
+    sharedValues[QUERY_KEY] = "";
+
+    clipboard = "";
+    stopCalls = 0;
+    board.handleBoardKeyDown({ key: "c", modifiers: { control: true, shift: true } }, cx, [tasks[0]], new Map(), new Map());
+    assert.equal(stopCalls, 1);
+    assert.match(clipboard, /Fix auth/);
+    assert.equal(clipboard.includes("Write docs"), false);
+
+    clipboard = "";
+    board.handleBoardKeyDown({ key: "c", modifiers: { platform: true, shift: true } }, cx, [tasks[1]], new Map(), new Map());
+    assert.equal(stopCalls, 2);
+    assert.match(clipboard, /Write docs/);
+
+    clipboard = "";
+    assert.equal(board.copyTaskMarkdown(cx, tasks[0]), true);
+    assert.match(clipboard, /- \[ \] \*\*T-1\*\* Fix auth/);
+    assert.match(clipboard, /  - \[ \] Add test/);
+    assert.equal(notices.at(-1).title, "Copied T-1 as Markdown");
+    assert.equal(notices.at(-1).level, "info");
+    clipboard = "unchanged";
+    assert.equal(board.copyTaskMarkdown(cx, null), false);
+    assert.equal(clipboard, "unchanged");
   } finally {
     deregister();
     delete globalThis[runtimeKey];

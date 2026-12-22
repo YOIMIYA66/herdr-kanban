@@ -4,6 +4,21 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-22
+
+Multi-agent workflow upgrade adding pure-local task checklists (`subtasks`), one-click Markdown export, local task templates (`templates`), keyboard same-column reordering (`Alt + ↑ / ↓`), a restrained `2px` end-of-column drop line, and pure leaf extraction of `layout-math.js`. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 172 to 205 checks across 18 tracked mod files.
+
+### Added
+
+- **Local Checklists / Subtasks (`subtasks`)** — added bounded local checklist items (up to 20 steps per task, 160 graphemes each) stored in `kanban-tasks.json` with search matching, store-diff tracking, unchecked reset on task duplication, clickable `✓ done/total` progress pills on task cards opening Quick Look directly, an inline checklist editor with `Enter` quick-add in the Task Editor, interactive checkboxes right inside Quick Look, and automatic inclusion of unchecked steps in agent launch prompts (`buildTaskLaunchPrompt`) and reviewer handoff prompts (#36).
+- **One-click Markdown Export (`kanban.export_markdown`)** — added `formatBoardMarkdown` and `formatTaskMarkdown` (bilingual EN/ZH columns, priorities, `#tags`, dependencies, and nested `- [x]`/`- [ ]` subtasks) accessible via `Ctrl/⌘ + Shift + C`, the 15th Command Palette entry (`Kanban: Export Board as Markdown`), Tag/Filter/Batch bar export buttons, and Quick Look `Copy MD` (#36).
+- **Local Task Templates (`templates`)** — added 3 localized built-in starter presets (`Bug Fix` / `修复缺陷`, `Code Review` / `代码评审`, `Refactor` / `重构整理`) plus up to 12 user-saved local templates in `kanban-tasks.json`, surfaced in a native GPU-spring horizontal Templates strip at the top of the Task Editor with 1-click prefill (preserving user-typed titles and falling back cleanly for uninstalled agents), inline `Save template` input, and hover `×` deletion for custom templates (#36).
+- **Keyboard same-column reorder (`Alt + ↑ / ↓` / `Alt + j / k`) & `2px` end-drop indicator** — added `planWithinColumnReorder` (supporting both unfiltered and filtered columns) bound to `Alt + ↑ / ↓` and `Alt + j / k` with scroll reveal, updated the Shortcuts dialog (`736px`), and added a restrained `2px` accent drop indicator (`kb-drop-slot-end-<col>`) below the last card for same-column drag-to-end with clean hover propagation/clearing (#35, #36).
+
+### Changed
+
+- **Extracted zero-import `mods/kanban/layout-math.js` & internal deduplication** — extracted all 42 pure grapheme/shortcut, popup/header/batch geometry, spring-scroll physics, and color/satin-surface math exports (~765 lines) out of `mods/kanban/store.js` into a zero-import pure leaf module `mods/kanban/layout-math.js` (shrinking `store.js` from 2,550 to 1,832 lines while preserving compatibility re-exports), rewired internal UI/renderer modules to import directly from `./layout-math.js`, updated both installers (`18` tracked mod files), extracted shared `planPaneClose`, routed single-task deletes through `batchDeleteTasks`, and locked pure-leaf/acyclicity invariants in `tests/renderers.test.mjs` (#35, #36).
+
 ## [1.3.4] - 2026-12-22
 
 Runtime safety hardening, multi-machine executor isolation, large-board hot-path performance optimizations, same-column drag-to-end reordering, unified batch-bar spring scrolling, and cross-platform installer/verifier fixes. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 152 to 172 checks.

@@ -1,9 +1,10 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea } from "gpui-base";
-import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
+import { agents, spaces, panes, terminals, props, settings, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
-import { COLUMNS, PRIORITIES, MAX_TASK_TAGS, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList } from "./store.js";
-import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf } from "./ui.js";
+import { COLUMNS, PRIORITIES, MAX_TASK_TAGS, MAX_TASK_SUBTASKS, orderEligibleDependencies, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList, getBuiltinTemplates, summarizeSubtasks } from "./store.js";
+import { truncateGraphemes } from "./layout-math.js";
+import { getLang, isSmoothMotion, executorLabel, matchLiveTask, segmented, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, renderHorizontalSpringStrip, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderEditor(view, t, cx) {
   const lang = getLang();
@@ -19,6 +20,15 @@ export function renderEditor(view, t, cx) {
     .filter((entry) => !selectedTagKeys.has(entry.key))
     .slice(0, 10);
   const atTagLimit = activeTags.length >= MAX_TASK_TAGS;
+  const subtasks = Array.isArray(view.subtasks) ? view.subtasks : [];
+  const subSummary = summarizeSubtasks(subtasks);
+  const subtaskDraftClean = String(view.subtaskDraft ?? "").trim();
+  const atSubtaskLimit = subtasks.length >= MAX_TASK_SUBTASKS;
+  const builtinTemplates = getBuiltinTemplates(lang);
+  const customTemplates = Array.isArray(view.templates) ? view.templates : [];
+  const templateNameClean = String(view.templateNameDraft ?? "").trim();
+  const zoom = Number(settings()?.zoom) || 1;
+  const smooth = isSmoothMotion();
 
   const sectionLabel = (text, hint = "", opts = {}) => sheetSectionLabel(t, text, hint, opts);
   const pill = (id, label, active, onClick, activeColor = null, opts = {}) =>
@@ -44,6 +54,11 @@ export function renderEditor(view, t, cx) {
     .on_key_down((e, cx) => {
       const key = String(e.key ?? "").toLowerCase();
       if (key === "escape") {
+        if (view.templateNameOpen) {
+          view.closeSaveTemplateMode?.(cx);
+          cx.stop_propagation();
+          return;
+        }
         closeOverlay(p.overlay);
         cx.stop_propagation();
       } else if ((e.modifiers?.control || e.modifiers?.platform) && key === "enter") {
@@ -75,7 +90,164 @@ export function renderEditor(view, t, cx) {
         "kb-editor-scroll",
         v_flex()
           .pb(10)
-          .child(sectionLabel(tr(lang, "fieldTitle"), "", { first: true }))
+          .child(
+            h_flex()
+              .flex_none()
+              .pt(2)
+              .pb(6)
+              .gap(8)
+              .items_center()
+              .justify_between()
+              .child(
+                h_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .gap(8)
+                  .items_center()
+                  .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(tr(lang, "fieldTemplates")))
+                  .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(tr(lang, "fieldTemplatesHint"))),
+              )
+              .child(
+                cardPillBtn(
+                  t,
+                  "ed-save-template-toggle",
+                  h_flex()
+                    .gap(4)
+                    .items_center()
+                    .child(svg("mods/workspace-chrome/layers.svg").size(11).flex_none())
+                    .child(tr(lang, "templateSaveBtn")),
+                  tr(lang, "templateSaveTip"),
+                  (_e, cx) => {
+                    if (view.templateNameOpen) view.closeSaveTemplateMode?.(cx);
+                    else view.openSaveTemplateMode?.(cx);
+                  },
+                  { kind: view.templateNameOpen ? "accent" : "ghost", h: 22, px: 8 },
+                ),
+              ),
+          )
+          .child(
+            h_flex()
+              .flex_none()
+              .w_full()
+              .items_center()
+              .child(
+                renderHorizontalSpringStrip(view, t, view.editorTemplatesScroll, {
+                  idPrefix: "kb-ed-templates",
+                  zoom,
+                  smooth,
+                  height: 28,
+                  gap: 6,
+                  children: [
+                    ...builtinTemplates.map((tpl) =>
+                      pill(
+                        `ed-tpl-${tpl.id}`,
+                        tpl.name,
+                        false,
+                        (_e, cx) => view.applyEditorTemplate?.(cx, tpl),
+                        t.accent,
+                        {
+                          maxW: 164,
+                          dotColor: t[PRIORITIES.find((pr) => pr.key === tpl.priority)?.token ?? "dim"] ?? t.dim,
+                          tooltip: tr(lang, "templateApplyTip", { name: tpl.name }),
+                        },
+                      ),
+                    ),
+                    ...customTemplates.map((tpl) =>
+                      h_flex()
+                        .id(`ed-tpl-${tpl.id}`)
+                        .h(27)
+                        .pl(9)
+                        .pr(5)
+                        .gap(5)
+                        .flex_none()
+                        .items_center()
+                        .rounded(8)
+                        .bg(m.chipBg)
+                        .border(1)
+                        .border_color(m.hairline)
+                        .text_size(11.5)
+                        .text_color(t.foreground)
+                        .cursor_pointer()
+                        .hover((s) => s.bg(m.chipHover).border_color(m.hairlineStrong))
+                        .active((s) => s.opacity(0.76))
+                        .tooltip(tr(lang, "templateApplyTip", { name: tpl.name }))
+                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                        .on_click((_e, cx) => view.applyEditorTemplate?.(cx, tpl))
+                        .child(
+                          div()
+                            .size(5)
+                            .rounded(3)
+                            .bg(t[PRIORITIES.find((pr) => pr.key === tpl.priority)?.token ?? "accent"] ?? t.accent)
+                            .flex_none(),
+                        )
+                        .child(div().max_w(130).truncate().child(tpl.name))
+                        .child(
+                          div()
+                            .id(`ed-tpl-del-${tpl.id}`)
+                            .size(16)
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(5)
+                            .text_color(t.dim)
+                            .tooltip(tr(lang, "templateDeleteTip", { name: tpl.name }))
+                            .hover((s) => s.bg(m.dangerTint).text_color(m.danger))
+                            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                            .on_click((_e, cx) => {
+                              cx.stop_propagation();
+                              view.deleteCustomTemplate?.(cx, tpl.id);
+                            })
+                            .child(svg("mods/workspace-chrome/x.svg").size(9.5)),
+                        ),
+                    ),
+                  ],
+                }),
+              ),
+          )
+          .when(Boolean(view.templateNameOpen && view.templateNameInput), (el) =>
+            el.child(
+              h_flex()
+                .id("ed-template-save-row")
+                .flex_none()
+                .pt(8)
+                .gap(6)
+                .items_center()
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .child(
+                      sheetTextField(t, "ed-template-name-field", view.templateNameInput, {
+                        focused: view.templateNameFocused,
+                        h: 34,
+                        textSize: 12,
+                      }),
+                    ),
+                )
+                .child(
+                  cardPillBtn(
+                    t,
+                    "ed-template-confirm-save",
+                    tr(lang, "templateConfirmSave"),
+                    tr(lang, "templateSaveTip"),
+                    (_e, cx) => view.saveEditorAsTemplate?.(cx),
+                    { kind: "accent", disabled: !templateNameClean || Boolean(view.templateBusy), h: 34, px: 12 },
+                  ),
+                )
+                .child(
+                  ghostIconBtn(
+                    t,
+                    "ed-template-cancel-save",
+                    "mods/workspace-chrome/x.svg",
+                    tr(lang, "cancelBtn"),
+                    (_e, cx) => view.closeSaveTemplateMode?.(cx),
+                    { size: 28, iconSize: 12 },
+                  ),
+                ),
+            ),
+          )
+          .child(sectionLabel(tr(lang, "fieldTitle")))
         .child(
           sheetTextField(t, "ed-title-field", view.titleInput, {
             focused: view.titleFocused,
@@ -141,6 +313,135 @@ export function renderEditor(view, t, cx) {
             .bg(m.wellBg)
             .text_size(12.5)
             .text_color(t.foreground),
+        )
+        .child(
+          h_flex()
+            .flex_none()
+            .pt(14)
+            .pb(6)
+            .gap(8)
+            .items_center()
+            .justify_between()
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(8)
+                .items_center()
+                .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(tr(lang, "fieldSubtasks")))
+                .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(tr(lang, "fieldSubtasksHint"))),
+            )
+            .child(
+              div()
+                .id("ed-subtask-counter")
+                .px(6)
+                .py(2)
+                .rounded(5)
+                .bg(atSubtaskLimit ? m.warnTint : subSummary.allDone ? withAlpha(t.done, m.isDark ? 0.16 : 0.11, m.chipBg) : m.chipBg)
+                .text_size(10)
+                .font_medium()
+                .text_color(atSubtaskLimit ? t.working : subSummary.allDone ? t.done : t.dim)
+                .flex_none()
+                .child(
+                  subSummary.total > 0
+                    ? `${subSummary.done}/${subSummary.total}`
+                    : `0 / ${MAX_TASK_SUBTASKS}`,
+                ),
+            ),
+        )
+        .when(subtasks.length > 0, (el) =>
+          el.child(
+            v_flex()
+              .id("ed-subtasks-list")
+              .flex_none()
+              .pb(6)
+              .gap(4)
+              .children(
+                subtasks.map((sub) =>
+                  h_flex()
+                    .id(`ed-subtask-${sub.id}`)
+                    .flex_none()
+                    .px(9)
+                    .py(5.5)
+                    .gap(8)
+                    .items_center()
+                    .rounded(8)
+                    .bg(m.wellBg)
+                    .border(1)
+                    .border_color(m.hairlineFaint)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(m.chipBg).border_color(m.hairline))
+                    .on_click((_e, cx) => view.toggleEditorSubtask?.(cx, sub.id))
+                    .child(
+                      h_flex()
+                        .size(15)
+                        .rounded(5)
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .bg(sub.done ? t.done : m.controlBg)
+                        .when(!sub.done, (box) => box.border(1).border_color(m.hairlineStrong))
+                        .when(sub.done, (box) =>
+                          box.child(svg("mods/workspace-chrome/check.svg").size(9.5).text_color(t.solid_foreground)),
+                        ),
+                    )
+                    .child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .text_size(12)
+                        .text_color(sub.done ? t.dim : t.foreground)
+                        .truncate()
+                        .when(sub.text.length > 48, (tip) => tip.tooltip(sub.text))
+                        .child(sub.text),
+                    )
+                    .child(
+                      ghostIconBtn(
+                        t,
+                        `ed-subtask-del-${sub.id}`,
+                        "mods/workspace-chrome/x.svg",
+                        tr(lang, "subtaskRemoveTip"),
+                        (_e, cx) => {
+                          cx.stop_propagation();
+                          view.removeEditorSubtask?.(cx, sub.id);
+                        },
+                        { size: 20, iconSize: 10, hoverColor: m.danger, hoverBg: m.dangerTint },
+                      ),
+                    ),
+                ),
+              ),
+          ),
+        )
+        .when(Boolean(view.subtaskInput), (el) =>
+          el.child(
+            h_flex()
+              .id("ed-subtask-add-row")
+              .flex_none()
+              .gap(6)
+              .items_center()
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .child(
+                    sheetTextField(t, "ed-subtask-field", view.subtaskInput, {
+                      focused: view.subtaskFocused,
+                      h: 36,
+                      textSize: 12,
+                    }),
+                  ),
+              )
+              .child(
+                cardPillBtn(
+                  t,
+                  "ed-subtask-add",
+                  tr(lang, "subtaskAddBtn"),
+                  atSubtaskLimit ? tr(lang, "subtaskLimitReached", { max: MAX_TASK_SUBTASKS }) : tr(lang, "fieldSubtasks"),
+                  (_e, cx) => view.addEditorSubtask?.(cx),
+                  { kind: "accent", disabled: !subtaskDraftClean || atSubtaskLimit, h: 36, px: 12 },
+                ),
+              ),
+          ),
         )
         .when(Boolean(view.editingId), (el) =>
           el

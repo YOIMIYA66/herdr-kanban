@@ -82,6 +82,22 @@ import {
   sliceGraphemes,
   truncateGraphemes,
   computeProgramInkColors,
+  MAX_TASK_SUBTASKS,
+  MAX_SUBTASK_LENGTH,
+  MAX_TASK_TEMPLATES,
+  MAX_TEMPLATE_NAME_LENGTH,
+  normalizeSubtasks,
+  summarizeSubtasks,
+  toggleTaskSubtask,
+  buildTaskLaunchPrompt,
+  formatTaskMarkdown,
+  formatBoardMarkdown,
+  normalizeTemplate,
+  normalizeTemplates,
+  getBuiltinTemplates,
+  saveTaskTemplate,
+  deleteTaskTemplate,
+  applyTemplateToDraft,
 } from "../mods/kanban/store.js";
 import { DICT, tr, trCount } from "../mods/kanban/i18n.js";
 
@@ -2194,3 +2210,579 @@ test("planWithinColumnReorder steps across filtered visible cards with interleav
   assert.equal(planWithinColumnReorder(tasks, "T-2", -1, visibleColIds), null);
   assert.equal(planWithinColumnReorder(tasks, "T-4", 1, visibleColIds), null);
 });
+
+test("normalizeSubtasks normalizes entries, preserves unique ids, and enforces bounds", () => {
+  assert.deepEqual(normalizeSubtasks(null), []);
+  assert.deepEqual(normalizeSubtasks("not a list"), []);
+  assert.deepEqual(normalizeSubtasks(["a", "b"]), [
+    { id: "s1", text: "a", done: false },
+    { id: "s2", text: "b", done: false },
+  ]);
+
+  const normalized = normalizeSubtasks([
+    "  First   step  ",
+    { id: "custom", text: "Second\tstep", done: true },
+    { id: "custom", text: "Duplicate id" },
+    { id: "s1", text: "Keeps s1" },
+    { text: "   " },
+    "",
+    "x".repeat(MAX_SUBTASK_LENGTH + 25),
+  ]);
+  assert.deepEqual(normalized.slice(0, 4), [
+    { id: "s2", text: "First step", done: false },
+    { id: "custom", text: "Second step", done: true },
+    { id: "s3", text: "Duplicate id", done: false },
+    { id: "s1", text: "Keeps s1", done: false },
+  ]);
+  assert.equal(normalized[4].text.length, MAX_SUBTASK_LENGTH);
+  assert.equal(normalized.length, 5);
+
+  const many = Array.from({ length: MAX_TASK_SUBTASKS + 4 }, (_, index) => `step ${index}`);
+  assert.equal(normalizeSubtasks(many).length, MAX_TASK_SUBTASKS);
+
+  const coerced = normalizeSubtasks([{ text: "yes", done: "truthy" }, { text: "no", done: 0 }]);
+  assert.deepEqual(coerced, [
+    { id: "s1", text: "yes", done: true },
+    { id: "s2", text: "no", done: false },
+  ]);
+});
+
+test("summarizeSubtasks reports totals, remaining, and allDone state", () => {
+  assert.deepEqual(summarizeSubtasks([]), { total: 0, done: 0, remaining: 0, allDone: false });
+  assert.deepEqual(summarizeSubtasks(null), { total: 0, done: 0, remaining: 0, allDone: false });
+  assert.deepEqual(summarizeSubtasks([{ done: true }, { done: false }, { done: true }]), {
+    total: 3,
+    done: 2,
+    remaining: 1,
+    allDone: false,
+  });
+  assert.deepEqual(summarizeSubtasks([{ done: true }, { done: true }]), {
+    total: 2,
+    done: 2,
+    remaining: 0,
+    allDone: true,
+  });
+});
+
+test("toggleTaskSubtask flips done state, touches updatedAt, and handles missing targets", () => {
+  const data = normalizeStore({
+    tasks: [
+      {
+        id: "T-1",
+        title: "One",
+        updatedAt: 10,
+        subtasks: [
+          { id: "s1", text: "First" },
+          { id: "s2", text: "Second", done: true },
+        ],
+      },
+    ],
+  });
+  const toggled = toggleTaskSubtask(data, "T-1", "s1", 500);
+  assert.equal(toggled.changed, true);
+  assert.equal(toggled.task, data.tasks[0]);
+  assert.equal(toggled.subtask.id, "s1");
+  assert.equal(toggled.subtask.done, true);
+  assert.equal(data.tasks[0].updatedAt, 500);
+
+  const back = toggleTaskSubtask(data, "T-1", "s1", 600);
+  assert.equal(back.changed, true);
+  assert.equal(back.subtask.done, false);
+  assert.equal(data.tasks[0].updatedAt, 600);
+
+  assert.deepEqual(toggleTaskSubtask(data, "T-404", "s1", 700), { changed: false, task: null, subtask: null });
+  assert.deepEqual(toggleTaskSubtask(data, "T-1", "s404", 700), { changed: false, task: null, subtask: null });
+  assert.equal(data.tasks[0].updatedAt, 600);
+});
+
+test("duplicateTaskInStore deep-copies subtasks with every step reset to unchecked", () => {
+  const store = normalizeStore({
+    nextSeq: 2,
+    tasks: [
+      {
+        id: "T-1",
+        title: "One",
+        subtasks: [
+          { id: "s1", text: "First", done: true },
+          { id: "s2", text: "Second" },
+        ],
+      },
+    ],
+  });
+  const source = store.tasks[0];
+  const copy = duplicateTaskInStore(store, "T-1", 1234);
+  assert.deepEqual(copy.subtasks, [
+    { id: "s1", text: "First", done: false },
+    { id: "s2", text: "Second", done: false },
+  ]);
+  assert.notEqual(copy.subtasks, source.subtasks);
+  assert.notEqual(copy.subtasks[0], source.subtasks[0]);
+  assert.equal(source.subtasks[0].done, true);
+});
+
+test("matchesTaskSearch includes checklist item text", () => {
+  const task = {
+    id: "T-1",
+    title: "Ship release",
+    description: "Notes",
+    tags: ["api"],
+    subtasks: [
+      { id: "s1", text: "Rotate signing keys", done: false },
+      { id: "s2", text: "Update changelog", done: true },
+    ],
+  };
+  assert.equal(matchesTaskSearch(task, "rotate"), true);
+  assert.equal(matchesTaskSearch(task, "changelog ship"), true);
+  assert.equal(matchesTaskSearch(task, "rotate #api"), true);
+  assert.equal(matchesTaskSearch(task, "unrelated"), false);
+});
+
+test("summarizeStoreDiff registers subtask text and done-state edits as updates", () => {
+  const base = {
+    id: "T-1",
+    title: "One",
+    description: "",
+    column: "todo",
+    priority: "medium",
+    role: "shell",
+    spaceId: "",
+    dependsOn: [],
+    tags: [],
+    subtasks: [{ id: "s1", text: "Step", done: false }],
+  };
+  assert.deepEqual(
+    summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base, subtasks: [{ id: "s1", text: "Step", done: true }] }] }),
+    { added: 0, removed: 0, updated: 1, reordered: false },
+  );
+  assert.deepEqual(
+    summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base, subtasks: [{ id: "s1", text: "Renamed", done: false }] }] }),
+    { added: 0, removed: 0, updated: 1, reordered: false },
+  );
+  assert.deepEqual(
+    summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base, subtasks: [...base.subtasks, { id: "s2", text: "Next", done: false }] }] }),
+    { added: 0, removed: 0, updated: 1, reordered: false },
+  );
+  assert.deepEqual(
+    summarizeStoreDiff({ tasks: [base] }, { tasks: [{ ...base, subtasks: [] }] }),
+    { added: 0, removed: 0, updated: 1, reordered: false },
+  );
+});
+
+test("buildTaskLaunchPrompt combines description and unchecked checklist steps", () => {
+  assert.equal(buildTaskLaunchPrompt({ id: "T-1", title: "One", description: "   ", subtasks: [] }), "");
+  assert.equal(buildTaskLaunchPrompt({ id: "T-1", title: "One" }), "");
+  assert.equal(
+    buildTaskLaunchPrompt({
+      id: "T-1",
+      title: "One",
+      description: "",
+      subtasks: [{ id: "s1", text: "Done step", done: true }],
+    }),
+    "",
+  );
+  assert.equal(
+    buildTaskLaunchPrompt({ id: "T-1", title: "One", description: "  Do it  ", subtasks: [] }),
+    "T-1: One\n\nDo it",
+  );
+  assert.equal(
+    buildTaskLaunchPrompt({
+      id: "T-1",
+      title: "One",
+      description: "   ",
+      subtasks: [
+        { id: "s1", text: "First", done: false },
+        { id: "s2", text: "Skipped", done: true },
+        { id: "s3", text: "Second", done: false },
+      ],
+    }),
+    "T-1: One\n\nChecklist:\n- [ ] First\n- [ ] Second",
+  );
+  assert.equal(
+    buildTaskLaunchPrompt({
+      id: "T-2",
+      title: "Two",
+      description: "Do it",
+      subtasks: [
+        { id: "s1", text: "First", done: false },
+        { id: "s2", text: "Already done", done: true },
+      ],
+    }),
+    "T-2: Two\n\nDo it\n\nChecklist:\n- [ ] First",
+  );
+});
+
+test("buildReviewerPrompt includes checklist completion state only when subtasks exist", () => {
+  const prompt = buildReviewerPrompt(
+    {
+      id: "T-1",
+      title: "One",
+      description: "Check it",
+      subtasks: [
+        { id: "s1", text: "Reproduce", done: true },
+        { id: "s2", text: "Fix", done: false },
+      ],
+    },
+    "Focus on edges",
+  );
+  assert.ok(prompt.includes("Checklist:"));
+  assert.ok(prompt.includes("- [x] Reproduce"));
+  assert.ok(prompt.includes("- [ ] Fix"));
+  assert.ok(prompt.includes("Focus on edges"));
+
+  const withoutSubtasks = buildReviewerPrompt({ id: "T-2", title: "Two", description: "Hi" });
+  assert.equal(withoutSubtasks.includes("Checklist:"), false);
+});
+
+test("formatTaskMarkdown renders localized priority, tags, dependencies, and subtasks", () => {
+  const task = {
+    id: "T-1",
+    title: "Fix login",
+    column: "todo",
+    priority: "high",
+    tags: ["auth", "api"],
+    dependsOn: ["T-2", "T-3"],
+    subtasks: [
+      { id: "s1", text: "Reproduce", done: true },
+      { id: "s2", text: "Patch", done: false },
+    ],
+  };
+  assert.equal(
+    formatTaskMarkdown(task),
+    [
+      "- [ ] **T-1** Fix login · [High] #auth #api (depends on: T-2, T-3)",
+      "  - [x] Reproduce",
+      "  - [ ] Patch",
+    ].join("\n"),
+  );
+  assert.equal(
+    formatTaskMarkdown(task, { lang: "zh" }),
+    [
+      "- [ ] **T-1** Fix login · [高] #auth #api （前置依赖：T-2, T-3）",
+      "  - [x] Reproduce",
+      "  - [ ] Patch",
+    ].join("\n"),
+  );
+  assert.equal(
+    formatTaskMarkdown({ id: "T-2", title: "Done task", column: "done", priority: "low" }),
+    "- [x] **T-2** Done task · [Low]",
+  );
+  assert.equal(formatTaskMarkdown(null), "");
+  for (const lang of ["en", "zh"]) {
+    const lines = formatTaskMarkdown(task, { lang }).split("\n");
+    assert.ok(lines.every((line) => !/[ \t]+$/.test(line)), "no trailing whitespace");
+  }
+});
+
+test("formatBoardMarkdown renders columns, filters, titles, and localized empty states", () => {
+  const tasks = [
+    { id: "T-1", title: "Todo item", column: "todo", priority: "high", tags: ["api"] },
+    { id: "T-2", title: "Active item", column: "in_progress", priority: "medium" },
+    {
+      id: "T-3",
+      title: "Done item",
+      column: "done",
+      priority: "low",
+      subtasks: [{ id: "s1", text: "Verify", done: true }],
+    },
+  ];
+  assert.equal(
+    formatBoardMarkdown(tasks),
+    [
+      "# Herdr Kanban",
+      "",
+      "## Todo (1)",
+      "- [ ] **T-1** Todo item · [High] #api",
+      "",
+      "## In Progress (1)",
+      "- [ ] **T-2** Active item · [Medium]",
+      "",
+      "## Done (1)",
+      "- [x] **T-3** Done item · [Low]",
+      "  - [x] Verify",
+    ].join("\n"),
+  );
+  assert.equal(
+    formatBoardMarkdown(tasks, {
+      lang: "zh",
+      title: "我的看板",
+      filterSummary: "标签 #api",
+      columnKey: "todo",
+    }),
+    ["# 我的看板", "", "> 标签 #api", "", "## 待办 (1)", "- [ ] **T-1** Todo item · [高] #api"].join("\n"),
+  );
+  assert.equal(formatBoardMarkdown([], { lang: "en" }), "# Herdr Kanban\n\n_No tasks match the current view._");
+  assert.equal(formatBoardMarkdown([], { lang: "zh" }), "# Herdr 看板\n\n_当前视图暂无任务。_");
+  assert.equal(
+    formatBoardMarkdown(tasks, { columnKey: "in_review" }),
+    "# Herdr Kanban\n\n_No tasks match the current view._",
+  );
+  assert.equal(
+    formatBoardMarkdown(tasks, { lang: "zh", title: "   " }).startsWith("# Herdr 看板"),
+    true,
+  );
+});
+
+test("normalizeTemplate and normalizeTemplates validate, dedupe, assign ids, and cap entries", () => {
+  assert.equal(normalizeTemplate(null), null);
+  assert.equal(normalizeTemplate([]), null);
+  assert.equal(normalizeTemplate({ name: "   " }), null);
+
+  const template = normalizeTemplate({
+    name: "  Fix   Bug  ",
+    priority: "urgent",
+    tags: ["#bug", "BUG", "api"],
+    description: "  Prompt notes  ",
+    subtasks: [{ text: "Repro", done: true }, "Fix"],
+  });
+  assert.equal(template.id, "");
+  assert.equal(template.name, "Fix Bug");
+  assert.equal(template.priority, "medium");
+  assert.equal(template.role, "");
+  assert.deepEqual(template.tags, ["bug", "api"]);
+  assert.equal(template.description, "Prompt notes");
+  assert.deepEqual(template.subtasks, [
+    { id: "s1", text: "Repro", done: false },
+    { id: "s2", text: "Fix", done: false },
+  ]);
+  assert.equal(normalizeTemplate({ name: "Named" }, "fallback-id").id, "fallback-id");
+  assert.equal(
+    normalizeTemplate({ name: "a".repeat(MAX_TEMPLATE_NAME_LENGTH + 10) }).name.length,
+    MAX_TEMPLATE_NAME_LENGTH,
+  );
+  assert.equal(normalizeTemplate({ name: "  Spaced  ", role: " claude " }).role, "claude");
+
+  const templates = normalizeTemplates([
+    { name: "Alpha", priority: "high", role: " claude ", tags: ["#ui"], subtasks: ["one", { text: "two", done: true }] },
+    { id: "custom", name: "Beta" },
+    { id: "custom", name: "Gamma" },
+    { name: "ALPHA" },
+    { name: "No id again" },
+    { name: "x".repeat(50) },
+  ]);
+  assert.deepEqual(templates.map((item) => item.id), ["tpl-1", "custom", "tpl-2", "tpl-3"]);
+  assert.deepEqual(templates.map((item) => item.name), ["Alpha", "Beta", "No id again", "x".repeat(36)]);
+  assert.deepEqual(templates[0].subtasks, [
+    { id: "s1", text: "one", done: false },
+    { id: "s2", text: "two", done: false },
+  ]);
+
+  const preservingExplicit = normalizeTemplates([{ name: "First" }, { id: "tpl-1", name: "Second" }]);
+  assert.deepEqual(
+    preservingExplicit.map((item) => [item.id, item.name]),
+    [
+      ["tpl-2", "First"],
+      ["tpl-1", "Second"],
+    ],
+  );
+
+  const capped = normalizeTemplates(
+    Array.from({ length: MAX_TASK_TEMPLATES + 5 }, (_, index) => ({ name: `Template ${index}` })),
+  );
+  assert.equal(capped.length, MAX_TASK_TEMPLATES);
+  assert.equal(capped[0].id, "tpl-1");
+  assert.equal(capped.at(-1).id, `tpl-${MAX_TASK_TEMPLATES}`);
+  assert.deepEqual(normalizeTemplates(null), []);
+});
+
+test("getBuiltinTemplates returns localized starter presets with fresh unchecked checklists", () => {
+  const en = getBuiltinTemplates("en");
+  assert.equal(en.length, 3);
+  assert.deepEqual(en.map((item) => item.id), ["builtin-bug", "builtin-review", "builtin-refactor"]);
+  assert.deepEqual(en.map((item) => item.name), ["Bug Fix", "Code Review", "Refactor"]);
+  assert.deepEqual(en.map((item) => item.priority), ["high", "medium", "low"]);
+  assert.deepEqual(en.map((item) => item.tags), [["bug"], ["review"], ["refactor"]]);
+  for (const item of en) {
+    assert.equal(item.builtin, true);
+    assert.ok(item.description.length > 0);
+    assert.equal(item.subtasks.length, 3);
+    assert.ok(item.subtasks.every((subtask) => subtask.done === false && subtask.text.length > 0));
+  }
+
+  const zh = getBuiltinTemplates("zh");
+  assert.equal(zh.length, 3);
+  assert.deepEqual(zh.map((item) => item.id), ["builtin-bug", "builtin-review", "builtin-refactor"]);
+  assert.deepEqual(zh.map((item) => item.name), ["修复缺陷", "代码评审", "重构整理"]);
+  for (const item of zh) {
+    assert.equal(item.builtin, true);
+    assert.ok(item.description.length > 0);
+    assert.equal(item.subtasks.length, 3);
+  }
+
+  const first = getBuiltinTemplates("en");
+  const second = getBuiltinTemplates("en");
+  assert.notEqual(first[0], second[0]);
+  first[0].subtasks[0].done = true;
+  assert.equal(second[0].subtasks[0].done, false);
+});
+
+test("saveTaskTemplate creates, updates case-insensitively, rejects empty names, and enforces the cap", () => {
+  const data = { tasks: [], archived: [] };
+  assert.deepEqual(saveTaskTemplate(data, { name: "   " }), { ok: false, reason: "empty_name", template: null });
+
+  const created = saveTaskTemplate(data, {
+    name: "Bug Fix",
+    priority: "high",
+    role: "claude",
+    tags: ["#bug", "bug"],
+    description: "  Reproduce and fix  ",
+    subtasks: [{ text: "Repro", done: true }, "Fix"],
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.updated, false);
+  assert.equal(created.template.id, "tpl-1");
+  assert.equal(created.template.name, "Bug Fix");
+  assert.equal(created.template.priority, "high");
+  assert.equal(created.template.role, "claude");
+  assert.deepEqual(created.template.tags, ["bug"]);
+  assert.equal(created.template.description, "Reproduce and fix");
+  assert.deepEqual(created.template.subtasks, [
+    { id: "s1", text: "Repro", done: false },
+    { id: "s2", text: "Fix", done: false },
+  ]);
+  assert.equal(data.templates.length, 1);
+  assert.equal(data.templates[0], created.template);
+
+  const second = saveTaskTemplate(data, { name: "Review" });
+  assert.equal(second.ok, true);
+  assert.equal(second.updated, false);
+  assert.equal(second.template.id, "tpl-2");
+  assert.equal(data.templates.length, 2);
+
+  const updatedByName = saveTaskTemplate(data, { name: "bug fix", priority: "low", description: "Changed" });
+  assert.equal(updatedByName.ok, true);
+  assert.equal(updatedByName.updated, true);
+  assert.equal(updatedByName.template.id, "tpl-1");
+  assert.equal(updatedByName.template.priority, "low");
+  assert.equal(updatedByName.template.description, "Changed");
+  assert.equal(data.templates.length, 2);
+
+  const updatedById = saveTaskTemplate(data, { id: "tpl-2", name: "Review v2", priority: "high" });
+  assert.equal(updatedById.ok, true);
+  assert.equal(updatedById.updated, true);
+  assert.equal(updatedById.template.id, "tpl-2");
+  assert.equal(updatedById.template.name, "Review v2");
+  assert.equal(data.templates.length, 2);
+
+  const full = { templates: normalizeTemplates(Array.from({ length: MAX_TASK_TEMPLATES }, (_, index) => ({ name: `T${index}` }))) };
+  const limited = saveTaskTemplate(full, { name: "One too many" });
+  assert.deepEqual(limited, { ok: false, reason: "limit", template: null });
+  assert.equal(full.templates.length, MAX_TASK_TEMPLATES);
+  const stillUpdates = saveTaskTemplate(full, { name: "t0", priority: "high" });
+  assert.equal(stillUpdates.ok, true);
+  assert.equal(stillUpdates.updated, true);
+  assert.equal(full.templates.length, MAX_TASK_TEMPLATES);
+});
+
+test("deleteTaskTemplate removes matching templates and reports missing entries", () => {
+  const data = {
+    templates: normalizeTemplates([
+      { id: "a", name: "Alpha" },
+      { id: "b", name: "Beta" },
+    ]),
+  };
+  const removed = deleteTaskTemplate(data, "a");
+  assert.equal(removed.changed, true);
+  assert.equal(removed.removed.id, "a");
+  assert.deepEqual(data.templates.map((item) => item.id), ["b"]);
+
+  assert.deepEqual(deleteTaskTemplate(data, "missing"), { changed: false, removed: null });
+  assert.deepEqual(deleteTaskTemplate(null, "a"), { changed: false, removed: null });
+  assert.deepEqual(deleteTaskTemplate({}, "a"), { changed: false, removed: null });
+});
+
+test("applyTemplateToDraft applies allowed fields, role fallbacks, and fresh unchecked subtasks", () => {
+  const template = {
+    priority: "high",
+    role: "codex",
+    tags: ["#impl", "impl"],
+    description: "Do it",
+    subtasks: [{ id: "s1", text: "Step", done: true }],
+  };
+  const applied = applyTemplateToDraft(template, { priority: "low", role: "claude" }, ["claude", "codex"]);
+  assert.deepEqual(applied, {
+    priority: "high",
+    role: "codex",
+    tags: ["impl"],
+    description: "Do it",
+    subtasks: [{ id: "s1", text: "Step", done: false }],
+  });
+  assert.notEqual(applied.subtasks, template.subtasks);
+  assert.notEqual(applied.subtasks[0], template.subtasks[0]);
+
+  assert.equal(applyTemplateToDraft(template, { role: "claude" }, ["claude"]).role, "claude");
+  assert.equal(applyTemplateToDraft(template, { role: "claude" }, []).role, "claude");
+  assert.equal(applyTemplateToDraft({ ...template, role: "shell" }, { role: "claude" }, []).role, "shell");
+  assert.equal(applyTemplateToDraft(template, {}, []).role, "shell");
+
+  const fallback = applyTemplateToDraft(
+    { priority: "urgent", tags: "bad", description: null, subtasks: "bad" },
+    { priority: "low", role: "claude" },
+    [],
+  );
+  assert.deepEqual(fallback, {
+    priority: "low",
+    role: "claude",
+    tags: [],
+    description: "",
+    subtasks: [],
+  });
+  assert.equal(applyTemplateToDraft({ priority: "urgent" }, {}).priority, "medium");
+
+  const builtin = getBuiltinTemplates("en")[0];
+  const fromBuiltin = applyTemplateToDraft(builtin, { role: "claude" }, ["claude"]);
+  assert.equal(fromBuiltin.priority, "high");
+  assert.deepEqual(fromBuiltin.tags, ["bug"]);
+  assert.equal(fromBuiltin.role, "claude");
+  assert.equal(fromBuiltin.subtasks.length, 3);
+  assert.ok(fromBuiltin.subtasks.every((subtask) => subtask.done === false));
+});
+
+test("normalizeStore preserves templates and hasStoreContentChanged detects template edits", () => {
+  const store = normalizeStore({
+    tasks: [{ id: "T-1", title: "One", subtasks: ["Step one"] }],
+    templates: [
+      {
+        name: "My Template",
+        priority: "high",
+        tags: ["#x"],
+        subtasks: ["a", { text: "b", done: true }],
+      },
+    ],
+  });
+  assert.deepEqual(store.tasks[0].subtasks, [{ id: "s1", text: "Step one", done: false }]);
+  assert.deepEqual(store.templates, [
+    {
+      id: "tpl-1",
+      name: "My Template",
+      priority: "high",
+      role: "",
+      tags: ["x"],
+      description: "",
+      subtasks: [
+        { id: "s1", text: "a", done: false },
+        { id: "s2", text: "b", done: false },
+      ],
+    },
+  ]);
+
+  const legacy = normalizeStore({ tasks: [{ id: "T-1", title: "Legacy" }] });
+  assert.deepEqual(legacy.templates, []);
+  assert.deepEqual(legacy.tasks[0].subtasks, []);
+  assert.deepEqual(normalizeStore(null).templates, []);
+
+  const base = normalizeStore({ tasks: [], templates: [{ name: "Alpha" }] });
+  assert.equal(hasStoreContentChanged(base, cloneStoreSnapshot(base)), false);
+
+  const renamed = cloneStoreSnapshot(base);
+  renamed.templates[0].name = "Beta";
+  assert.equal(hasStoreContentChanged(base, renamed), true);
+
+  const added = cloneStoreSnapshot(base);
+  added.templates.push(normalizeTemplate({ id: "tpl-2", name: "Gamma" }));
+  assert.equal(hasStoreContentChanged(base, added), true);
+
+  const removed = cloneStoreSnapshot(base);
+  removed.templates = [];
+  assert.equal(hasStoreContentChanged(base, removed), true);
+});
+

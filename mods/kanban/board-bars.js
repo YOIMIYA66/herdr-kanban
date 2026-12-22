@@ -169,6 +169,16 @@ export function renderBoardTopBars(
           .child(
             ghostIconBtn(
               t,
+              "kb-tagbar-export-md",
+              "mods/workspace-chrome/file-text.svg",
+              tr(lang, "exportMdTip"),
+              (_e, cx) => view.exportCurrentBoardMarkdown?.(cx, { tasks: filtered }),
+              { size: 22, iconSize: 12, color: t.dim },
+            ),
+          )
+          .child(
+            ghostIconBtn(
+              t,
               "kb-tagbar-select-mode",
               "mods/workspace-chrome/circle-check.svg",
               tr(lang, "selectModeEnterTip"),
@@ -310,6 +320,16 @@ export function renderBoardTopBars(
             ),
           )
           .child(div().flex_1())
+          .child(
+            ghostIconBtn(
+              t,
+              "kb-filter-export-md",
+              "mods/workspace-chrome/file-text.svg",
+              tr(lang, "exportMdTip"),
+              (_e, cx) => view.exportCurrentBoardMarkdown?.(cx, { tasks: filtered }),
+              { size: 22, iconSize: 12, color: t.dim },
+            ),
+          )
           .child(
             cardPillBtn(
               t,
@@ -652,6 +672,18 @@ export function renderBoardBottomBars(
                           .when(!batchLayout.compactLabels, (el) => el.child(tr(lang, "batchTagBtn"))),
                         tr(lang, "batchTagBtnTip"),
                         (_e, cx) => view.openBatchTagMode(cx),
+                        { kind: "ghost", disabled: selectedCount === 0, h: 22, px: 7.5 },
+                      ),
+                      cardPillBtn(
+                        t,
+                        "kb-batch-export-md",
+                        h_flex()
+                          .gap(4)
+                          .items_center()
+                          .child(svg("mods/workspace-chrome/file-text.svg").size(11).flex_none())
+                          .when(!batchLayout.compactLabels, (el) => el.child(tr(lang, "exportMdBtn"))),
+                        tr(lang, "exportMdTip"),
+                        (_e, cx) => view.exportCurrentBoardMarkdown?.(cx, { tasks: selectedTasks }),
                         { kind: "ghost", disabled: selectedCount === 0, h: 22, px: 7.5 },
                       ),
                     ],
