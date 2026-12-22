@@ -15,6 +15,7 @@ import {
   normalizeAiPlanMode,
   buildAiPlannerPrompt,
   wouldCycle,
+  computeCardMenuWidth,
   computeCardMenuHeight,
   orderEligibleDependencies,
   formatTerminalTabLabel,
@@ -46,6 +47,7 @@ import {
   normalizeWorkspaceMode,
   normalizeDensity,
   normalizeMotionMode,
+  normalizeNavKey,
   computeSegmentedThumbGeometry,
   normalizeHeaderWidth,
   NEW_MENU_MAX_UNSCROLLED_AGENTS,
@@ -54,11 +56,23 @@ import {
   computeNewMenuLayout,
   computeSmoothScrollMetrics,
   applySmoothWheelDelta,
+  applyHorizontalWheelDelta,
   computeRowRevealScrollY,
   countOpenTasksBySpace,
+  withAlpha,
+  mixColors,
+  computeSurfacePalette,
+  SPACE_PICKER_MAX_UNSCROLLED_ROWS,
+  SPACE_PICKER_ROW_HEIGHT,
+  SPACE_PICKER_ROW_GAP,
+  SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
+  SPACE_PICKER_FIXED_CHROME_HEIGHT,
   computeSpacePickerLayout,
   computeCompletionProgress,
   formatElapsedAge,
+  planCloseAction,
+  buildTerminalMenuItems,
+  parseQuickAddInput,
   summarizeBoardActivity,
   formatWindowTitle,
   resolveLiveElapsedSince,
@@ -69,10 +83,16 @@ import {
 } from "../mods/kanban/store.js";
 import { DICT, tr, trCount } from "../mods/kanban/i18n.js";
 
-test("i18n en and zh dictionaries have identical key sets", () => {
+test("i18n en and zh dictionaries have identical key sets, non-empty copy, and matching placeholders", () => {
   const enKeys = Object.keys(DICT.en).sort();
   const zhKeys = Object.keys(DICT.zh).sort();
   assert.deepEqual(zhKeys, enKeys);
+  const placeholders = (str) => [...String(str).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
+  for (const key of enKeys) {
+    assert.ok(String(DICT.en[key]).trim().length > 0, `empty en key: ${key}`);
+    assert.ok(String(DICT.zh[key]).trim().length > 0, `empty zh key: ${key}`);
+    assert.deepEqual(placeholders(DICT.zh[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+  }
   assert.equal(tr("zh", "blockedBy", { deps: "T-1" }), "等待前置：T-1");
   assert.equal(tr("en", "blockedBy", { deps: "T-1" }), "Waiting on T-1");
 });
@@ -932,6 +952,12 @@ test("computeProgramInkColors chooses readable dynamic ink and rejects malformed
 });
 
 test("computeSpacePickerLayout anchors flush under trigger bounds and scales across zoom levels", () => {
+  assert.equal(SPACE_PICKER_MAX_UNSCROLLED_ROWS, 6);
+  assert.equal(SPACE_PICKER_ROW_HEIGHT, 32);
+  assert.equal(SPACE_PICKER_ROW_GAP, 2);
+  assert.equal(SPACE_PICKER_VIEWPORT_CHROME_OFFSET, 117);
+  assert.equal(SPACE_PICKER_FIXED_CHROME_HEIGHT, 121);
+
   const fromBounds = computeSpacePickerLayout({
     spaceCount: 2,
     bounds: { x: 47, y: 15, width: 120, height: 35 },
@@ -942,20 +968,30 @@ test("computeSpacePickerLayout anchors flush under trigger bounds and scales acr
   assert.equal(fromBounds.padLeft, 8);
   // Trigger bottom is 50; gapY(5) - padTop(2) = 3 * 1.25 = 3.75 -> 54
   assert.equal(fromBounds.at.y, 54);
-  assert.equal(fromBounds.cardWidth, 256);
-  assert.equal(fromBounds.cardHeight, 181);
-  assert.equal(fromBounds.overlayWidth, 272);
-  assert.equal(fromBounds.overlayHeight, 199);
+  assert.equal(fromBounds.cardWidth, 272);
+  assert.equal(fromBounds.cardHeight, 187);
+  assert.equal(fromBounds.overlayWidth, 288);
+  assert.equal(fromBounds.overlayHeight, 205);
+  assert.equal(fromBounds.scrollable, false);
 
   const fallback = computeSpacePickerLayout({ spaceCount: 1, macInset: 14, zoom: 1 });
   assert.equal(fallback.at.x, 30);
   assert.equal(fallback.at.y, 43);
-  assert.equal(fallback.cardHeight, 147);
+  assert.equal(fallback.cardHeight, 153);
+  assert.equal(fallback.scrollable, false);
 
   const macFallback = computeSpacePickerLayout({ spaceCount: 10, macInset: 80, zoom: 1 });
   assert.equal(macFallback.at.x, 96);
-  // Capped at 6 visible rows so large space lists scroll cleanly
-  assert.equal(macFallback.cardHeight, 317);
+  // Capped at 6 visible rows with a 16px seventh-row peek so large space lists scroll cleanly
+  assert.equal(macFallback.cardHeight, 339);
+  assert.equal(macFallback.scrollable, true);
+
+  const atThreshold = computeSpacePickerLayout({ spaceCount: 6 });
+  assert.equal(atThreshold.scrollable, false);
+  assert.equal(atThreshold.cardHeight, 121 + 6 * 32 + 5 * 2);
+  const pastThreshold = computeSpacePickerLayout({ spaceCount: 7 });
+  assert.equal(pastThreshold.scrollable, true);
+  assert.equal(pastThreshold.cardHeight, 339);
 
   const nearLeftEdge = computeSpacePickerLayout({
     spaceCount: 1,
@@ -1166,6 +1202,120 @@ test("computeSmoothScrollMetrics, applySmoothWheelDelta, and computeRowRevealScr
   );
 });
 
+test("normalizeNavKey canonicalizes GPUI and DOM arrow key names", () => {
+  assert.equal(normalizeNavKey("ArrowUp"), "up");
+  assert.equal(normalizeNavKey("ARROWDOWN"), "down");
+  assert.equal(normalizeNavKey("arrowleft"), "left");
+  assert.equal(normalizeNavKey("ArrowRight"), "right");
+  assert.equal(normalizeNavKey("up"), "up");
+  assert.equal(normalizeNavKey("down"), "down");
+  assert.equal(normalizeNavKey("left"), "left");
+  assert.equal(normalizeNavKey("right"), "right");
+  assert.equal(normalizeNavKey("Escape"), "escape");
+  assert.equal(normalizeNavKey("Enter"), "enter");
+  assert.equal(normalizeNavKey("J"), "j");
+  assert.equal(normalizeNavKey(""), "");
+  assert.equal(normalizeNavKey(null), "");
+  assert.equal(normalizeNavKey(undefined), "");
+});
+
+test("applyHorizontalWheelDelta maps vertical Windows wheel notches to horizontal scroll", () => {
+  const down = applyHorizontalWheelDelta({ scrollX: 0, maxScroll: 300, deltaLinesY: -3, now: 1000 });
+  assert.deepEqual(down, {
+    scrollX: 54,
+    changed: true,
+    inputKind: "wheel",
+    lastWheelAt: 1000,
+    lastWheelDir: 1,
+    streak: 0,
+  });
+  const up = applyHorizontalWheelDelta({ scrollX: 120, maxScroll: 300, deltaLinesY: 3, now: 1000 });
+  assert.equal(up.scrollX, 66);
+  assert.equal(up.lastWheelDir, -1);
+});
+
+test("applyHorizontalWheelDelta prefers native horizontal wheel lines and pixel deltas", () => {
+  const horizontalLines = applyHorizontalWheelDelta({
+    scrollX: 100,
+    maxScroll: 300,
+    deltaLinesX: 1,
+    deltaLinesY: -5,
+    now: 1000,
+  });
+  assert.equal(horizontalLines.scrollX, 82);
+  assert.equal(horizontalLines.lastWheelDir, -1);
+  assert.equal(horizontalLines.inputKind, "wheel");
+
+  const horizontalPixels = applyHorizontalWheelDelta({
+    scrollX: 40,
+    maxScroll: 300,
+    deltaX: 10,
+    deltaY: -12.5,
+    now: 2000,
+  });
+  assert.equal(horizontalPixels.scrollX, 30);
+  assert.equal(horizontalPixels.inputKind, "touch");
+
+  const verticalPixelFallback = applyHorizontalWheelDelta({
+    scrollX: 40,
+    maxScroll: 300,
+    deltaX: 0,
+    deltaY: -12.5,
+    now: 2000,
+  });
+  assert.equal(verticalPixelFallback.scrollX, 52.5);
+  assert.equal(verticalPixelFallback.inputKind, "touch");
+  assert.equal(verticalPixelFallback.changed, true);
+});
+
+test("applyHorizontalWheelDelta accelerates rapid flicks and clamps at both bounds", () => {
+  const notch1 = applyHorizontalWheelDelta({ scrollX: 0, maxScroll: 300, deltaLinesY: -3, now: 1000 });
+  const notch2 = applyHorizontalWheelDelta({
+    scrollX: notch1.scrollX,
+    maxScroll: 300,
+    deltaLinesY: -3,
+    now: 1060,
+    lastWheelAt: notch1.lastWheelAt,
+    lastWheelDir: notch1.lastWheelDir,
+    streak: notch1.streak,
+  });
+  assert.equal(notch2.streak, 1);
+  assert.ok(notch2.scrollX - notch1.scrollX > 54);
+
+  const slow = applyHorizontalWheelDelta({
+    scrollX: notch2.scrollX,
+    maxScroll: 300,
+    deltaLinesY: -3,
+    now: 1300,
+    lastWheelAt: notch2.lastWheelAt,
+    lastWheelDir: notch2.lastWheelDir,
+    streak: notch2.streak,
+  });
+  assert.equal(slow.streak, 0);
+
+  const clampedLow = applyHorizontalWheelDelta({ scrollX: 10, maxScroll: 300, deltaLinesY: 3, now: 1000 });
+  assert.equal(clampedLow.scrollX, 0);
+  assert.equal(clampedLow.changed, true);
+
+  const clampedHigh = applyHorizontalWheelDelta({ scrollX: 280, maxScroll: 300, deltaLinesY: -5, now: 1000 });
+  assert.equal(clampedHigh.scrollX, 300);
+  assert.equal(clampedHigh.changed, true);
+
+  const atBound = applyHorizontalWheelDelta({ scrollX: 300, maxScroll: 300, deltaLinesY: -3, now: 1000 });
+  assert.equal(atBound.scrollX, 300);
+  assert.equal(atBound.changed, false);
+
+  const noScroll = applyHorizontalWheelDelta({ scrollX: 40, maxScroll: 0, deltaLinesY: -3, now: 5000 });
+  assert.deepEqual(noScroll, {
+    scrollX: 0,
+    changed: false,
+    inputKind: "wheel",
+    lastWheelAt: 5000,
+    lastWheelDir: 0,
+    streak: 0,
+  });
+});
+
 test("countOpenTasksBySpace aggregates open tasks per space and skips done or unscoped tasks", () => {
   const tasks = [
     { id: "T-1", column: "todo", spaceId: "s1" },
@@ -1183,20 +1333,23 @@ test("countOpenTasksBySpace aggregates open tasks per space and skips done or un
   assert.equal(JSON.stringify(countOpenTasksBySpace(tasks)), '{"s1":2,"s2":1}');
 });
 
-test("computeCardMenuHeight accounts for every runtime and operation row", () => {
+test("computeCardMenuHeight and computeCardMenuWidth match exact rendered card-menu geometry", () => {
   const base = { id: "T-1", title: "Ship fix", column: "todo", tabName: "" };
-  assert.equal(computeCardMenuHeight({ task: base, live: null }), 386);
-  assert.equal(computeCardMenuHeight({ task: { ...base, tabName: "T-1 Ship fix" }, live: { status: "blocked", address: "term-1" } }), 450);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked", address: "term-1" } }), 450);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 450);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 450);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 450);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 386);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 418);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 450);
-  assert.equal(computeCardMenuHeight(), 386);
+  assert.equal(computeCardMenuWidth("zh"), 260);
+  assert.equal(computeCardMenuWidth("en"), 284);
+  assert.equal(computeCardMenuWidth(), 284);
+  assert.equal(computeCardMenuHeight({ task: base, live: null }), 367);
+  assert.equal(computeCardMenuHeight({ task: { ...base, tabName: "T-1 Ship fix" }, live: { status: "blocked", address: "term-1" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked", address: "term-1" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 398);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 398);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 367);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 398);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 429);
+  assert.equal(computeCardMenuHeight(), 367);
 });
 
 test("orderEligibleDependencies keeps selected dependencies first without truncation", () => {
@@ -1498,4 +1651,208 @@ test("filterTasks and filterArchivedTasks support order-independent multi-token 
     filterArchivedTasks(tasks, "#auth missing-term").map((t) => t.id),
     [],
   );
+});
+
+test("withAlpha and mixColors derive translucent and blended hex colors with safe fallbacks", () => {
+  assert.equal(withAlpha("#ff0000", 0.5), "#ff000080");
+  assert.equal(withAlpha("#0f8", 0), "#00ff8800");
+  assert.equal(withAlpha("#112233cc", 1), "#112233ff");
+  assert.equal(withAlpha("accent", 0.2, "border"), "border");
+  assert.equal(mixColors("#000000", "#ffffff", 0.5), "#808080");
+  assert.equal(mixColors("#102030", "#304050", 0), "#102030");
+  assert.equal(mixColors("#102030", "#304050", 1), "#304050");
+  assert.equal(mixColors("surface", "#ffffff", 0.4, "surface"), "surface");
+});
+
+test("computeSurfacePalette adapts dark and light themes with translucent hairlines and readable danger ink", () => {
+  const darkTheme = {
+    canvas: "#101114",
+    background: "#121316",
+    chrome: "#15171b",
+    surface: "#1b1d22",
+    raised: "#252830",
+    popover: "#1e2026",
+    border: "#2e323c",
+    foreground: "#e6e8ed",
+    muted: "#9ca3af",
+    accent: "#7aa2f7",
+    blocked: "#ef6b73",
+    working: "#e5b567",
+    ansi2: "#7bc88f",
+    solid: "#f3f4f6",
+    solid_foreground: "#111317",
+  };
+  const dark = computeSurfacePalette(darkTheme);
+  assert.equal(dark.isDark, true);
+  assert.equal(dark.popoverBg, darkTheme.popover);
+  assert.equal(dark.danger, "#ef6b73");
+  assert.equal(dark.dangerSolidInk, "#ffffff");
+  assert.match(dark.hairlineFaint, /^#e6e8ed[0-9a-f]{2}$/);
+  assert.match(dark.inputBorder, /^#e6e8ed[0-9a-f]{2}$/);
+  assert.match(dark.dangerTint, /^#ef6b73[0-9a-f]{2}$/);
+  assert.match(dark.accentTint, /^#7aa2f7[0-9a-f]{2}$/);
+  assert.notEqual(dark.columnBg, dark.cardBg);
+  assert.notEqual(dark.cardBg, dark.cardHoverBg);
+
+  const lightTheme = {
+    ...darkTheme,
+    canvas: "#eceef2",
+    background: "#ffffff",
+    chrome: "#f3f4f7",
+    surface: "#ffffff",
+    raised: "#eef0f4",
+    popover: "#ffffff",
+    foreground: "#181a1f",
+    accent: "#2563eb",
+    blocked: "#dc2626",
+  };
+  const light = computeSurfacePalette(lightTheme);
+  assert.equal(light.isDark, false);
+  assert.equal(light.cardBg, "#ffffff");
+  assert.equal(light.thumbBg, "#ffffff");
+  assert.equal(light.dangerSolidInk, "#ffffff");
+  assert.match(light.hairline, /^#181a1f[0-9a-f]{2}$/);
+
+  const brightPastelDanger = computeSurfacePalette({ ...darkTheme, blocked: "#ffb4b8" });
+  assert.equal(brightPastelDanger.dangerSolidInk, "#121418");
+
+  const symbolic = computeSurfacePalette({
+    canvas: "canvas",
+    chrome: "chrome",
+    surface: "surface",
+    raised: "raised",
+    popover: "popover",
+    border: "border",
+    foreground: "fg",
+    accent: "accent",
+    blocked: "blocked",
+    working: "working",
+    solid_foreground: "sfg",
+  });
+  assert.equal(symbolic.danger, "blocked");
+  assert.equal(symbolic.dangerSolidInk, "sfg");
+  assert.equal(symbolic.hairline, "border");
+});
+
+test("planCloseAction routes last-tab space close and busy/split tabs through bilingual confirmation", () => {
+  const space = { id: "sp-1", name: "clawd-on-desk" };
+  const tab1 = { id: "tb-1", name: "pwsh", panes: 1, status: "idle" };
+  const tab2 = { id: "tb-2", name: "codex", panes: 1, status: "working" };
+  const pane1 = { pane: "p-1", tab: "tb-1", terminal: "t-1", status: "idle" };
+  const pane2 = { pane: "p-2", tab: "tb-1", terminal: "t-2", status: "idle" };
+
+  // Closing the sole tab in a space requires close_space confirmation and runs confirmed space.close
+  assert.deepEqual(
+    planCloseAction({ kind: "tab", space, tab: tab1, spaceTabs: [tab1], tabPanes: [pane1], spacePanes: [pane1] }),
+    {
+      confirm: { kind: "close_space", name: "clawd-on-desk", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "sp-1", confirmed: true } },
+    },
+  );
+
+  // Closing the sole pane in the sole tab of a space also uses close_space confirmation
+  assert.deepEqual(
+    planCloseAction({ kind: "pane", space, tab: tab1, pane: pane1, spaceTabs: [tab1], tabPanes: [pane1], spacePanes: [pane1] }),
+    {
+      confirm: { kind: "close_space", name: "clawd-on-desk", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "sp-1", confirmed: true } },
+    },
+  );
+
+  // Closing one split pane inside a multi-pane tab closes that pane immediately
+  assert.deepEqual(
+    planCloseAction({ kind: "pane", space, tab: tab1, pane: pane1, spaceTabs: [tab1], tabPanes: [pane1, pane2], spacePanes: [pane1, pane2] }),
+    {
+      confirm: null,
+      command: { name: "pane.close", args: { pane: "p-1" } },
+    },
+  );
+
+  // Closing a non-last tab with a working agent asks close_tab confirmation
+  assert.deepEqual(
+    planCloseAction({ kind: "tab", space, tab: tab2, spaceTabs: [tab1, tab2], tabPanes: [{ pane: "p-3", tab: "tb-2", terminal: "t-3", status: "working" }], spacePanes: [pane1] }),
+    {
+      confirm: { kind: "close_tab", name: "codex", paneCount: 1, hasBusyAgent: true },
+      command: { name: "tab.close", args: { id: "tb-2", confirmed: true } },
+    },
+  );
+
+  // Closing a non-last idle single-pane tab runs confirmed tab.close directly without an English fallback dialog
+  assert.deepEqual(
+    planCloseAction({ kind: "tab", space, tab: tab1, spaceTabs: [tab1, tab2], tabPanes: [pane1], spacePanes: [pane1] }),
+    {
+      confirm: null,
+      command: { name: "tab.close", args: { id: "tb-1", confirmed: true } },
+    },
+  );
+});
+
+test("parseQuickAddInput supports Chinese priority shorthands and formatElapsedAge localizes zh units", () => {
+  assert.deepEqual(parseQuickAddInput("修复登录 #前端 !高"), { title: "修复登录", tags: ["前端"], priority: "high" });
+  assert.deepEqual(parseQuickAddInput("整理文档 !低"), { title: "整理文档", tags: [], priority: "low" });
+  assert.deepEqual(parseQuickAddInput("排查超时 !中"), { title: "排查超时", tags: [], priority: "medium" });
+
+  const now = 1_700_000_000_000;
+  assert.equal(formatElapsedAge(now - 30_000, now, "zh"), "<1分");
+  assert.equal(formatElapsedAge(now - 5 * 60_000, now, "zh"), "5分");
+  assert.equal(formatElapsedAge(now - 2 * 3600_000, now, "zh"), "2时");
+  assert.equal(formatElapsedAge(now - 3 * 86400_000, now, "zh"), "3天");
+  assert.equal(formatElapsedAge(now - 5 * 60_000, now, "en"), "5m");
+});
+
+test("buildTerminalMenuItems mirrors Herdr pane menu actions, shortcuts, toggles, and sub-agent parking", () => {
+  const keys = [
+    { section: "global", action: "pane.split:right", keys: "ctrl-shift-o" },
+    { section: "global", action: "pane.split:down", keys: "ctrl-shift-e" },
+    { section: "global", action: "pane.zoom", keys: "ctrl-shift-z" },
+    { section: "global", action: "pane.close", keys: "ctrl-shift-x" },
+  ];
+  const normal = buildTerminalMenuItems({
+    target: { pane: "p-1", terminal: "t-1" },
+    panes: [{ pane: "p-1", tab: "tb-1", terminal: "t-1", zoomed: false }],
+    terminals: [{ address: "t-1", labels: {} }],
+    keys,
+    isMac: false,
+  });
+  assert.deepEqual(
+    normal.map((item) => [item.id, item.labelKey, item.shortcut, Boolean(item.danger), Boolean(item.dividerBefore)]),
+    [
+      ["kb-tm-rename", "termMenuRename", "", false, false],
+      ["kb-tm-split-right", "termMenuSplitRight", "Ctrl ⇧ O", false, false],
+      ["kb-tm-split-down", "termMenuSplitDown", "Ctrl ⇧ E", false, false],
+      ["kb-tm-zoom", "termMenuZoom", "Ctrl ⇧ Z", false, false],
+      ["kb-tm-right-click", "termMenuRightClickToPane", "", false, false],
+      ["kb-tm-close", "termMenuClosePane", "Ctrl ⇧ X", true, true],
+    ],
+  );
+  assert.deepEqual(normal[4].args, { terminal: "t-1", to: "program" });
+
+  // Zoomed pane + program right-click + parked sub-agent parent on macOS
+  const rich = buildTerminalMenuItems({
+    target: { pane: "p-2", terminal: "t-child" },
+    panes: [{ pane: "p-2", tab: "tb-1", terminal: "t-child", zoomed: true }],
+    terminals: [
+      { address: "t-parent", name: "Claude Code", labels: {} },
+      { address: "t-child", parent: "t-parent", labels: { "herdr.right-click": "program" } },
+    ],
+    keys: [{ section: "global", action: "pane.split:right", keys: "secondary-shift-o" }],
+    isMac: true,
+  });
+  assert.equal(rich.find((i) => i.id === "kb-tm-zoom")?.labelKey, "termMenuUnzoom");
+  assert.equal(rich.find((i) => i.id === "kb-tm-split-right")?.shortcut, "⇧⌘O");
+  assert.equal(rich.find((i) => i.id === "kb-tm-right-click")?.labelKey, "termMenuRightClickToMenu");
+  assert.deepEqual(rich.find((i) => i.id === "kb-tm-right-click")?.args, { terminal: "t-child", to: "menu" });
+  const park = rich.find((i) => i.id === "kb-tm-park");
+  assert.equal(park?.labelKey, "termMenuSendBack");
+  assert.deepEqual(park?.labelVars, { parent: "Claude Code" });
+  assert.deepEqual(park?.args, { terminal: "t-child" });
+
+  // Terminal outside any tab omits pane-only entries
+  const detached = buildTerminalMenuItems({
+    target: { pane: "block-1", terminal: "t-1" },
+    panes: [],
+    terminals: [{ address: "t-1", labels: {} }],
+    keys,
+  });
+  assert.deepEqual(detached.map((i) => i.id), ["kb-tm-right-click"]);
 });

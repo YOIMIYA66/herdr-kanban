@@ -1831,6 +1831,104 @@ test("AI Planner switches mode-specific placeholders while syncing draft text ac
   }
 });
 
+test("board handleBoardKeyDown accepts GPUI native arrow key names alongside DOM arrow keys", async () => {
+  const runtimeKey = "__kanbanGpuiArrowKeysTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const initial = {
+      version: 2,
+      nextSeq: 5,
+      tasks: [
+        { id: "T-1", title: "One", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Two", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+        { id: "T-3", title: "Three", column: "in_review", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "", spaceName: "", folder: "", tabName: "", runCount: 0, createdAt: 3, updatedAt: 3 },
+      ],
+      archived: [],
+    };
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => ({ role: "board", lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [],
+      panes: () => [],
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      stop_propagation: () => {},
+      timer: { after: () => ({ cancel() {} }) },
+    };
+    const board = new Kanban();
+    board.role = "board";
+    board.disposed = false;
+    board.hasLoadedStore = true;
+    board.store = JSON.parse(runtime.raw);
+    board.undoStack = [];
+    board.redoStack = [];
+    board.selectedIds = new Set();
+    board.selectMode = false;
+    board.selectionAnchorId = null;
+    board.selectionAnchorCol = null;
+    board.selectedTaskId = "T-1";
+    board.batchBusy = false;
+    board.confirmBatchDelete = false;
+    board.batchTagOpen = false;
+    board.batchTagFocused = false;
+    board.quickAddOpen = false;
+    board.quickAddFocused = false;
+    board.boardHandle = { focus: () => {} };
+
+    const liveByTaskId = new Map();
+    const press = (key, modifiers = {}) => {
+      const byId = new Map(board.store.tasks.map((t) => [t.id, t]));
+      board.handleBoardKeyDown({ key, modifiers }, cx, board.store.tasks, liveByTaskId, byId);
+    };
+
+    // GPUI plain arrow key names move the board selection
+    press("down");
+    assert.equal(board.selectedTaskId, "T-2");
+    press("up");
+    assert.equal(board.selectedTaskId, "T-1");
+    press("right");
+    assert.equal(board.selectedTaskId, "T-3");
+    press("left");
+    assert.equal(board.selectedTaskId, "T-1");
+
+    // GPUI Shift+Down extends the range selection within the column
+    press("down", { shift: true });
+    assert.equal(board.selectedTaskId, "T-2");
+    assert.deepEqual([...board.selectedIds].sort(), ["T-1", "T-2"]);
+    assert.equal(board.selectMode, true);
+
+    // GPUI Shift+Right batch-steps selected cards into the next column
+    press("right", { shift: true });
+    assert.equal(jobs.length, 1);
+    for (const job of jobs.splice(0)) await job(cx);
+    assert.equal(board.store.tasks.find((t) => t.id === "T-1").column, "in_progress");
+    assert.equal(board.store.tasks.find((t) => t.id === "T-2").column, "in_progress");
+
+    // DOM Arrow* key names stay supported through normalizeNavKey
+    board.selectedIds = new Set();
+    board.selectMode = false;
+    board.selectedTaskId = "T-1";
+    press("ArrowRight");
+    assert.equal(board.selectedTaskId, "T-3");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
 test("dock openNewMenu opens native scrollable kanban new-menu, toggles cleanly, and activates entries", async () => {
   const runtimeKey = "__kanbanDockNewMenuTest";
   const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
@@ -1952,15 +2050,18 @@ test("dock openNewMenu opens native scrollable kanban new-menu, toggles cleanly,
     menu.activateNewMenuEntry({ kind: "agent", agent: tenAgents[0], enabled: false }, "ov-nm-2");
     assert.equal(runs.length, 0);
 
-    // close() clears NEW_MENU_OPEN_KEY and cancels idle scroll timer
+    // close() clears NEW_MENU_OPEN_KEY and disposes spring scroll states
     let cancelled = false;
     sharedValues[NEW_MENU_OPEN_KEY] = "ov-nm-1";
-    menu.newMenuScrollIdleTimer = { cancel: () => { cancelled = true; } };
-    menu.newMenuThumbDrag = { startY: 10 };
+    menu.newMenuScrollState = {
+      y: 20,
+      drag: { startY: 10 },
+      idleTimer: { cancel: () => { cancelled = true; } },
+    };
     menu.close();
     assert.equal(cancelled, true);
-    assert.equal(menu.newMenuScrollIdleTimer, null);
-    assert.equal(menu.newMenuThumbDrag, null);
+    assert.equal(menu.newMenuScrollState.idleTimer, null);
+    assert.equal(menu.newMenuScrollState.drag, null);
     assert.equal(sharedValues[NEW_MENU_OPEN_KEY], null);
     assert.ok(Number(sharedValues[NEW_MENU_CLOSED_AT_KEY]) > 0);
   } finally {

@@ -5,6 +5,7 @@ import {
   unmetDepsOf,
   moveBoardSelection,
   normalizeTags,
+  normalizeNavKey,
   isColumnSortedByPriority,
   sortColumnByPriority,
   computeRangeSelection,
@@ -458,7 +459,7 @@ export const batchMethods = {
     const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
     const shift = Boolean(e.modifiers?.shift);
     const alt = Boolean(e.modifiers?.alt);
-    const key = String(e.key ?? "").toLowerCase();
+    const key = normalizeNavKey(e.key);
     const ch = String(e.key_char ?? "");
 
     if (
@@ -485,17 +486,17 @@ export const batchMethods = {
     const selectedLive = selectedTask ? liveByTaskId.get(selectedTask.id) ?? null : null;
     const selectedUnmet = selectedTask ? unmetDepsOf(selectedTask, byId) : [];
 
-    if (shift && (key === "arrowleft" || key === "h" || key === "arrowright" || key === "l")) {
-      const delta = key === "arrowleft" || key === "h" ? -1 : 1;
+    if (shift && (key === "left" || key === "h" || key === "right" || key === "l")) {
+      const delta = key === "left" || key === "h" ? -1 : 1;
       if (this.selectedIds.size > 0) this.batchStepSelected(cx, delta);
       else if (selectedTask) this.stepTask(cx, selectedTask, delta);
       cx.stop_propagation();
       return;
     }
 
-    if (shift && (key === "arrowdown" || key === "j" || key === "arrowup" || key === "k")) {
+    if (shift && (key === "down" || key === "j" || key === "up" || key === "k")) {
       const columnsCards = COLUMNS.map((col) => filtered.filter((task) => task.column === col.key));
-      const target = moveBoardSelection(columnsCards, this.selectedTaskId, key === "arrowdown" || key === "j" ? "down" : "up");
+      const target = moveBoardSelection(columnsCards, this.selectedTaskId, key === "down" || key === "j" ? "down" : "up");
       if (target) {
         const colKey = COLUMNS[target.colIdx].key;
         const colCards = columnsCards[target.colIdx];
@@ -516,13 +517,13 @@ export const batchMethods = {
     }
 
     const direction =
-      key === "arrowdown" || key === "j"
+      key === "down" || key === "j"
         ? "down"
-        : key === "arrowup" || key === "k"
+        : key === "up" || key === "k"
           ? "up"
-          : !shift && (key === "arrowleft" || key === "h")
+          : !shift && (key === "left" || key === "h")
             ? "left"
-            : !shift && (key === "arrowright" || key === "l")
+            : !shift && (key === "right" || key === "l")
               ? "right"
               : null;
     if (direction) {

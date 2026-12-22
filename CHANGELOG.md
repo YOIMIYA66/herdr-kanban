@@ -4,6 +4,21 @@ All notable changes to **Herdr Kanban** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.3] - 2026-12-22
+
+Complete EN/ZH localization (including native terminal right-click menus, pane rename, and close confirmation), luminance-adaptive satin surface materials, unified GPU-spring scrolling, GPUI native arrow-key fixes, and dialog/menu micro-craft polish. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 137 to 152 checks.
+
+### Added
+
+- **Bilingual Terminal Context Menu & Rename Pane dialog (`terminal_menu: "kanban"`)** — wired Herdr's native `"terminal_menu": "kanban"` layout hook in `layouts/kanban.json` with pure `buildTerminalMenuItems` (`mods/kanban/store.js`), `renderTerminalMenu`, and `renderRenamePane` (`mods/kanban/overlays.js`), matching Herdr's native obsidian menu metrics (`t.popover`, `12.8px`, `h(31)`, `14px` icons, native right-aligned shortcuts, `↑/↓/j/k/Enter/Esc`) with full EN/ZH parity (`重命名` / `向右分屏` / `向下分屏` / `放大窗格`·`还原窗格` / `右键交给终端程序`·`恢复 Herdr 右键菜单` / `放回 {parent}` / `关闭窗格`) and zero board-focus stealing on close (#33).
+- **Kanban-owned bilingual close confirmation (`planCloseAction` + `renderConfirm`)** — routed space/tab/pane close actions from the Dock tab bar (including middle-click close), Pane Header, and Terminal Context Menu through Kanban's own localized confirmation modal with Chinese quick-add priority shorthands (`!高`/`!中`/`!低`), localized elapsed-age units (`<1分`/`5分`/`2时`/`1天`), and EN/ZH dictionary key + placeholder parity tests (#33).
+- **Theme-adaptive satin surface palette (`computeSurfacePalette`)** — derived dark & light satin elevation steps, translucent `#rrggbbaa` glass hairlines, borderless tonal controls, crimson destructive tint/solid confirmation states (with contrast-checked ink), and native `t.popover` / `t.hover` / `t.selected` popup materials with zero static `#hex` literals (#33).
+
+### Changed
+
+- **GPUI arrow keys, unified GPU-spring scrolling & hover gutters** — normalized GPUI native `up`/`down`/`left`/`right` arrow keys across board navigation, Quick Look, Space Picker, New Menu, Card Menu, and Terminal Context Menu; unified native GPU-spring smooth scrolling across Space Picker, New Menu, Dock Tabs, Tag Filter Bar, and Unlinked Agents Bar; replaced overlapping scrollbars with hover-mode `scrollableSection` gutters; unified `breathingDot` blocked indicators across cards, dock tabs, pane headers, and unlinked agents (#33).
+- **Native popup frame, pane/card gestures, live hotkeys & dialog ergonomics** — switched `openCardMenu` to Herdr's native popup frame with language-aware width (`260px` ZH / `284px` EN), exact fitted height, `flex_1()` aligned `Move to`/`Priority` pills, and live hotkeys (`Space`, `x`, `e`, `p`, `Del`); added card selection on right-click, pane-header right-click menu & double-click rename, Quick Look `Enter` to Run/Focus, `Ctrl/⌘ + Enter` submit across every dialog, unified `p(20)` outer dialog padding, taller `40px`/`38px` vertically-centered `sheetTextField` inputs, click-anywhere input focus across Header/Quick-Add/Archive/Batch-Tag, and short-tooltip gating (#33).
+
 ## [1.3.2] - 2026-12-21
 
 Native scrollable dock launcher with GPU-spring smooth scrolling, multi-token AND search, modular codebase split, and cross-platform script/test hardening. Verified on Herdr Desktop `herdr-app 0.1.21` with `herdr-core` (`hc 0.1.23`), with unit tests expanded from 130 to 137 checks.

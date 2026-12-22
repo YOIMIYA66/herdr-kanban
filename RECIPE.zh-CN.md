@@ -104,7 +104,7 @@
 ## 验收标准
 
 - `herdr-app check mods/kanban` 返回退出码 `0`，无报错或警告。
-- `node scripts/verify.mjs --with-herdr` 返回退出码 `0`，全部 137 项单元测试（分布于 `tests/*.test.mjs`）与 `herdr-app check` 通过。
+- `node scripts/verify.mjs --with-herdr` 返回退出码 `0`，全部 152 项单元测试（分布于 `tests/*.test.mjs`）与 `herdr-app check` 通过。
 - 新建任务落入 **待办**；跨列与同列拖拽在重启 Herdr 后仍从 `kanban-tasks.json` 正确恢复；`Ctrl/⌘ + Z` 可还原移动且不影响运行中的终端。
 - 启动任务后在一体融合面板中打开对应终端并实时同步状态；删除任务或归档已完成时自动安全关闭关联终端且不误关宿主空间。
 - `Space` 打开快速查看，`?` 打开快捷键面板，空间切换器正好在触发按钮正下方展开。

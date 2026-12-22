@@ -47,11 +47,14 @@ export function parseTagsInput(text) {
 const QUICK_ADD_PRIORITY_TOKENS = new Map([
   ["!high", "high"],
   ["!p1", "high"],
+  ["!高", "high"],
   ["!medium", "medium"],
   ["!med", "medium"],
   ["!p2", "medium"],
+  ["!中", "medium"],
   ["!low", "low"],
   ["!p3", "low"],
+  ["!低", "low"],
 ]);
 
 export function parseQuickAddInput(rawText) {
@@ -460,6 +463,18 @@ export function unmetDepsOf(task, byId) {
   });
 }
 
+export const CARD_MENU_ROW_HEIGHT = 31;
+export const CARD_MENU_ROW_GAP = 0;
+export const CARD_MENU_HEADER_HEIGHT = 24;
+export const CARD_MENU_INLINE_ROW_HEIGHT = 26;
+export const CARD_MENU_INLINE_BLOCK_HEIGHT = CARD_MENU_INLINE_ROW_HEIGHT * 2 + 6;
+export const CARD_MENU_DIVIDER_HEIGHT = 9;
+export const CARD_MENU_PADDING_Y = 5;
+
+export function computeCardMenuWidth(lang = "en") {
+  return lang === "zh" ? 260 : 284;
+}
+
 export function computeCardMenuHeight({ task, live } = {}) {
   const isDoneCol = task?.column === "done";
   const runtimeRows = isDoneCol
@@ -474,7 +489,13 @@ export function computeCardMenuHeight({ task, live } = {}) {
     Number(!isDoneCol) +
     Number(Boolean(task?.tabName));
   const totalRows = runtimeRows + operationRows;
-  return 130 + totalRows * 32;
+  // padding(10) + header(24) + 3*divider(27) + inlineBlock(58) = 119
+  const fixedChromeHeight =
+    CARD_MENU_PADDING_Y * 2 +
+    CARD_MENU_HEADER_HEIGHT +
+    CARD_MENU_DIVIDER_HEIGHT * 3 +
+    CARD_MENU_INLINE_BLOCK_HEIGHT;
+  return fixedChromeHeight + totalRows * (CARD_MENU_ROW_HEIGHT + CARD_MENU_ROW_GAP);
 }
 
 export function orderEligibleDependencies(tasks, editingId, selectedIds = []) {
@@ -1316,6 +1337,15 @@ export function formatHerdrShortcut(rawKeys, isMac = false) {
     .join(", ");
 }
 
+export function normalizeNavKey(rawKey) {
+  const key = String(rawKey ?? "").toLowerCase();
+  if (key === "arrowup") return "up";
+  if (key === "arrowdown") return "down";
+  if (key === "arrowleft") return "left";
+  if (key === "arrowright") return "right";
+  return key;
+}
+
 export const NEW_MENU_MAX_UNSCROLLED_AGENTS = 6;
 export const NEW_MENU_FIXED_CHROME_HEIGHT = 191;
 export const NEW_MENU_VIEWPORT_CHROME_OFFSET = 187;
@@ -1405,6 +1435,49 @@ export function applySmoothWheelDelta({
     lastWheelAt: now,
     lastWheelDir: dir,
     streak: 0,
+  };
+}
+
+export function applyHorizontalWheelDelta({
+  scrollX = 0,
+  maxScroll = 0,
+  deltaX = 0,
+  deltaY = 0,
+  deltaLinesX = null,
+  deltaLinesY = null,
+  now = 0,
+  lastWheelAt = 0,
+  lastWheelDir = 0,
+  streak = 0,
+} = {}) {
+  const hasLinesX = typeof deltaLinesX === "number" && Number.isFinite(deltaLinesX) && deltaLinesX !== 0;
+  const hasLinesY = typeof deltaLinesY === "number" && Number.isFinite(deltaLinesY) && deltaLinesY !== 0;
+  const activeLines = hasLinesX ? deltaLinesX : hasLinesY ? deltaLinesY : null;
+  const activeDelta =
+    activeLines !== null
+      ? 0
+      : typeof deltaX === "number" && Number.isFinite(deltaX) && deltaX !== 0
+        ? deltaX
+        : typeof deltaY === "number" && Number.isFinite(deltaY)
+          ? deltaY
+          : 0;
+  const res = applySmoothWheelDelta({
+    scrollY: scrollX,
+    maxScroll,
+    deltaY: activeDelta,
+    deltaLinesY: activeLines,
+    now,
+    lastWheelAt,
+    lastWheelDir,
+    streak,
+  });
+  return {
+    scrollX: res.scrollY,
+    changed: res.changed,
+    inputKind: res.inputKind,
+    lastWheelAt: res.lastWheelAt,
+    lastWheelDir: res.lastWheelDir,
+    streak: res.streak,
   };
 }
 
@@ -1555,19 +1628,29 @@ export function countOpenTasksBySpace(tasks) {
   return counts;
 }
 
+export const SPACE_PICKER_MAX_UNSCROLLED_ROWS = 6;
+export const SPACE_PICKER_ROW_HEIGHT = 32;
+export const SPACE_PICKER_ROW_GAP = 2;
+export const SPACE_PICKER_VIEWPORT_CHROME_OFFSET = 117;
+export const SPACE_PICKER_FIXED_CHROME_HEIGHT = 121;
+
 export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macInset = 14, zoom = 1 } = {}) {
   const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const safeInset = typeof macInset === "number" && Number.isFinite(macInset) && macInset >= 0 ? macInset : 14;
-  const cardWidth = 256;
+  const cardWidth = 272;
   const padX = 8;
   const padTop = 2;
   const padBottom = 16;
   const gapY = 5;
 
-  const rows = Math.max(1, Math.min(6, Math.max(0, Math.floor(Number(spaceCount) || 0))));
-  const listHeight = rows * 32 + Math.max(0, rows - 1) * 2;
-  // border(2) + padding(12) + heading(22) + list + divider(9) + actions(62) + gaps(6) + rounding(2)
-  const cardHeight = 2 + 12 + 22 + listHeight + 9 + 62 + 6 + 2;
+  const totalRows = Math.max(1, Math.floor(Number(spaceCount) || 0));
+  const scrollable = totalRows > SPACE_PICKER_MAX_UNSCROLLED_ROWS;
+  const listHeight = scrollable
+    ? SPACE_PICKER_MAX_UNSCROLLED_ROWS * SPACE_PICKER_ROW_HEIGHT +
+      (SPACE_PICKER_MAX_UNSCROLLED_ROWS - 1) * SPACE_PICKER_ROW_GAP +
+      16
+    : totalRows * SPACE_PICKER_ROW_HEIGHT + Math.max(0, totalRows - 1) * SPACE_PICKER_ROW_GAP;
+  const cardHeight = SPACE_PICKER_FIXED_CHROME_HEIGHT + listHeight;
 
   const hasBounds =
     bounds &&
@@ -1584,6 +1667,7 @@ export function computeSpacePickerLayout({ spaceCount = 0, bounds = null, macIns
 
   return {
     at: { x: overlayX, y: overlayY },
+    scrollable,
     cardWidth,
     cardHeight,
     padLeft,
@@ -1606,13 +1690,182 @@ export function computeCompletionProgress(tasks, trackWidth) {
   return { total, done, ratio, fillWidth, allDone: total > 0 && done === total };
 }
 
-export function formatElapsedAge(sinceMs, nowMs = Date.now()) {
+export function formatElapsedAge(sinceMs, nowMs = Date.now(), lang = "en") {
   if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs) || sinceMs <= 0 || nowMs < sinceMs) return "";
   const diffSec = Math.floor((nowMs - sinceMs) / 1000);
-  if (diffSec < 60) return "<1m";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  return `${Math.floor(diffSec / 86400)}d`;
+  const zh = lang === "zh";
+  if (diffSec < 60) return zh ? "<1分" : "<1m";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}${zh ? "分" : "m"}`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}${zh ? "时" : "h"}`;
+  return `${Math.floor(diffSec / 86400)}${zh ? "天" : "d"}`;
+}
+
+export function planCloseAction({
+  kind = "tab",
+  space = null,
+  tab = null,
+  pane = null,
+  spaceTabs = [],
+  tabPanes = [],
+  spacePanes = [],
+} = {}) {
+  const tabs = Array.isArray(spaceTabs) ? spaceTabs : [];
+  const panesInTab = Array.isArray(tabPanes) ? tabPanes : [];
+  const panesInSpace = Array.isArray(spacePanes) ? spacePanes : [];
+
+  if (kind === "pane") {
+    if (!pane?.pane) return null;
+    if (panesInTab.length > 1) {
+      return { confirm: null, command: { name: "pane.close", args: { pane: pane.pane } } };
+    }
+  }
+
+  const tabId = tab?.id ?? pane?.tab ?? null;
+  if (!tabId) {
+    if (pane?.pane) return { confirm: null, command: { name: "pane.close", args: { pane: pane.pane } } };
+    return null;
+  }
+
+  if (tabs.length <= 1 && space?.id) {
+    const tabCount = Math.max(1, tabs.length);
+    const liveTerminals = panesInSpace.filter((item) => Boolean(item?.terminal)).length;
+    const termCount = Math.max(1, liveTerminals || panesInTab.length || Number(tab?.panes) || 1);
+    return {
+      confirm: {
+        kind: "close_space",
+        name: String(space.name || ""),
+        tabCount,
+        termCount,
+      },
+      command: { name: "space.close", args: { id: space.id, confirmed: true } },
+    };
+  }
+
+  const paneCount = Math.max(1, panesInTab.length || Number(tab?.panes) || 1);
+  const hasBusyAgent = Boolean(
+    tab?.status === "working" ||
+      tab?.status === "blocked" ||
+      panesInTab.some((item) => item?.status === "working" || item?.status === "blocked"),
+  );
+  if (paneCount > 1 || hasBusyAgent) {
+    return {
+      confirm: {
+        kind: "close_tab",
+        name: String(tab?.name || ""),
+        paneCount,
+        hasBusyAgent,
+      },
+      command: { name: "tab.close", args: { id: tabId, confirmed: true } },
+    };
+  }
+
+  return { confirm: null, command: { name: "tab.close", args: { id: tabId, confirmed: true } } };
+}
+
+export function buildTerminalMenuItems({
+  target = null,
+  panes = [],
+  terminals = [],
+  keys = [],
+  isMac = false,
+} = {}) {
+  const tg = target && typeof target === "object" ? target : {};
+  const paneList = Array.isArray(panes) ? panes : [];
+  const termList = Array.isArray(terminals) ? terminals : [];
+  const keyList = Array.isArray(keys) ? keys : [];
+
+  const paneInfo = tg.pane ? paneList.find((pane) => pane?.pane === tg.pane) ?? null : null;
+  const inTab = Boolean(paneInfo);
+  const term = tg.terminal ? termList.find((item) => item?.address === tg.terminal) ?? null : null;
+  const parent = term?.parent ? termList.find((item) => item?.address === term.parent) ?? null : null;
+  const toProgram = term?.labels?.["herdr.right-click"] === "program";
+
+  const shortcutFor = (command, args = null) => {
+    const firstVal = args && typeof args === "object" ? Object.values(args)[0] : undefined;
+    const binding = keyList.find(
+      (b) => b?.section === "global" && (b.action === command || (firstVal !== undefined && b.action === `${command}:${firstVal}`)),
+    );
+    return binding?.keys ? formatHerdrShortcut(binding.keys, isMac) : "";
+  };
+
+  const items = [];
+  if (inTab) {
+    items.push(
+      {
+        id: "kb-tm-rename",
+        kind: "rename",
+        labelKey: "termMenuRename",
+        iconPath: "mods/workspace-chrome/square-pen.svg",
+        command: "pane.rename",
+        args: { pane: tg.pane },
+        shortcut: shortcutFor("pane.rename"),
+      },
+      {
+        id: "kb-tm-split-right",
+        kind: "command",
+        labelKey: "termMenuSplitRight",
+        iconPath: "mods/workspace-chrome/panel-right.svg",
+        command: "pane.split",
+        args: { direction: "right", pane: tg.pane },
+        shortcut: shortcutFor("pane.split", { direction: "right" }),
+      },
+      {
+        id: "kb-tm-split-down",
+        kind: "command",
+        labelKey: "termMenuSplitDown",
+        iconPath: "mods/workspace-chrome/panel-bottom.svg",
+        command: "pane.split",
+        args: { direction: "down", pane: tg.pane },
+        shortcut: shortcutFor("pane.split", { direction: "down" }),
+      },
+      {
+        id: "kb-tm-zoom",
+        kind: "command",
+        labelKey: paneInfo.zoomed ? "termMenuUnzoom" : "termMenuZoom",
+        iconPath: "mods/workspace-chrome/square.svg",
+        command: "pane.zoom",
+        args: { pane: tg.pane },
+        shortcut: shortcutFor("pane.zoom"),
+      },
+    );
+  }
+  if (term) {
+    items.push({
+      id: "kb-tm-right-click",
+      kind: "command",
+      labelKey: toProgram ? "termMenuRightClickToMenu" : "termMenuRightClickToPane",
+      iconPath: "mods/workspace-chrome/terminal.svg",
+      command: "terminal.right_click",
+      args: { terminal: term.address, to: toProgram ? "menu" : "program" },
+      shortcut: "",
+    });
+  }
+  if (parent) {
+    items.push({
+      id: "kb-tm-park",
+      kind: "command",
+      labelKey: "termMenuSendBack",
+      labelVars: { parent: parent.name || parent.address },
+      iconPath: "mods/workspace-chrome/terminal.svg",
+      command: "terminal.park",
+      args: { terminal: term.address },
+      shortcut: "",
+    });
+  }
+  if (inTab) {
+    items.push({
+      id: "kb-tm-close",
+      kind: "close",
+      labelKey: "termMenuClosePane",
+      iconPath: "mods/workspace-chrome/x.svg",
+      command: "pane.close",
+      args: { pane: tg.pane },
+      shortcut: shortcutFor("pane.close"),
+      danger: true,
+      dividerBefore: items.length > 0,
+    });
+  }
+  return items;
 }
 
 export function summarizeBoardActivity(tasks, liveByTaskId) {
@@ -1704,5 +1957,146 @@ export function computeProgramInkColors(baseTheme, programBg) {
     working: mix(0.84),
     blocked: mix(0.94),
     done: mix(0.66),
+  };
+}
+
+function parseHexRgb(color) {
+  if (typeof color !== "string") return null;
+  const raw = color.trim();
+  if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+    return [1, 2, 3].map((i) => Number.parseInt(raw[i] + raw[i], 16));
+  }
+  if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(raw)) {
+    return [1, 3, 5].map((i) => Number.parseInt(raw.slice(i, i + 2), 16));
+  }
+  return null;
+}
+
+function formatHexRgb(rgb, alpha = null) {
+  const clampByte = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  const hexByte = (v) => clampByte(v).toString(16).padStart(2, "0");
+  const base = "#" + rgb.map(hexByte).join("");
+  if (alpha === null || alpha === undefined) return base;
+  return base + hexByte(Math.max(0, Math.min(1, Number(alpha))) * 255);
+}
+
+function relativeLuminance(rgb) {
+  const linear = rgb.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+export function withAlpha(color, alpha, fallback = color) {
+  const rgb = parseHexRgb(color);
+  if (!rgb) return fallback;
+  return formatHexRgb(rgb, alpha);
+}
+
+export function mixColors(colorA, colorB, weightB = 0.5, fallback = colorA) {
+  const rgbA = parseHexRgb(colorA);
+  const rgbB = parseHexRgb(colorB);
+  if (!rgbA || !rgbB) return fallback;
+  const w = Math.max(0, Math.min(1, Number(weightB) || 0));
+  return formatHexRgb(rgbA.map((channel, index) => channel * (1 - w) + rgbB[index] * w));
+}
+
+// Theme-adaptive satin surface, hairline, and iOS tinted semantic material palette.
+export function computeSurfacePalette(t = {}) {
+  const baseBgRgb = parseHexRgb(t.canvas) ?? parseHexRgb(t.background) ?? parseHexRgb(t.chrome);
+  const isDark = baseBgRgb ? relativeLuminance(baseBgRgb) < 0.38 : true;
+  const danger = t.blocked || t.ansi1 || t.working;
+  const accent = t.accent || t.foreground;
+  const warn = t.working || t.accent;
+  const done = t.ansi2 || t.done || t.accent;
+
+  const dangerRgb = parseHexRgb(danger);
+  const dangerSolidInk = dangerRgb
+    ? formatHexRgb(relativeLuminance(dangerRgb) > 0.42 ? [18, 20, 24] : [255, 255, 255])
+    : (t.solid_foreground ?? t.foreground);
+
+  const columnBg = isDark
+    ? mixColors(t.canvas, t.chrome, 0.72, t.chrome)
+    : mixColors(t.chrome, t.foreground, 0.025, t.chrome);
+  const cardBase = isDark
+    ? mixColors(t.surface, t.raised, 0.36, t.surface)
+    : (t.popover || t.surface);
+  const cardBg = isDark ? mixColors(cardBase, t.foreground, 0.02, cardBase) : cardBase;
+  const cardHoverBg = isDark
+    ? mixColors(t.surface, t.raised, 0.82, t.raised)
+    : mixColors(cardBg, t.foreground, 0.025, t.hover);
+
+  const wellBg = isDark
+    ? mixColors(t.canvas, t.background, 0.55, t.background)
+    : mixColors(t.chrome, t.foreground, 0.055, t.background);
+  const thumbBg = isDark
+    ? mixColors(t.raised, t.foreground, 0.075, t.raised)
+    : (t.popover || t.background);
+  const popoverBg = t.popover || t.surface;
+
+  return {
+    isDark,
+    danger,
+    dangerSolidInk,
+
+    // Translucent glass hairlines (prevents opaque 1px SDF stair-stepping on rounded corners)
+    hairlineFaint: withAlpha(t.foreground, isDark ? 0.06 : 0.065, t.border),
+    hairline: withAlpha(t.foreground, isDark ? 0.09 : 0.085, t.border),
+    inputBorder: withAlpha(t.foreground, isDark ? 0.125 : 0.14, t.input || t.border),
+    hairlineHover: withAlpha(t.foreground, isDark ? 0.16 : 0.15, t.muted),
+    hairlineStrong: withAlpha(t.foreground, isDark ? 0.24 : 0.22, t.muted),
+    divider: withAlpha(t.foreground, isDark ? 0.075 : 0.08, t.border),
+    thumbRim: withAlpha(t.foreground, isDark ? 0.13 : 0.08, t.border),
+    popoverBorder: withAlpha(t.foreground, isDark ? 0.125 : 0.10, t.border),
+
+    // 5-step satin elevation ladder
+    columnBg,
+    columnDropBg: mixColors(columnBg, accent, isDark ? 0.10 : 0.07, t.raised),
+    columnBlockedDropBg: mixColors(columnBg, danger, isDark ? 0.10 : 0.07, t.raised),
+    emptyWellBg: withAlpha(t.foreground, isDark ? 0.026 : 0.03, t.surface),
+
+    cardBg,
+    cardHoverBg,
+    cardSelectedBg: mixColors(cardHoverBg, accent, isDark ? 0.09 : 0.06, t.raised),
+    cardCheckedBg: mixColors(cardHoverBg, accent, isDark ? 0.15 : 0.10, t.selected),
+    cardBlockedBg: mixColors(cardBg, danger, isDark ? 0.08 : 0.05, cardBg),
+    cardBlockedHoverBg: mixColors(cardHoverBg, danger, isDark ? 0.11 : 0.07, t.raised),
+
+    wellBg,
+    thumbBg,
+    popoverBg,
+    batchBarBg: mixColors(t.chrome, accent, isDark ? 0.06 : 0.04, t.chrome),
+    batchBarBorder: withAlpha(accent, isDark ? 0.34 : 0.28, accent),
+
+    // Borderless Apple tonal fills for neutral interactive controls
+    controlBg: withAlpha(t.foreground, isDark ? 0.06 : 0.05, t.surface),
+    controlHover: withAlpha(t.foreground, isDark ? 0.11 : 0.09, t.hover),
+    controlActive: withAlpha(t.foreground, isDark ? 0.15 : 0.13, t.selected),
+    pillBg: withAlpha(t.foreground, isDark ? 0.065 : 0.055, t.chrome),
+    pillHover: withAlpha(t.foreground, isDark ? 0.12 : 0.10, t.hover),
+    chipBg: withAlpha(t.foreground, isDark ? 0.055 : 0.05, t.chrome),
+    chipHover: withAlpha(t.foreground, isDark ? 0.105 : 0.09, t.hover),
+    rowHover: t.hover || withAlpha(t.foreground, isDark ? 0.09 : 0.06, t.hover),
+    rowActive: t.selected || withAlpha(t.foreground, isDark ? 0.14 : 0.10, t.selected),
+
+    // iOS tinted semantic materials
+    accentTint: withAlpha(accent, isDark ? 0.14 : 0.10, t.raised),
+    accentTintHover: withAlpha(accent, isDark ? 0.22 : 0.16, t.hover),
+    accentRim: withAlpha(accent, isDark ? 0.28 : 0.24, accent),
+    accentFocusRing: withAlpha(accent, isDark ? 0.50 : 0.45, accent),
+
+    dangerTint: withAlpha(danger, isDark ? 0.15 : 0.10, t.raised),
+    dangerTintHover: withAlpha(danger, isDark ? 0.24 : 0.16, t.hover),
+    dangerRim: withAlpha(danger, isDark ? 0.30 : 0.26, danger),
+    dangerFocusRing: withAlpha(danger, isDark ? 0.52 : 0.46, danger),
+
+    warnTint: withAlpha(warn, isDark ? 0.14 : 0.11, t.raised),
+    warnTintHover: withAlpha(warn, isDark ? 0.22 : 0.17, t.hover),
+    warnRim: withAlpha(warn, isDark ? 0.28 : 0.24, warn),
+
+    doneTint: withAlpha(done, isDark ? 0.14 : 0.10, t.raised),
+    doneTintHover: withAlpha(done, isDark ? 0.22 : 0.16, t.hover),
+    doneRim: withAlpha(done, isDark ? 0.28 : 0.24, done),
   };
 }

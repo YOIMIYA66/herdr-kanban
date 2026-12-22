@@ -47,13 +47,22 @@ import {
   computeNewMenuLayout,
   countOpenTasksBySpace,
   computeSpacePickerLayout,
+  SPACE_PICKER_ROW_HEIGHT,
+  SPACE_PICKER_ROW_GAP,
+  SPACE_PICKER_VIEWPORT_CHROME_OFFSET,
+  computeRowRevealScrollY,
   pickDefaultReviewer,
+  computeCardMenuWidth,
   computeCardMenuHeight,
   normalizeTags,
   parseTagsInput,
   parseQuickAddInput,
   isTaskVisibleUnderFilters,
   resolveEditorCreateDefaults,
+  planCloseAction,
+  buildTerminalMenuItems,
+  CARD_MENU_ROW_HEIGHT,
+  CARD_MENU_PADDING_Y,
 } from "./store.js";
 import {
   REV_KEY,
@@ -92,16 +101,20 @@ import {
   cachedExecutors,
   readStore,
   mutateStore,
+  createSpringScrollState,
+  createHorizontalScrollState,
+  disposeSpringScrollState,
 } from "./ui.js";
 import { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } from "./chrome.js";
 import { renderEditor, renderAiPlanner } from "./editor.js";
-import { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } from "./overlays.js";
+import { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts, renderConfirm, renderTerminalMenu, renderRenamePane } from "./overlays.js";
 import { renderBoard } from "./board.js";
 import { batchMethods } from "./batch.js";
 import { actionMethods } from "./actions.js";
 export default class Kanban extends View {
   init(_p, cx) {
-    this.role = props()?.role ?? "board";
+    const initProps = props() ?? {};
+    this.role = initProps.role ?? (initProps.tab === "pane" ? "terminal-menu" : "board");
     this.store = emptyStore();
     this.loading = false;
     this.disposed = false;
@@ -136,7 +149,10 @@ export default class Kanban extends View {
     this.clearSearchTimer = null;
     this.clearingSearchInputs = false;
     if (this.role === "pane") this.paneHovered = false;
-    if (this.role === "terminals" && !checking()) setShared(NEW_MENU_OPEN_KEY, null);
+    if (this.role === "terminals") {
+      this.dockTabsScroll = createHorizontalScrollState();
+      if (!checking()) setShared(NEW_MENU_OPEN_KEY, null);
+    }
 
     if (this.role === "header") {
       this.headerRawWidth = 0;
@@ -171,16 +187,7 @@ export default class Kanban extends View {
       this.handle.focus();
       this.confirmDelete = false;
       this.menuBusy = false;
-      this.cardMenuCursor = 0;
-      this.popupRevealed = checking() || !isSmoothMotion();
-      if (!this.popupRevealed) {
-        cx.timer.after(0, (cx) => {
-          if (!this.disposed) {
-            this.popupRevealed = true;
-            cx.notify();
-          }
-        });
-      }
+      this.cardMenuCursor = -1;
       return;
     }
 
@@ -244,9 +251,28 @@ export default class Kanban extends View {
     }
 
     if (this.role === "space-picker") {
-      const activeIdx = spaces().findIndex((s) => s.active);
+      const p = props() ?? {};
+      const allSpaces = spaces();
+      const activeIdx = allSpaces.findIndex((s) => s.active);
       this.spaceCursor = activeIdx >= 0 ? activeIdx : 0;
       this.spaceKeyNav = false;
+      this.spaceScroll = createSpringScrollState();
+      if (activeIdx > 0 && allSpaces.length > 6) {
+        const fallbackSpec = computeSpacePickerLayout({ spaceCount: allSpaces.length });
+        const cardH = Number(p.cardHeight) || fallbackSpec.cardHeight;
+        const viewportH = Math.max(SPACE_PICKER_ROW_HEIGHT, cardH - SPACE_PICKER_VIEWPORT_CHROME_OFFSET);
+        const contentH = allSpaces.length * SPACE_PICKER_ROW_HEIGHT + (allSpaces.length - 1) * SPACE_PICKER_ROW_GAP + 4;
+        this.spaceScroll.y = computeRowRevealScrollY({
+          scrollY: 0,
+          maxScroll: Math.max(0, contentH - viewportH),
+          rowIndex: activeIdx,
+          rowHeight: SPACE_PICKER_ROW_HEIGHT,
+          rowGap: SPACE_PICKER_ROW_GAP,
+          topPad: 2,
+          viewportHeight: viewportH,
+          edgeMargin: 6,
+        });
+      }
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
         cx.timer.after(0, (cx) => {
@@ -266,16 +292,7 @@ export default class Kanban extends View {
       this.executors = Array.isArray(p.executors) && p.executors.length > 0 ? p.executors : cachedExecutors(activeMachine);
       this.executorsFailed = false;
       this.newMenuCursor = -1;
-      this.newMenuScrollY = 0;
-      this.newMenuViewportH = 0;
-      this.newMenuScrollKind = "wheel";
-      this.newMenuScrollActive = false;
-      this.newMenuRailHovered = false;
-      this.newMenuThumbDrag = null;
-      this.newMenuLastWheelAt = 0;
-      this.newMenuLastWheelDir = 0;
-      this.newMenuWheelStreak = 0;
-      this.newMenuScrollIdleTimer = null;
+      this.newMenuScrollState = createSpringScrollState();
       this.popupRevealed = checking() || !isSmoothMotion();
       if (!this.popupRevealed) {
         cx.timer.after(0, (cx) => {
@@ -378,9 +395,43 @@ export default class Kanban extends View {
       return;
     }
 
-    if (this.role === "shortcuts") {
+    if (this.role === "shortcuts" || this.role === "confirm") {
+      if (props()?.skipBoardRefocus) this.skipBoardRefocusOnClose = true;
       this.handle = cx.focus_handle();
       this.handle.focus();
+      return;
+    }
+
+    if (this.role === "terminal-menu") {
+      this.termMenuCursor = 0;
+      this.skipBoardRefocusOnClose = true;
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      return;
+    }
+
+    if (this.role === "rename-pane") {
+      const p = props() ?? {};
+      const lang = getLang();
+      this.skipBoardRefocusOnClose = true;
+      this.renameText = String(p.value ?? "");
+      this.renameFocused = true;
+      this.renameInput = InputState.new({ value: this.renameText, placeholder: tr(lang, "renamePanePlaceholder") });
+      if (this.renameText && typeof this.renameInput.set_selected_range === "function") {
+        this.renameInput.set_selected_range({ start: 0, end: this.renameText.length });
+      }
+      this.renameInput.on("change", (_e, cx) => {
+        this.renameText = this.renameInput.value();
+        cx.notify();
+      });
+      this.renameInput.on("submit", () => this.submitRenamePane());
+      this.renameInput.on("focus", (_e, cx) => { this.renameFocused = true; cx.notify(); });
+      this.renameInput.on("blur", (_e, cx) => { this.renameFocused = false; cx.notify(); });
+      this.handle = cx.focus_handle();
+      this.renameInput.focus();
+      cx.timer.after(80, () => {
+        if (!this.disposed) this.renameInput?.focus();
+      });
       return;
     }
 
@@ -463,7 +514,8 @@ export default class Kanban extends View {
       this.boardRawWidth = 0;
       this.boardHandle = cx.focus_handle();
       this.selectedTaskId = null;
-      this.hoveredCardId = null;
+      this.tagBarScroll = createHorizontalScrollState();
+      this.unlinkedAgentsScroll = createHorizontalScrollState();
       this.selectedIds = new Set();
       this.selectMode = false;
       this.selectionAnchorId = null;
@@ -579,7 +631,7 @@ export default class Kanban extends View {
       setBadge(null);
       setWindowTitle(null);
     }
-    const overlayRoles = ["editor", "ai-planner", "quick-look", "handoff", "archive", "shortcuts", "card-menu", "space-picker", "new-menu"];
+    const overlayRoles = ["editor", "ai-planner", "quick-look", "handoff", "archive", "shortcuts", "confirm", "card-menu", "space-picker", "new-menu"];
     if (overlayRoles.includes(this.role) && !checking() && !this.skipBoardRefocusOnClose) {
       setShared(FOCUS_BOARD_KEY, Date.now() + Math.random());
     }
@@ -622,13 +674,15 @@ export default class Kanban extends View {
       try { h.release(); } catch {}
     }
     this.colScrollHandles = null;
-    try { this.newMenuScrollIdleTimer?.cancel?.(); } catch {}
-    this.newMenuScrollIdleTimer = null;
-    this.newMenuThumbDrag = null;
+    disposeSpringScrollState(this.newMenuScrollState);
+    disposeSpringScrollState(this.spaceScroll);
+    disposeSpringScrollState(this.dockTabsScroll);
+    disposeSpringScrollState(this.tagBarScroll);
+    disposeSpringScrollState(this.unlinkedAgentsScroll);
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
-    for (const ref of ["quickAddInputs", "batchTagInputs", "searchInputs", "aiInputs", "titleInput", "descInput", "tagsInput", "handoffInput", "archiveSearchInput"]) {
+    for (const ref of ["quickAddInputs", "batchTagInputs", "searchInputs", "aiInputs", "titleInput", "descInput", "tagsInput", "handoffInput", "archiveSearchInput", "renameInput"]) {
       const holder = this[ref];
       if (!holder) continue;
       const list =
@@ -1229,25 +1283,17 @@ export default class Kanban extends View {
   }
 
   openCardMenu(task, live, unmet, isChecked = false) {
-    const cardWidth = 276;
-    const padX = 8;
-    const padTop = 2;
-    const padBottom = 16;
+    const lang = getLang();
+    const cardWidth = computeCardMenuWidth(lang);
     const cardHeight = computeCardMenuHeight({ task, live });
     openOverlay({
       mod: "kanban",
       kind: "popup",
-      frame: "none",
       at: "pointer",
-      width: cardWidth + padX * 2,
-      height: cardHeight + padTop + padBottom,
+      width: cardWidth,
+      height: cardHeight,
       props: {
         role: "card-menu",
-        cardWidth,
-        cardHeight,
-        padX,
-        padTop,
-        padBottom,
         task,
         live,
         unmet,
@@ -1287,7 +1333,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 540,
-      height: task ? 664 : 636,
+      height: task ? 696 : 668,
       props: {
         role: "editor",
         task,
@@ -1318,6 +1364,106 @@ export default class Kanban extends View {
       height: 684,
       props: { role: "shortcuts" },
     });
+  }
+
+  requestCloseAction(plan, opts = null) {
+    if (!plan) return;
+    if (plan.confirm) {
+      openOverlay({
+        mod: "kanban",
+        kind: "dialog",
+        width: 420,
+        height: 174,
+        props: {
+          role: "confirm",
+          confirm: plan.confirm,
+          command: plan.command,
+          ...(opts?.skipBoardRefocus ? { skipBoardRefocus: true } : {}),
+        },
+      });
+      return;
+    }
+    if (plan.command?.name) run(plan.command.name, plan.command.args ?? {});
+  }
+
+  openTerminalMenu(paneId, terminalAddr = null) {
+    if (!paneId && !terminalAddr) return;
+    const target = { pane: paneId ?? "", terminal: terminalAddr ?? "" };
+    const items = buildTerminalMenuItems({ target, panes: panes(), terminals: terminals() });
+    if (items.length === 0) return;
+    const dividers = items.filter((item) => item.dividerBefore).length;
+    const height = items.length * CARD_MENU_ROW_HEIGHT + dividers * 9 + CARD_MENU_PADDING_Y * 2;
+    openOverlay({
+      mod: "kanban",
+      kind: "popup",
+      at: "pointer",
+      width: 232,
+      height,
+      props: {
+        tab: "pane",
+        target,
+      },
+    });
+  }
+
+  openRenamePane(paneId, currentValue = "") {
+    if (!paneId) return;
+    openOverlay({
+      mod: "kanban",
+      kind: "dialog",
+      width: 420,
+      height: 224,
+      props: {
+        role: "rename-pane",
+        pane: paneId,
+        value: String(currentValue ?? ""),
+      },
+    });
+  }
+
+  submitRenamePane() {
+    const p = props() ?? {};
+    const paneId = p.pane;
+    const nextName = String(this.renameText ?? "").trim();
+    closeOverlay(p.overlay);
+    if (paneId) run("pane.rename", { pane: paneId, name: nextName });
+  }
+
+  activateTerminalMenuItem(item, menuProps = null) {
+    if (!item) return;
+    const p = menuProps ?? props() ?? {};
+    const tg = p.target ?? {};
+    this.skipBoardRefocusOnClose = true;
+    closeOverlay(p.overlay);
+    if (item.kind === "rename") {
+      const paneInfo = panes().find((pane) => pane?.pane === tg.pane) ?? null;
+      this.openRenamePane(tg.pane, paneInfo?.name ?? "");
+      return;
+    }
+    if (item.kind === "close") {
+      const allSpaces = spaces();
+      const allPanes = panes();
+      const paneInfo = allPanes.find((pane) => pane?.pane === tg.pane) ?? null;
+      const hostSpace = paneInfo ? (allSpaces.find((s) => (s.tabs ?? []).some((tb) => tb.id === paneInfo.tab)) ?? null) : null;
+      const hostTabs = hostSpace?.tabs ?? [];
+      const hostTab = paneInfo ? (hostTabs.find((tb) => tb.id === paneInfo.tab) ?? null) : null;
+      const tabIds = new Set(hostTabs.map((tb) => tb.id));
+      const tabPanes = paneInfo ? allPanes.filter((entry) => entry.tab === paneInfo.tab) : [];
+      const spacePanes = allPanes.filter((entry) => tabIds.has(entry.tab));
+      const paneTitle = paneInfo?.name || paneInfo?.program?.name || paneInfo?.title || "";
+      const plan = planCloseAction({
+        kind: "pane",
+        space: hostSpace,
+        tab: hostTab ? { ...hostTab, name: hostTab.named ? hostTab.name : paneTitle } : null,
+        pane: paneInfo ?? { pane: tg.pane },
+        spaceTabs: hostTabs,
+        tabPanes,
+        spacePanes,
+      });
+      this.requestCloseAction(plan, { skipBoardRefocus: true });
+      return;
+    }
+    if (item.command) run(item.command, item.args ?? {});
   }
 
   activeAiInput() {
@@ -1595,6 +1741,9 @@ export default class Kanban extends View {
     if (this.role === "handoff") return renderHandoff(this, t, cx);
     if (this.role === "archive") return renderArchive(this, t, cx);
     if (this.role === "shortcuts") return renderShortcuts(this, t);
+    if (this.role === "confirm") return renderConfirm(this, t);
+    if (this.role === "terminal-menu") return renderTerminalMenu(this, t);
+    if (this.role === "rename-pane") return renderRenamePane(this, t);
     return renderBoard(this, t, cx);
   }
 }

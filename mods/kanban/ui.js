@@ -1,8 +1,38 @@
 import { div, svg, image } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex, Input, Scrollbar } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, window, layout, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify, layoutOptions, terminalRows } from "herdr";
 import { tr } from "./i18n.js";
-import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry } from "./store.js";
+import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta, withAlpha, mixColors, computeSurfacePalette } from "./store.js";
+
+let cachedSurfaceKey = "";
+let cachedSurfaceValue = null;
+
+export function surfaceOf(t) {
+  const safe = t ?? {};
+  const key = [
+    safe.canvas,
+    safe.background,
+    safe.chrome,
+    safe.surface,
+    safe.raised,
+    safe.popover,
+    safe.border,
+    safe.input,
+    safe.foreground,
+    safe.accent,
+    safe.blocked,
+    safe.working,
+    safe.ansi1,
+    safe.ansi2,
+    safe.solid_foreground,
+  ].join("|");
+  if (cachedSurfaceValue && key === cachedSurfaceKey) return cachedSurfaceValue;
+  cachedSurfaceKey = key;
+  cachedSurfaceValue = computeSurfacePalette(safe);
+  return cachedSurfaceValue;
+}
+
+export { withAlpha, mixColors };
 
 export const REV_KEY = "kanban.rev";
 export const SELF_FP_KEY = "kanban.selfFp";
@@ -188,14 +218,13 @@ export function isReviewExecutor(key, execList) {
 
 // Quiet multi-machine badge; only ever rendered for spaces that report a remote machine.
 export function machineChip(t, machineName, maxW = 84) {
+  const m = surfaceOf(t);
   return h_flex()
     .gap(3)
-    .px(5)
-    .h(16)
-    .rounded(4)
-    .bg(t.chrome)
-    .border(1)
-    .border_color(t.border)
+    .px(5.5)
+    .h(17)
+    .rounded(5)
+    .bg(m.chipBg)
     .items_center()
     .max_w(maxW)
     .flex_none()
@@ -205,12 +234,13 @@ export function machineChip(t, machineName, maxW = 84) {
 
 export function spaceMark(t, space, color, mode, animated = false) {
   if (mode !== "letter") return breathingDot(color, 6, animated);
+  const m = surfaceOf(t);
   return h_flex()
     .size(16)
-    .rounded(4)
-    .bg(t.raised)
+    .rounded(5)
+    .bg(withAlpha(color, m.isDark ? 0.16 : 0.12, t.raised))
     .border(1)
-    .border_color(color)
+    .border_color(withAlpha(color, m.isDark ? 0.30 : 0.25, color))
     .items_center()
     .justify_center()
     .flex_none()
@@ -348,9 +378,10 @@ export async function mutateStore(mutator, lang, meta = null) {
   return null;
 }
 
-  // iOS solid segmented control (no frosted glass, crisp elevated active thumb).
+  // iOS solid segmented control (recessed well + satin elevated sliding thumb, zero double-border aliasing).
 export function segmented(t, id, items, opts = {}) {
-  const { h = 28, itemH = 22, gap = 2, radius = 8, thumbRadius = 6, textSize = 11 } = opts;
+  const { h = 28, itemH = 22, gap = 2, radius = 9, thumbRadius = 7, textSize = 11 } = opts;
+  const m = surfaceOf(t);
   const stop = (_e, cx) => cx.stop_propagation();
   const smooth = isSmoothMotion();
   const deterministic = items.length > 0 && items.every((it) => Number.isFinite(it.w) && it.w > 0);
@@ -365,9 +396,9 @@ export function segmented(t, id, items, opts = {}) {
       .flex_none()
       .items_center()
       .rounded(radius)
-      .bg(t.background)
+      .bg(m.wellBg)
       .border(1)
-      .border_color(t.border)
+      .border_color(m.hairlineFaint)
       .child(
         h_flex()
           .relative()
@@ -382,15 +413,15 @@ export function segmented(t, id, items, opts = {}) {
               .w(thumb.width)
               .h(itemH)
               .rounded(thumbRadius)
-              .bg(t.raised)
+              .bg(m.thumbBg)
               .border(1)
-              .border_color(t.border)
-              .shadow_2xs()
+              .border_color(m.thumbRim)
+              .shadow_xs()
               .opacity(activeIdx >= 0 ? 1 : 0)
               .when(smooth, (el) =>
                 el
-                  .spring("left", { response: 185, damping: 0.94 })
-                  .spring("width", { response: 185, damping: 0.94 }),
+                  .spring("left", { response: 150, damping: 1 })
+                  .spring("width", { response: 150, damping: 1 }),
               ),
             ...items.map((it) =>
               h_flex()
@@ -424,9 +455,9 @@ export function segmented(t, id, items, opts = {}) {
     .flex_none()
     .items_center()
     .rounded(radius)
-    .bg(t.background)
+    .bg(m.wellBg)
     .border(1)
-    .border_color(t.border)
+    .border_color(m.hairlineFaint)
     .children(
       items.map((it) =>
         h_flex()
@@ -437,13 +468,13 @@ export function segmented(t, id, items, opts = {}) {
           .items_center()
           .justify_center()
           .rounded(thumbRadius)
-          .bg(it.active ? t.raised : t.background)
+          .when(it.active, (el) => el.bg(m.thumbBg).border(1).border_color(m.thumbRim).shadow_xs())
           .text_size(textSize)
           .font_medium()
           .text_color(it.active ? (it.color ?? t.foreground) : t.muted)
           .cursor_pointer()
           .when(!it.active, (el) => el.hover((s) => s.text_color(t.foreground)))
-          .active((s) => s.bg(t.selected))
+          .active((s) => s.opacity(0.76))
           .on_mouse_down("left", stop)
           .on_click(it.onClick)
           .child(it.label),
@@ -452,27 +483,34 @@ export function segmented(t, id, items, opts = {}) {
 }
 
 export function headerBtn(t, id, iconPath, label, tooltipText, onClick, opts = {}) {
+  const m = surfaceOf(t);
   const stop = (_e, cx) => cx.stop_propagation();
   const primary = Boolean(opts.primary);
   const active = Boolean(opts.active);
   return h_flex()
     .id(id)
     .h(28)
-    .px(label ? 10 : 7)
+    .px(label ? 10.5 : 7.5)
     .gap(5)
     .flex_none()
     .items_center()
     .justify_center()
-    .rounded(7)
-    .border(1)
-    .border_color(primary ? t.solid : active ? t.accent : t.border)
-    .bg(primary ? t.solid : active ? t.raised : t.surface)
+    .rounded(8)
+    .when(primary, (el) => el.bg(t.solid).shadow_xs())
+    .when(!primary && active, (el) => el.bg(m.accentTint).border(1).border_color(m.accentRim))
+    .when(!primary && !active, (el) => el.bg(m.controlBg).border(1).border_color(m.hairlineFaint))
     .text_size(11.5)
     .font_medium()
     .text_color(primary ? t.solid_foreground : active ? t.accent : t.muted)
     .cursor_pointer()
     .tooltip(tooltipText)
-    .hover((s) => (primary ? s.opacity(0.9) : s.bg(t.hover).text_color(t.foreground)))
+    .hover((s) =>
+      primary
+        ? s.opacity(0.90)
+        : active
+          ? s.bg(m.accentTintHover).text_color(t.accent)
+          : s.bg(m.controlHover).text_color(t.foreground),
+    )
     .active((s) => s.opacity(0.76))
     .on_mouse_down("left", stop)
     .on_click(onClick)
@@ -481,22 +519,29 @@ export function headerBtn(t, id, iconPath, label, tooltipText, onClick, opts = {
 }
 
 export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
+  const m = surfaceOf(t);
   const stop = (_e, cx) => cx.stop_propagation();
   const disabled = Boolean(opts.disabled);
+  const active = Boolean(opts.active);
   return h_flex()
     .id(id)
     .size(opts.size ?? 24)
     .flex_none()
     .items_center()
     .justify_center()
-    .rounded(6)
-    .text_color(opts.color ?? t.dim)
+    .rounded(7)
+    .when(active && !disabled, (el) => el.bg(m.accentTint))
+    .text_color(active && !disabled ? (opts.color ?? t.accent) : (opts.color ?? t.dim))
     .tooltip(tooltipText)
     .when(disabled, (el) => el.opacity(opts.disabledOpacity ?? 0.34))
     .when(!disabled, (el) =>
       el
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(opts.hoverColor ?? t.foreground))
+        .hover((s) =>
+          s
+            .bg(opts.hoverBg ?? (active ? m.accentTintHover : m.controlHover))
+            .text_color(opts.hoverColor ?? (active ? t.accent : t.foreground)),
+        )
         .active((s) => s.opacity(0.76))
         .on_click(onClick),
     )
@@ -508,54 +553,95 @@ export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
 }
 
 export function cardPillBtn(t, id, content, tooltipText, onClick, opts = {}) {
+  const m = surfaceOf(t);
   const stop = (_e, cx) => cx.stop_propagation();
   const disabled = Boolean(opts.disabled);
   const kind = disabled ? "dim" : (opts.kind ?? "ghost");
-  const elevated = !disabled && (kind === "primary" || kind === "accent" || kind === "done" || kind === "warn" || kind === "blocked");
-  const bg = elevated ? t.raised : t.chrome;
-  const border =
-    kind === "primary" || kind === "accent"
-      ? t.accent
-      : kind === "done"
-        ? t.ansi2
-        : kind === "warn"
-          ? t.working
-          : kind === "blocked"
-            ? t.blocked
-            : t.border;
-  const color =
-    kind === "dim"
+  const isDangerSolid = kind === "dangerSolid";
+  const isAccent = kind === "primary" || kind === "accent";
+  const isDanger = kind === "danger" || kind === "blocked";
+  const isWarn = kind === "warn";
+  const isDone = kind === "done";
+
+  const bg = isDangerSolid
+    ? m.danger
+    : isAccent
+      ? m.accentTint
+      : isDanger
+        ? m.dangerTint
+        : isWarn
+          ? m.warnTint
+          : isDone
+            ? m.doneTint
+            : kind === "dim"
+              ? m.chipBg
+              : m.pillBg;
+  const hoverBg = isDangerSolid
+    ? m.danger
+    : isAccent
+      ? m.accentTintHover
+      : isDanger
+        ? m.dangerTintHover
+        : isWarn
+          ? m.warnTintHover
+          : isDone
+            ? m.doneTintHover
+            : m.pillHover;
+  const rim = isAccent
+    ? m.accentRim
+    : isDanger
+      ? m.dangerRim
+      : isWarn
+        ? m.warnRim
+        : isDone
+          ? m.doneRim
+          : null;
+  const color = isDangerSolid
+    ? m.dangerSolidInk
+    : kind === "dim"
       ? t.dim
-      : kind === "primary" || kind === "accent"
+      : isAccent
         ? t.accent
-        : kind === "done"
-          ? t.ansi2
-          : kind === "warn"
+        : isDanger
+          ? m.danger
+          : isWarn
             ? t.working
-            : kind === "blocked"
-              ? t.blocked
+            : isDone
+              ? t.ansi2
               : t.muted;
+  const hoverColor = isDangerSolid
+    ? m.dangerSolidInk
+    : isAccent
+      ? t.accent
+      : isDanger
+        ? m.danger
+        : isWarn
+          ? t.working
+          : isDone
+            ? t.ansi2
+            : t.foreground;
+
   return h_flex()
     .id(id)
     .h(opts.h ?? 23)
-    .px(opts.px ?? 9)
+    .px(opts.px ?? 9.5)
     .gap(4)
     .flex_none()
     .items_center()
     .justify_center()
-    .rounded(6)
-    .border(1)
-    .border_color(border)
+    .rounded(opts.radius ?? 7)
     .bg(bg)
+    .when(Boolean(rim), (el) => el.border(1).border_color(rim))
+    .when(isDangerSolid, (el) => el.shadow_xs())
     .text_size(opts.textSize ?? 11)
     .font_medium()
     .text_color(color)
     .tooltip(tooltipText)
-    .when(disabled, (el) => el.opacity(opts.disabledOpacity ?? 0.52))
+    .when(disabled, (el) => el.opacity(opts.disabledOpacity ?? 0.46))
     .when(!disabled, (el) =>
       el
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => (isDangerSolid ? s.opacity(0.90) : s.bg(hoverBg).text_color(hoverColor)))
         .active((s) => s.opacity(0.76))
         .on_click(onClick),
     )
@@ -565,16 +651,17 @@ export function cardPillBtn(t, id, content, tooltipText, onClick, opts = {}) {
 
 // Cohesive two-tone local #tag pill used across tag bar, cards, editor, quick look, and archive.
 export function tagPill(t, id, tag, opts = {}) {
+  const m = surfaceOf(t);
   const {
     active = false,
     removable = false,
     disabled = false,
     count = null,
     h = 18,
-    px = 5,
+    px = 6,
     maxW = 92,
     textSize = 10,
-    radius = 4,
+    radius = 5.5,
     bg = null,
     tooltip = `#${tag}`,
     onClick = null,
@@ -590,15 +677,14 @@ export function tagPill(t, id, tag, opts = {}) {
     .flex_none()
     .items_center()
     .rounded(radius)
-    .bg(bg ?? (active ? t.raised : t.chrome))
-    .border(1)
-    .border_color(active ? t.accent : t.border)
+    .bg(active ? m.accentTint : (bg ?? m.chipBg))
+    .when(active, (el) => el.border(1).border_color(m.accentRim))
     .tooltip(tooltip)
     .when(disabled, (el) => el.opacity(0.42))
     .when(Boolean(onClick) && !disabled, (el) =>
       el
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).border_color(active ? t.accent : t.muted))
+        .hover((s) => s.bg(active ? m.accentTintHover : m.chipHover))
         .active((s) => s.opacity(0.76))
         .on_mouse_down("left", stop)
         .on_click(onClick),
@@ -647,6 +733,8 @@ export function tagPill(t, id, tag, opts = {}) {
 }
 
 export function winBtn(t, id, content, onClick) {
+  const m = surfaceOf(t);
+  const isClose = id === "kb-close";
   const stop = (_e, cx) => cx.stop_propagation();
   return div()
     .id(id)
@@ -655,96 +743,557 @@ export function winBtn(t, id, content, onClick) {
     .flex()
     .items_center()
     .justify_center()
-    .rounded(6)
+    .rounded(7)
     .text_color(t.dim)
     .cursor_pointer()
-    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .active((s) => s.bg(t.selected))
+    .hover((s) => (isClose ? s.bg(m.dangerTint).text_color(m.danger) : s.bg(m.controlHover).text_color(t.foreground)))
+    .active((s) => s.opacity(0.76))
     .on_mouse_down("left", stop)
     .on_click(onClick)
     .child(content);
 }
 
-export function sheetSectionLabel(t, text, hint = "") {
+export function sheetSectionLabel(t, text, hint = "", opts = {}) {
   return h_flex()
-    .pt(12)
-    .pb(5)
+    .flex_none()
+    .pt(opts?.first ? 4 : 14)
+    .pb(6)
     .gap(8)
     .items_center()
     .child(div().flex_none().text_size(11.5).font_medium().text_color(t.muted).child(text))
     .when(Boolean(hint), (el) => el.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(hint)));
 }
 
+export function sheetTextField(t, id, inputState, opts = {}) {
+  const m = surfaceOf(t);
+  const { focused = false, h = 38, px = 12, radius = 10, textSize = 12.5 } = opts;
+  return h_flex()
+    .id(id)
+    .flex_none()
+    .w_full()
+    .h(h)
+    .px(px)
+    .items_center()
+    .rounded(radius)
+    .bg(m.wellBg)
+    .border(1)
+    .border_color(focused ? m.accentFocusRing : m.inputBorder)
+    .cursor_text()
+    .on_mouse_down("left", (_e, cx) => {
+      cx.stop_propagation();
+      if (!focused) inputState?.focus?.();
+    })
+    .child(
+      div()
+        .flex_1()
+        .min_w(0)
+        .child(Input.new(inputState).h(24).text_size(textSize).text_color(t.foreground)),
+    );
+}
+
 export function sheetEscBtn(t, id, onClick) {
+  const m = surfaceOf(t);
   return div()
     .id(id)
-    .px(6)
-    .py(2)
-    .rounded(5)
+    .px(7)
+    .py(2.5)
+    .rounded(6)
     .flex_none()
     .text_size(11)
     .text_color(t.dim)
     .cursor_pointer()
-    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .active((s) => s.bg(t.selected).opacity(0.76))
+    .hover((s) => s.bg(m.controlHover).text_color(t.foreground))
+    .active((s) => s.opacity(0.76))
     .on_click(onClick)
     .child("Esc");
 }
 
 export function sheetPill(t, id, label, active, onClick, activeColor = null, opts = {}) {
+  const m = surfaceOf(t);
   const maxW = Number(opts?.maxW) || 0;
   const tooltipText = opts?.tooltip ? String(opts.tooltip) : "";
   const dotColor = opts?.dotColor ?? null;
+  const activeHue = activeColor ?? t.accent;
+  const activeBg = withAlpha(activeHue, m.isDark ? 0.16 : 0.11, t.raised);
+  const activeHoverBg = withAlpha(activeHue, m.isDark ? 0.23 : 0.16, t.hover);
+  const activeRim = withAlpha(activeHue, m.isDark ? 0.34 : 0.28, activeHue);
   return h_flex()
     .id(id)
-    .h(26)
-    .px(10)
+    .h(27)
+    .px(10.5)
     .gap(dotColor ? 5 : 0)
     .flex_none()
     .when(maxW > 0, (el) => el.max_w(maxW))
     .items_center()
     .justify_center()
-    .rounded(7)
-    .border(1)
-    .border_color(active ? (activeColor ?? t.accent) : t.border)
-    .bg(active ? t.raised : t.background)
+    .rounded(8)
+    .bg(active ? activeBg : m.controlBg)
+    .when(active, (el) => el.border(1).border_color(activeRim))
     .text_size(11.5)
     .font_medium()
     .text_color(active ? (activeColor ?? t.foreground) : t.muted)
     .cursor_pointer()
     .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
-    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .active((s) => s.bg(t.selected))
+    .hover((s) => s.bg(active ? activeHoverBg : m.controlHover).text_color(active ? (activeColor ?? t.foreground) : t.foreground))
+    .active((s) => s.opacity(0.76))
     .on_click(onClick)
     .when(Boolean(dotColor), (el) => el.child(dot(dotColor, 5)))
     .child(maxW > 0 ? div().min_w(0).truncate().child(label) : label);
 }
 
 export function sheetFooterBtn(t, id, label, kind, onClick, tooltipText = "") {
+  const m = surfaceOf(t);
   const isPrimary = kind === "primary";
   const isDanger = kind === "danger";
+  const isDangerSolid = kind === "dangerSolid";
   const isDisabled = kind === "disabled";
   return h_flex()
     .id(id)
     .h(32)
-    .px(15)
+    .px(16)
     .flex_none()
     .items_center()
     .justify_center()
-    .rounded(8)
-    .border(1)
-    .border_color(isPrimary ? t.solid : isDanger ? t.blocked : t.input)
-    .bg(isPrimary ? t.solid : t.raised)
+    .rounded(9)
+    .when(isPrimary, (el) => el.bg(t.solid).shadow_xs())
+    .when(isDangerSolid, (el) => el.bg(m.danger).shadow_xs())
+    .when(isDanger, (el) => el.bg(m.dangerTint).border(1).border_color(m.dangerRim))
+    .when(isDisabled, (el) => el.bg(m.chipBg).opacity(0.58))
+    .when(!isPrimary && !isDanger && !isDangerSolid && !isDisabled, (el) =>
+      el.bg(m.controlBg).border(1).border_color(m.hairlineFaint),
+    )
     .text_size(12.5)
     .font_medium()
-    .text_color(isPrimary ? t.solid_foreground : isDanger ? t.blocked : isDisabled ? t.dim : t.foreground)
+    .text_color(
+      isPrimary
+        ? t.solid_foreground
+        : isDangerSolid
+          ? m.dangerSolidInk
+          : isDanger
+            ? m.danger
+            : isDisabled
+              ? t.dim
+              : t.foreground,
+    )
     .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
     .when(!isDisabled, (el) =>
       el
         .cursor_pointer()
-        .hover((s) => s.opacity(0.88))
+        .hover((s) =>
+          isPrimary || isDangerSolid
+            ? s.opacity(0.90)
+            : isDanger
+              ? s.bg(m.dangerTintHover)
+              : s.bg(m.controlHover),
+        )
         .active((s) => s.opacity(0.76))
         .on_click(onClick),
     )
     .child(label);
+}
+
+// Decoupled hover-mode vertical scrollbar with breathing-room gutter for dialogs and board columns.
+export function scrollableSection(
+  id,
+  contentEl,
+  { gutter = 12, mode = "hover", top = 4, bottom = 4, right = 0, scrollHandle = null } = {},
+) {
+  return div()
+    .relative()
+    .flex_1()
+    .min_h(0)
+    .child(
+      contentEl
+        .id(id)
+        .size_full()
+        .overflow_y_scroll()
+        .pr(gutter)
+        .when(Boolean(scrollHandle), (el) => el.track_scroll(scrollHandle)),
+    )
+    .child(
+      Scrollbar.vertical(id)
+        .mode(mode)
+        .absolute()
+        .top(top)
+        .bottom(bottom)
+        .left(0)
+        .right(right),
+    );
+}
+
+export function createSpringScrollState() {
+  return {
+    y: 0,
+    viewportH: 0,
+    kind: "wheel",
+    active: false,
+    railHovered: false,
+    drag: null,
+    lastWheelAt: 0,
+    lastWheelDir: 0,
+    streak: 0,
+    idleTimer: null,
+  };
+}
+
+export function createHorizontalScrollState() {
+  return {
+    x: 0,
+    viewportW: 0,
+    contentW: 0,
+    kind: "wheel",
+    active: false,
+    lastWheelAt: 0,
+    lastWheelDir: 0,
+    streak: 0,
+    idleTimer: null,
+  };
+}
+
+export function disposeSpringScrollState(state) {
+  if (!state) return;
+  try { state.idleTimer?.cancel?.(); } catch {}
+  state.idleTimer = null;
+  if ("drag" in state) state.drag = null;
+}
+
+export function pulseSpringScrollActivity(view, state, cx, delayMs = 560) {
+  if (!state) return;
+  state.active = true;
+  try { state.idleTimer?.cancel?.(); } catch {}
+  state.idleTimer =
+    cx?.timer?.after?.(delayMs, (cx) => {
+      if (!view?.disposed) {
+        state.active = false;
+        state.idleTimer = null;
+        cx.notify();
+      }
+    }) ?? null;
+}
+
+export function handleSpringThumbMove(e, cx, state, zoom = 1) {
+  const drag = state?.drag;
+  if (!drag) return false;
+  if (e.pressed_button !== "left") {
+    state.drag = null;
+    cx.notify();
+    return true;
+  }
+  if (drag.thumbTravel <= 0 || drag.maxScroll <= 0) return true;
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const deltaLogical = (Number(e.position?.y ?? drag.startY) - drag.startY) / safeZoom;
+  const nextY = Math.max(0, Math.min(drag.maxScroll, drag.startScrollY + (deltaLogical / drag.thumbTravel) * drag.maxScroll));
+  if (Math.abs(nextY - (state.y ?? 0)) >= 0.5) {
+    state.y = Math.round(nextY);
+    state.kind = "drag";
+    cx.notify();
+  }
+  return true;
+}
+
+export function handleSpringThumbUp(view, cx, state) {
+  if (!state?.drag) return false;
+  state.drag = null;
+  pulseSpringScrollActivity(view, state, cx);
+  cx.notify();
+  return true;
+}
+
+// Native GPUI GPU-spring vertical smooth scroll with slim floating pill scrollbar and breathing gutter.
+export function renderSpringScrollViewport(
+  view,
+  t,
+  state,
+  { idPrefix, zoom = 1, smooth = true, contentHeight = 0, fallbackViewportHeight = 120, rowGap = 2, children = [], extraChild = null },
+) {
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const viewportHeight = state?.viewportH > 0 ? state.viewportH : fallbackViewportHeight;
+  const metrics = computeSmoothScrollMetrics({
+    contentHeight,
+    viewportHeight,
+    scrollY: state?.y ?? 0,
+    trackPadding: 6,
+    minThumbHeight: 30,
+  });
+  const isScrollable = metrics.scrollable;
+  const scrollY = metrics.scrollY;
+  const scrollInputKind = state?.kind ?? "wheel";
+  const scrollSpringResponse =
+    scrollInputKind === "touch" ? 60 : scrollInputKind === "key" ? 145 : 175;
+  const useScrollSpring = smooth && isScrollable && scrollInputKind !== "drag";
+  const thumbHot = Boolean(state?.active || state?.railHovered || state?.drag);
+
+  const track = v_flex()
+    .id(`${idPrefix}-track`)
+    .absolute()
+    .left(0)
+    .right(0)
+    .top(-scrollY)
+    .py(2)
+    .when(isScrollable, (el) => el.pr(18))
+    .when(useScrollSpring, (el) =>
+      el.spring("top", { response: scrollSpringResponse, damping: 1, epsilon: 0.25 }),
+    )
+    .gap(rowGap)
+    .children(children)
+    .when(Boolean(extraChild), (el) => el.child(extraChild));
+
+  return {
+    metrics,
+    viewportHeight,
+    element: div()
+      .id(`${idPrefix}-viewport`)
+      .relative()
+      .flex_1()
+      .min_h(0)
+      .overflow_hidden()
+      .on_size_change((size, cx) => {
+        if (!state) return;
+        const logicalH = Math.round((Number(size?.height) || 0) / safeZoom);
+        if (logicalH > 0 && Math.abs(logicalH - (state.viewportH ?? 0)) >= 1) {
+          state.viewportH = logicalH;
+          const nextMax = Math.max(0, Math.round(contentHeight - logicalH));
+          if ((state.y ?? 0) > nextMax) state.y = nextMax;
+          cx.notify();
+        }
+      })
+      .when(isScrollable, (el) =>
+        el.on_scroll_wheel((e, cx) => {
+          if (!state) return;
+          const res = applySmoothWheelDelta({
+            scrollY,
+            maxScroll: metrics.maxScroll,
+            deltaY: e?.delta?.y ?? 0,
+            deltaLinesY: e?.delta_lines?.y ?? null,
+            now: Date.now(),
+            lastWheelAt: state.lastWheelAt ?? 0,
+            lastWheelDir: state.lastWheelDir ?? 0,
+            streak: state.streak ?? 0,
+          });
+          state.lastWheelAt = res.lastWheelAt;
+          state.lastWheelDir = res.lastWheelDir;
+          state.streak = res.streak;
+          state.kind = res.inputKind;
+          if (res.changed) {
+            state.y = res.scrollY;
+            pulseSpringScrollActivity(view, state, cx);
+            cx.notify();
+          }
+          cx.stop_propagation();
+        }),
+      )
+      .child(track)
+      .when(isScrollable, (el) =>
+        el
+          .child(
+            div()
+              .id(`${idPrefix}-top-hairline`)
+              .absolute()
+              .top(0)
+              .left(6)
+              .right(18)
+              .h(1)
+              .bg(surfaceOf(t).divider)
+              .opacity(metrics.canScrollUp ? 0.9 : 0)
+              .when(smooth, (bar) => bar.transition("opacity", { duration: 120, easing: "ease-out" })),
+          )
+          .child(
+            div()
+              .id(`${idPrefix}-scroll-rail`)
+              .absolute()
+              .top(6)
+              .bottom(6)
+              .right(1)
+              .w(12)
+              .cursor_pointer()
+              .on_hover((hovered, cx) => {
+                if (!state) return;
+                if (Boolean(state.railHovered) !== hovered) {
+                  state.railHovered = hovered;
+                  cx.notify();
+                }
+              })
+              .on_mouse_down("left", (e, cx) => {
+                cx.stop_propagation();
+                if (!state) return;
+                const localY = Number(e?.local_position?.y ?? 0) / safeZoom;
+                const inThumb =
+                  localY >= metrics.thumbTop - 4 &&
+                  localY <= metrics.thumbTop + metrics.thumbHeight + 4;
+                let nextScrollY = scrollY;
+                if (!inThumb && metrics.thumbTravel > 0) {
+                  const targetThumbTop = Math.max(
+                    0,
+                    Math.min(metrics.thumbTravel, localY - metrics.thumbHeight / 2),
+                  );
+                  nextScrollY = Math.round((targetThumbTop / metrics.thumbTravel) * metrics.maxScroll);
+                  state.y = nextScrollY;
+                  state.kind = "key";
+                }
+                state.drag = {
+                  startY: Number(e?.position?.y ?? 0),
+                  startScrollY: nextScrollY,
+                  thumbTravel: metrics.thumbTravel,
+                  maxScroll: metrics.maxScroll,
+                };
+                cx.notify();
+              })
+              .child(
+                div()
+                  .id(`${idPrefix}-scroll-thumb`)
+                  .absolute()
+                  .left(thumbHot ? 3 : 4)
+                  .top(metrics.thumbTop)
+                  .w(thumbHot ? 5 : 4)
+                  .h(metrics.thumbHeight)
+                  .rounded(4)
+                  .bg(thumbHot ? t.muted : t.dim)
+                  .opacity(thumbHot ? 0.78 : 0.34)
+                  .when(useScrollSpring, (thumb) =>
+                    thumb.spring("top", { response: scrollSpringResponse, damping: 1, epsilon: 0.25 }),
+                  )
+                  .when(smooth, (thumb) =>
+                    thumb
+                      .transition("opacity", { duration: 180, easing: "ease-out" })
+                      .transition("left", { duration: 120, easing: "ease-out" })
+                      .transition("width", { duration: 120, easing: "ease-out" }),
+                  ),
+              ),
+          ),
+      ),
+  };
+}
+
+// Native GPUI horizontal spring strip accepting vertical Windows mouse wheel for tabs and tag bars.
+export function renderHorizontalSpringStrip(
+  view,
+  t,
+  state,
+  { idPrefix, zoom = 1, smooth = true, height = 28, gap = 5, children = [] },
+) {
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const metrics = computeSmoothScrollMetrics({
+    contentHeight: state?.contentW ?? 0,
+    viewportHeight: state?.viewportW ?? 0,
+    scrollY: state?.x ?? 0,
+    trackPadding: 4,
+    minThumbHeight: 24,
+  });
+  const isScrollable = metrics.scrollable;
+  const scrollX = metrics.scrollY;
+  const springResponse = state?.kind === "touch" ? 60 : 165;
+  const hot = Boolean(state?.active);
+
+  return div()
+    .id(`${idPrefix}-vp`)
+    .relative()
+    .flex_1()
+    .min_w(0)
+    .h(height)
+    .overflow_hidden()
+    .on_size_change((size, cx) => {
+      if (!state) return;
+      const logicalW = Math.round((Number(size?.width) || 0) / safeZoom);
+      if (logicalW > 0 && Math.abs(logicalW - (state.viewportW ?? 0)) >= 1) {
+        state.viewportW = logicalW;
+        const nextMax = Math.max(0, Math.round((state.contentW ?? 0) - logicalW));
+        if ((state.x ?? 0) > nextMax) state.x = nextMax;
+        cx.notify();
+      }
+    })
+    .when(isScrollable, (el) =>
+      el.on_scroll_wheel((e, cx) => {
+        if (!state) return;
+        const res = applyHorizontalWheelDelta({
+          scrollX,
+          maxScroll: metrics.maxScroll,
+          deltaX: e?.delta?.x ?? 0,
+          deltaY: e?.delta?.y ?? 0,
+          deltaLinesX: e?.delta_lines?.x ?? null,
+          deltaLinesY: e?.delta_lines?.y ?? null,
+          now: Date.now(),
+          lastWheelAt: state.lastWheelAt ?? 0,
+          lastWheelDir: state.lastWheelDir ?? 0,
+          streak: state.streak ?? 0,
+        });
+        state.lastWheelAt = res.lastWheelAt;
+        state.lastWheelDir = res.lastWheelDir;
+        state.streak = res.streak;
+        state.kind = res.inputKind;
+        if (res.changed) {
+          state.x = res.scrollX;
+          pulseSpringScrollActivity(view, state, cx, 520);
+          cx.notify();
+        }
+        cx.stop_propagation();
+      }),
+    )
+    .child(
+      h_flex()
+        .id(`${idPrefix}-track`)
+        .absolute()
+        .top(0)
+        .bottom(0)
+        .left(-scrollX)
+        .items_center()
+        .gap(gap)
+        .on_size_change((size, cx) => {
+          if (!state) return;
+          const logicalW = Math.round((Number(size?.width) || 0) / safeZoom);
+          if (Math.abs(logicalW - (state.contentW ?? 0)) >= 1) {
+            state.contentW = logicalW;
+            const nextMax = Math.max(0, Math.round(logicalW - (state.viewportW ?? 0)));
+            if ((state.x ?? 0) > nextMax) state.x = nextMax;
+            cx.notify();
+          }
+        })
+        .when(smooth && isScrollable, (el) =>
+          el.spring("left", { response: springResponse, damping: 1, epsilon: 0.25 }),
+        )
+        .children(children),
+    )
+    .when(isScrollable, (el) =>
+      el
+        .child(
+          div()
+            .id(`${idPrefix}-left-edge`)
+            .absolute()
+            .left(0)
+            .top(3)
+            .bottom(3)
+            .w(1)
+            .bg(surfaceOf(t).divider)
+            .opacity(metrics.canScrollUp ? 0.9 : 0)
+            .when(smooth, (edge) => edge.transition("opacity", { duration: 120, easing: "ease-out" })),
+        )
+        .child(
+          div()
+            .id(`${idPrefix}-right-edge`)
+            .absolute()
+            .right(0)
+            .top(3)
+            .bottom(3)
+            .w(1)
+            .bg(surfaceOf(t).divider)
+            .opacity(metrics.canScrollDown ? 0.9 : 0)
+            .when(smooth, (edge) => edge.transition("opacity", { duration: 120, easing: "ease-out" })),
+        )
+        .child(
+          div()
+            .id(`${idPrefix}-h-thumb`)
+            .absolute()
+            .bottom(0)
+            .left(4 + metrics.thumbTop)
+            .w(metrics.thumbHeight)
+            .h(2)
+            .rounded(2)
+            .bg(hot ? t.muted : t.dim)
+            .opacity(hot ? 0.72 : 0.26)
+            .when(smooth, (bar) =>
+              bar
+                .spring("left", { response: springResponse, damping: 1, epsilon: 0.25 })
+                .transition("opacity", { duration: 180, easing: "ease-out" }),
+            ),
+        ),
+    );
 }

@@ -6,6 +6,7 @@
   "traffic_lights": [12, 16],
   "preview": "mods/kanban/preview.svg",
   "background": "canvas",
+  "terminal_menu": "kanban",
   "terminal_padding": [10, 14],
   "gap": 0,
   "divider": {

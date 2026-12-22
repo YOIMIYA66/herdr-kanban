@@ -25,7 +25,7 @@ test("Kanban renderer and controller modules are acyclic and export their public
     board: ["renderBoard"],
     chrome: ["renderHeader", "renderSpacePicker", "renderNewMenu", "renderTerminalsBar", "renderPaneHeader"],
     editor: ["renderEditor", "renderAiPlanner"],
-    overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts"],
+    overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts", "renderConfirm", "renderTerminalMenu", "renderRenamePane"],
   };
   for (const [name, exports] of Object.entries(renderers)) {
     for (const exported of exports) {
@@ -96,7 +96,7 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
     const { renderBoard } = await importModule("board");
     const { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } = await importModule("chrome");
     const { renderEditor, renderAiPlanner } = await importModule("editor");
-    const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } = await importModule("overlays");
+    const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts, renderConfirm, renderTerminalMenu, renderRenamePane } = await importModule("overlays");
     const t = {
       background: "bg", canvas: "canvas", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
       border: "border", input: "input", hover: "hover", selected: "selected", foreground: "fg",
@@ -124,12 +124,16 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
       searchInputs: { en: { focus: () => {}, set_value: () => {} }, zh: { focus: () => {}, set_value: () => {} } },
       popupRevealed: true,
       spaceCursor: 0,
-      newMenuCursor: 0,
+      spaceScroll: { y: 0, viewportH: 200, kind: "wheel", active: false, railHovered: false, drag: null },
+      newMenuCursor: -1,
+      newMenuScrollState: { y: 0, viewportH: 227, kind: "wheel", active: false, railHovered: false, drag: null },
+      dockTabsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+      tagBarScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+      unlinkedAgentsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
       executorsFailed: false,
       executorsLoading: false,
-      cardMenuCursor: 0,
+      cardMenuCursor: -1,
       paneHovered: false,
-      tabsScroll: {},
       editingId: "T-1",
       editingTask: task,
       titleInput: {},
@@ -170,6 +174,10 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
       handoffBusy: false,
       qlHistory: [],
       qlTaskId: "T-1",
+      termMenuCursor: 0,
+      renameInput: {},
+      renameFocused: true,
+      renameText: "",
       syncIfStale: () => {},
       currentWorkspaceMode: () => "split",
       activeInspectorTab: () => null,
@@ -190,6 +198,17 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
     activeProps = { lang: "en", overlay: "quick-look", taskId: "T-1", task };
     assert.doesNotThrow(() => renderQuickLook(view, t, cx));
     assert.doesNotThrow(() => renderShortcuts(view, t));
+    activeProps = {
+      lang: "zh",
+      overlay: "confirm-1",
+      confirm: { kind: "close_space", name: "acme-api", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "s-1", confirmed: true } },
+    };
+    assert.doesNotThrow(() => renderConfirm(view, t));
+    activeProps = { tab: "pane", target: { pane: "pane-1", terminal: "term-1" }, overlay: "term-menu-1" };
+    assert.doesNotThrow(() => renderTerminalMenu(view, t));
+    activeProps = { role: "rename-pane", pane: "pane-1", value: "pwsh", overlay: "rename-1" };
+    assert.doesNotThrow(() => renderRenamePane(view, t));
   } finally {
     deregister();
     delete globalThis[runtimeKey];
@@ -198,6 +217,7 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
 
 test("kanban layout defines seamless sheet, live Look options, and bare inspectors", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/kanban.json", import.meta.url), "utf8"));
+  assert.equal(layout.terminal_menu, "kanban");
   assert.equal(layout.terminal_padding.join(","), "10,14");
   assert.deepEqual(Object.keys(layout.options), ["pane_gaps", "pane_veil", "space_marks", "card_density", "motion", "blocked_preview"]);
   assert.equal(layout.options.pane_gaps.default, "off");
@@ -389,6 +409,679 @@ test("macOS traffic lights inset, WSL distro badge, and remote machine chips ren
     const byId = new Map([[task.id, task]]);
     assert.doesNotThrow(() => renderCard(view, t, task, byId, null, null, true, false, spaceById));
     assert.doesNotThrow(() => renderCard(view, t, task, byId, null, null, true, true, spaceById));
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("Quick-Look, Space Picker, and Card Menu handle GPUI native arrow keys and scroll reveal cleanly", async () => {
+  const runtimeKey = "__kanbanOverlayNavKeyTest";
+  const tasks = [
+    { id: "T-1", title: "First", description: "", column: "todo", priority: "high", role: "codex", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 1, updatedAt: 1 },
+    { id: "T-2", title: "Second", description: "", column: "in_progress", priority: "medium", role: "codex", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 2, updatedAt: 2 },
+  ];
+  const manySpaces = Array.from({ length: 10 }, (_, idx) => ({
+    id: `s-${idx + 1}`,
+    name: `repo-${idx + 1}`,
+    active: idx === 0,
+    folder: `/work/repo-${idx + 1}`,
+    tabs: [],
+  }));
+  const capturedKeyHandlers = new Map();
+  let lastId = "";
+  const { registerHooks } = await import("node:module");
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
+    "settings", "keys", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
+    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
+    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => manySpaces,
+    panes: () => [],
+    terminals: () => [],
+    focused: () => ({}),
+    props: () => ({ lang: "en", overlay: "ov-test", task: tasks[0], taskId: "T-1" }),
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
+    home: () => "/home/user",
+    terminalRows: () => ({ total: 0, rows: [] }),
+    updates: () => ({ app: {}, mode: "auto" }),
+    __captureKey: (id, fn) => capturedKeyHandlers.set(id, fn),
+    __setLastId: (id) => { lastId = id; },
+    __getLastId: () => lastId,
+  };
+  const elementSource = `
+    const createElement = () => {
+      let ownId = "";
+      const element = new Proxy({}, {
+        get: (_target, prop) => (...args) => {
+          if (prop === "id") { ownId = String(args[0] ?? ""); globalThis.${runtimeKey}.__setLastId(ownId); }
+          if (prop === "on_key_down" && ownId) globalThis.${runtimeKey}.__captureKey(ownId, args[0]);
+          return element;
+        },
+      });
+      return element;
+    };
+  `;
+  const herdrSource = `const r = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => r().${n}(...a);`).join("\n")}`;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${elementSource} export class View {}; export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${elementSource} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const Textarea = { new: createElement }; export const Scrollbar = { new: createElement, vertical: createElement, horizontal: createElement }; export const TextView = { new: createElement, markdown: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderQuickLook, renderCardMenu } = await import(`../mods/kanban/overlays.js?${runtimeKey}`);
+    const { renderSpacePicker } = await import(`../mods/kanban/chrome.js?${runtimeKey}`);
+    const t = createMockTheme();
+    const cx = createMockCx();
+
+    // Quick-Look steps with GPUI native "right" / "left" and returns via Alt + "left"
+    const qlView = {
+      handle: {},
+      store: { tasks, archived: [] },
+      allTasks: tasks,
+      executors: [],
+      qlTaskId: "T-1",
+      qlHistory: [],
+      syncIfStale: () => {},
+    };
+    renderQuickLook(qlView, t, cx);
+    const qlKey = capturedKeyHandlers.get("kanban-quick-look");
+    assert.equal(typeof qlKey, "function");
+    qlKey({ key: "right", modifiers: {} }, cx);
+    assert.equal(qlView.qlTaskId, "T-2");
+    qlView.qlHistory = ["T-1"];
+    qlKey({ key: "left", modifiers: { alt: true } }, cx);
+    assert.equal(qlView.qlTaskId, "T-1");
+    assert.deepEqual(qlView.qlHistory, []);
+
+    // Space Picker smoothly reveals off-screen space when stepping down with GPUI "down"
+    const spView = {
+      handle: {},
+      popupRevealed: true,
+      spaceCursor: 6,
+      spaceKeyNav: false,
+      spaceScroll: { y: 0, viewportH: 222, kind: "wheel", active: false, railHovered: false, drag: null, lastWheelAt: 0, lastWheelDir: 0, streak: 0, idleTimer: null },
+      activateSpaceEntry: () => {},
+    };
+    renderSpacePicker(spView, t);
+    const spKey = capturedKeyHandlers.get("kb-space-popup");
+    assert.equal(typeof spKey, "function");
+    spKey({ key: "down", modifiers: {} }, cx);
+    assert.equal(spView.spaceKeyNav, true);
+    assert.equal(spView.spaceCursor, 7);
+    assert.ok(spView.spaceScroll.y > 0, `expected spaceScroll.y (${spView.spaceScroll.y}) to advance to reveal row 7`);
+
+    // Card Menu starts unfocused (-1), activates keyboard focus on "down", and dispatches advertised hotkeys live
+    const cmEvents = [];
+    const cmView = {
+      handle: {},
+      popupRevealed: true,
+      cardMenuCursor: -1,
+      confirmDelete: false,
+      allTasks: tasks,
+      openQuickLook: (task) => cmEvents.push(`ql:${task.id}`),
+      openEditor: (task) => cmEvents.push(`edit:${task.id}`),
+      deleteCardMenuTask: (_cx, task) => cmEvents.push(`delete:${task.id}`),
+    };
+    renderCardMenu(cmView, t);
+    const cmKey = capturedKeyHandlers.get("kb-card-menu");
+    assert.equal(typeof cmKey, "function");
+    cmKey({ key: "down", modifiers: {} }, cx);
+    assert.equal(cmView.cardMenuCursor, 0);
+    cmKey({ key: "space", key_char: " ", modifiers: {} }, cx);
+    cmKey({ key: "e", modifiers: {} }, cx);
+    cmKey({ key: "delete", modifiers: {} }, cx);
+    assert.deepEqual(cmEvents, ["ql:T-1", "edit:T-1", "delete:T-1"]);
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("batch delete uses crimson destructive material and solid primary CTAs omit redundant border strokes", async () => {
+  const { registerHooks } = await import("node:module");
+  const runtimeKey = "__kanbanMaterialStyleTest";
+  const recorded = new Map();
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [{ id: "s-1", name: "acme", active: true, folder: "/work/acme", tabs: [] }],
+    panes: () => [],
+    terminals: () => [],
+    focused: () => null,
+    props: () => ({ lang: "zh" }),
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1, wsl: "" }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
+    home: () => "/home/user",
+    terminalRows: () => ({ total: 0, rows: [] }),
+    updates: () => ({ app: { ready: null, available: null, downloading: false }, mode: "auto" }),
+    recordStyle: (id, key, value) => {
+      if (!id) return;
+      if (!recorded.has(id)) recorded.set(id, {});
+      recorded.get(id)[key] = value;
+    },
+  };
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "window", "layout",
+    "settings", "keys", "closeOverlay", "pickFiles", "setAgentOrder", "appHome", "readTextFile",
+    "writeTextFile", "shared", "setShared", "checking", "notify", "setBadge", "setWindowTitle",
+    "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  const herdrSource = `const rt = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => rt().${n}(...a);`).join(" ")}`;
+  const gpuiEl = `
+    const createElement = () => {
+      let curId = "";
+      const pending = {};
+      const flush = () => {
+        if (!curId) return;
+        for (const [k, v] of Object.entries(pending)) globalThis.${runtimeKey}.recordStyle(curId, k, v);
+      };
+      const el = new Proxy({}, {
+        get: (_t, prop) => (...args) => {
+          if (prop === "id") { curId = String(args[0] ?? ""); flush(); }
+          else if (prop === "bg" || prop === "text_color" || prop === "border" || prop === "border_color") {
+            pending[prop] = args[0];
+            if (curId) globalThis.${runtimeKey}.recordStyle(curId, prop, args[0]);
+          } else if (prop === "when") {
+            if (args[0] && typeof args[1] === "function") args[1](el);
+          }
+          return el;
+        },
+      });
+      return el;
+    };
+  `;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${gpuiEl} export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${gpuiEl} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const Scrollbar = { vertical: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderBoardBottomBars } = await import(`../mods/kanban/board-bars.js?${runtimeKey}`);
+    const { renderHeader } = await import(`../mods/kanban/chrome.js?${runtimeKey}`);
+    const { computeSurfacePalette } = await import(`../mods/kanban/store.js?${runtimeKey}`);
+    const t = {
+      canvas: "#101114",
+      background: "#121316",
+      chrome: "#15171b",
+      surface: "#1b1d22",
+      raised: "#252830",
+      popover: "#1e2026",
+      border: "#2e323c",
+      input: "#2e323c",
+      hover: "#2a2e38",
+      selected: "#313644",
+      foreground: "#e6e8ed",
+      muted: "#9ca3af",
+      dim: "#6b7280",
+      accent: "#7aa2f7",
+      solid: "#f3f4f6",
+      solid_foreground: "#111317",
+      working: "#e5b567",
+      blocked: "#ef6b73",
+      idle: "#6b7280",
+      ansi2: "#7bc88f",
+    };
+    const m = computeSurfacePalette(t);
+    const task = { id: "T-1", title: "Ship fix", column: "todo", priority: "medium", tags: [] };
+    const cx = createMockCx();
+    const baseOpts = {
+      lang: "zh",
+      smooth: false,
+      allTasks: [task],
+      filtered: [task],
+      byId: new Map([[task.id, task]]),
+      unlinkedAgents: [],
+      multiActive: true,
+      selectedCount: 1,
+      selectedTasks: [task],
+      activeSelectedIds: [task.id],
+      allVisibleSelected: true,
+      batchLayout: { gap: 6, compactLabels: false, hideGroupLabels: false },
+      batchColumnKeys: { todo: "colTodo", in_progress: "colInProgressShort", in_review: "colInReviewShort", done: "colDone" },
+      batchTagClean: "",
+      tagCounts: [],
+      showInlineBatchUndo: false,
+      showStandaloneUndoBanner: false,
+      extLabel: "",
+    };
+
+    const view = { confirmBatchDelete: false, batchTagOpen: false, undoStack: [], redoStack: [], store: { tasks: [task], archived: [] }, headerRawWidth: 1280, searchInputs: {}, syncIfStale: () => {} };
+    renderBoardBottomBars(view, t, baseOpts);
+    assert.equal(recorded.get("kb-batch-delete")?.text_color, m.danger);
+    assert.equal(recorded.get("kb-batch-delete")?.bg, m.dangerTint);
+    assert.notEqual(recorded.get("kb-batch-delete")?.text_color, t.working);
+
+    recorded.clear();
+    view.confirmBatchDelete = true;
+    renderBoardBottomBars(view, t, baseOpts);
+    assert.equal(recorded.get("kb-batch-delete")?.bg, m.danger);
+    assert.equal(recorded.get("kb-batch-delete")?.text_color, m.dangerSolidInk);
+    assert.equal(recorded.get("kb-batch-delete")?.border, undefined);
+
+    recorded.clear();
+    renderHeader(view, t, cx);
+    assert.equal(recorded.get("kb-new-task")?.bg, t.solid);
+    assert.equal(recorded.get("kb-new-task")?.border, undefined);
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("renderConfirm localizes close_space confirmation in Chinese and executes confirmed command on Enter", async () => {
+  const { registerHooks } = await import("node:module");
+  const runtimeKey = "__kanbanConfirmOverlayTest";
+  const texts = [];
+  const ran = [];
+  const closed = [];
+  let keyHandler = null;
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [],
+    panes: () => [],
+    terminals: () => [],
+    focused: () => null,
+    props: () => ({
+      lang: "zh",
+      overlay: "ov-confirm",
+      confirm: { kind: "close_space", name: "acme-api", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "sp-1", confirmed: true } },
+    }),
+    run: (name, args) => ran.push({ name, args }),
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: (id) => closed.push(id),
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced" }),
+    home: () => "/home/user",
+    terminalRows: () => null,
+    updates: () => null,
+    captureText: (val) => { if (typeof val === "string") texts.push(val); },
+    captureKey: (fn) => { keyHandler = fn; },
+  };
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "window", "layout",
+    "settings", "keys", "closeOverlay", "pickFiles", "setAgentOrder", "appHome", "readTextFile",
+    "writeTextFile", "shared", "setShared", "checking", "notify", "setBadge", "setWindowTitle",
+    "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  const herdrSource = `const rt = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => rt().${n}(...a);`).join(" ")}`;
+  const gpuiEl = `
+    const createElement = () => {
+      const el = new Proxy({}, {
+        get: (_t, prop) => (...args) => {
+          if (prop === "child") globalThis.${runtimeKey}.captureText(args[0]);
+          else if (prop === "on_key_down") globalThis.${runtimeKey}.captureKey(args[0]);
+          else if (prop === "when" && args[0] && typeof args[1] === "function") args[1](el);
+          return el;
+        },
+      });
+      return el;
+    };
+  `;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${gpuiEl} export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${gpuiEl} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const TextView = { markdown: createElement }; export const Scrollbar = { vertical: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderConfirm } = await import(`../mods/kanban/overlays.js?${runtimeKey}`);
+    const cx = createMockCx();
+    renderConfirm({ handle: {} }, createMockTheme());
+    assert.ok(texts.includes("关闭工作空间？"));
+    assert.ok(texts.includes("acme-api — 将关闭 1 个标签页、1 个终端。"));
+    assert.ok(texts.includes("取消"));
+    assert.ok(texts.includes("关闭空间"));
+    assert.equal(typeof keyHandler, "function");
+
+    keyHandler({ key: "escape" }, cx);
+    assert.deepEqual(closed, ["ov-confirm"]);
+    assert.deepEqual(ran, []);
+
+    keyHandler({ key: "enter" }, cx);
+    assert.deepEqual(closed, ["ov-confirm", "ov-confirm"]);
+    assert.deepEqual(ran, [{ name: "space.close", args: { id: "sp-1", confirmed: true } }]);
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("renderCardMenu balances shortcut hints and crimson confirm state while renderEditor keeps flex_none inputs", async () => {
+  const { registerHooks } = await import("node:module");
+  const runtimeKey = "__kanbanMenuAndEditorLayoutTest";
+  const recorded = new Map();
+  const texts = [];
+  const task = {
+    id: "T-7",
+    title: "mr",
+    description: "",
+    column: "todo",
+    priority: "medium",
+    role: "codex",
+    spaceId: "s-1",
+    dependsOn: [],
+    tags: [],
+    runCount: 1,
+    tabName: "T-7 mr",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [{ id: "s-1", name: "acme", active: true, folder: "/work/acme", tabs: [] }],
+    panes: () => [],
+    terminals: () => [],
+    focused: () => null,
+    props: () => ({ lang: "zh", overlay: "ov-menu", task, executors: [{ key: "codex", name: "Codex", installed: true, run: ["codex"] }] }),
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced" }),
+    home: () => "/home/user",
+    terminalRows: () => null,
+    updates: () => null,
+    record: (id, key, val) => {
+      if (!id) return;
+      if (!recorded.has(id)) recorded.set(id, {});
+      recorded.get(id)[key] = val;
+    },
+    captureText: (val) => {
+      if (typeof val === "string") texts.push(val);
+    },
+  };
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "window", "layout",
+    "settings", "keys", "closeOverlay", "pickFiles", "setAgentOrder", "appHome", "readTextFile",
+    "writeTextFile", "shared", "setShared", "checking", "notify", "setBadge", "setWindowTitle",
+    "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  const herdrSource = `const rt = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => rt().${n}(...a);`).join(" ")}`;
+  const gpuiEl = `
+    const createElement = () => {
+      let curId = "";
+      const pending = {};
+      const flush = () => {
+        if (!curId) return;
+        for (const [k, v] of Object.entries(pending)) globalThis.${runtimeKey}.record(curId, k, v);
+      };
+      const el = new Proxy({}, {
+        get: (_t, prop) => (...args) => {
+          if (prop === "id") { curId = String(args[0] ?? ""); flush(); }
+          else if (prop === "child") globalThis.${runtimeKey}.captureText(args[0]);
+          else if (prop === "when") { if (args[0] && typeof args[1] === "function") args[1](el); }
+          else if (["w", "h", "bg", "text_color", "text_size", "flex_none", "flex_1", "items_center"].includes(prop)) {
+            const value = args.length > 0 ? args[0] : true;
+            pending[prop] = value;
+            if (curId) globalThis.${runtimeKey}.record(curId, prop, value);
+          }
+          return el;
+        },
+      });
+      return el;
+    };
+  `;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${gpuiEl} export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${gpuiEl} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const Textarea = { new: createElement }; export const TextView = { markdown: createElement }; export const Scrollbar = { vertical: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderCardMenu } = await import(`../mods/kanban/overlays.js?${runtimeKey}`);
+    const { renderEditor } = await import(`../mods/kanban/editor.js?${runtimeKey}`);
+    const { computeSurfacePalette } = await import(`../mods/kanban/store.js?${runtimeKey}`);
+    const t = {
+      canvas: "#101114", background: "#121316", chrome: "#15171b", surface: "#1b1d22", raised: "#252830",
+      popover: "#1e2026", border: "#2e323c", input: "#2e323c", hover: "#2a2e38", selected: "#313644",
+      foreground: "#e6e8ed", muted: "#9ca3af", dim: "#6b7280", accent: "#7aa2f7", solid: "#f3f4f6",
+      solid_foreground: "#111317", working: "#e5b567", blocked: "#ef6b73", idle: "#6b7280", ansi2: "#7bc88f",
+    };
+    const m = computeSurfacePalette(t);
+    const cmView = { handle: {}, cardMenuCursor: -1, confirmDelete: false, executors: [{ key: "codex", name: "Codex", installed: true }] };
+    renderCardMenu(cmView, t);
+    assert.equal(recorded.get("kb-card-menu")?.bg, t.popover);
+    assert.equal(recorded.get("kb-card-menu")?.text_size, 12.8);
+    assert.equal(recorded.get("kb-menu-quick-look")?.h, 31);
+    assert.equal(recorded.get("kb-menu-move-T-7-todo")?.flex_1, true);
+    assert.equal(recorded.get("kb-menu-prio-T-7-high")?.flex_1, true);
+    for (const hint of ["Enter", "Space", "x", "e", "Del", "Codex"]) {
+      assert.ok(texts.includes(hint), `expected card menu to include "${hint}"`);
+    }
+
+    recorded.clear();
+    texts.length = 0;
+    cmView.confirmDelete = true;
+    renderCardMenu(cmView, t);
+    assert.equal(recorded.get("kb-menu-delete")?.bg, m.danger);
+    assert.equal(recorded.get("kb-menu-delete")?.text_color, m.dangerSolidInk);
+    assert.equal(texts.includes("Del"), false);
+
+    recorded.clear();
+    const edView = {
+      handle: {},
+      allTasks: [task],
+      executors: [{ key: "codex", name: "Codex", installed: true }],
+      editingId: null,
+      titleInput: {},
+      descInput: {},
+      tagsInput: {},
+      titleFocused: false,
+      descFocused: false,
+      tagsFocused: false,
+      tagsList: [],
+      colValue: "todo",
+      prioValue: "medium",
+      roleValue: "codex",
+      spaceIdValue: "",
+      dependsOn: [],
+      hadLinkedTab: false,
+      unlinkRequested: false,
+      saving: false,
+      error: "",
+    };
+    renderEditor(edView, t, createMockCx());
+    assert.equal(recorded.get("ed-title-field")?.flex_none, true);
+    assert.equal(recorded.get("ed-title-field")?.h, 40);
+    assert.equal(recorded.get("ed-title-field")?.items_center, true);
+    assert.equal(recorded.get("ed-tags-field")?.flex_none, true);
+    assert.equal(recorded.get("ed-tags-field")?.h, 38);
+    assert.equal(recorded.get("ed-tags-field")?.items_center, true);
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("terminal right-click menu resolves terminal-menu role, localizes ZH/EN labels, and routes rename & last-pane close cleanly", async () => {
+  const runtimeKey = "__kanbanTerminalMenuTest";
+  const runs = [];
+  const overlays = [];
+  const closed = [];
+  const sharedState = new Map([["kanban.lang", "zh"]]);
+  const space = { id: "sp-1", name: "clawd-on-desk", active: true, folder: "/work/clawd-on-desk", tabs: [{ id: "tb-1", name: "pwsh", named: false, active: true }] };
+  const pane = { pane: "p-1", tab: "tb-1", terminal: "t-1", name: "custom", title: "pwsh", focused: true, zoomed: false, program: { name: "pwsh" } };
+  let activeProps = { tab: "pane", target: { pane: "p-1", terminal: "t-1" }, overlay: "ov-tm" };
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [space],
+    panes: () => [pane],
+    terminals: () => [{ address: "t-1", labels: {} }],
+    focused: () => ({ pane: "p-1", tab: "tb-1", terminal: "t-1" }),
+    props: () => activeProps,
+    run: (name, args) => runs.push({ name, args }),
+    theme: () => createMockTheme(),
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+    keys: () => [
+      { section: "global", action: "pane.split:right", keys: "ctrl-shift-o" },
+      { section: "global", action: "pane.split:down", keys: "ctrl-shift-e" },
+      { section: "global", action: "pane.zoom", keys: "ctrl-shift-z" },
+      { section: "global", action: "pane.close", keys: "ctrl-shift-x" },
+    ],
+    knownAgents: async () => [],
+    openOverlay: (spec) => { overlays.push(spec); return `ov-${overlays.length}`; },
+    closeOverlay: (id) => closed.push(id),
+    pickFolder: async () => null,
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    appHome: () => "/tmp/herdr-test",
+    readTextFile: async () => null,
+    writeTextFile: async () => {},
+    shared: (k) => sharedState.get(k),
+    setShared: (k, v) => sharedState.set(k, v),
+    checking: () => false,
+    notify: () => {},
+    nextCommand: () => new Promise(() => {}),
+    watchFolder: () => ({ cancel() {} }),
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced" }),
+    home: () => "/home/user",
+    terminalRows: () => null,
+    updates: () => null,
+  };
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const cx = { ...createMockCx(), focus_handle: () => ({ focus: () => {} }) };
+    const menuView = new Kanban();
+    menuView.init(activeProps, cx);
+    assert.equal(menuView.role, "terminal-menu");
+    assert.equal(menuView.skipBoardRefocusOnClose, true);
+    assert.doesNotThrow(() => menuView.render(cx));
+
+    // Selecting Rename closes popup and opens Kanban's bilingual rename-pane dialog prefilled with pane.name
+    menuView.activateTerminalMenuItem({ id: "kb-tm-rename", kind: "rename", command: "pane.rename", args: { pane: "p-1" } }, activeProps);
+    assert.deepEqual(closed, ["ov-tm"]);
+    assert.equal(overlays.length, 1);
+    assert.equal(overlays[0].props.role, "rename-pane");
+    assert.equal(overlays[0].props.pane, "p-1");
+    assert.equal(overlays[0].props.value, "custom");
+
+    // Submitting rename-pane calls pane.rename with trimmed text and never triggers FOCUS_BOARD_KEY on close
+    activeProps = { ...overlays[0].props, overlay: "ov-rename" };
+    const renameView = new Kanban();
+    renameView.init(activeProps, cx);
+    assert.equal(renameView.role, "rename-pane");
+    renameView.renameText = "  API Server  ";
+    renameView.submitRenamePane();
+    assert.deepEqual(runs.at(-1), { name: "pane.rename", args: { pane: "p-1", name: "API Server" } });
+    renameView.close();
+    assert.equal(sharedState.has("kanban.focusBoard"), false);
+
+    // Selecting Close pane on the sole pane of a space routes through bilingual confirm overlay with skipBoardRefocus
+    activeProps = { tab: "pane", target: { pane: "p-1", terminal: "t-1" }, overlay: "ov-tm-2" };
+    menuView.activateTerminalMenuItem({ id: "kb-tm-close", kind: "close", command: "pane.close", args: { pane: "p-1" } }, activeProps);
+    assert.equal(overlays.length, 2);
+    assert.equal(overlays[1].props.role, "confirm");
+    assert.equal(overlays[1].props.confirm.kind, "close_space");
+    assert.equal(overlays[1].props.skipBoardRefocus, true);
+    assert.deepEqual(overlays[1].props.command, { name: "space.close", args: { id: "sp-1", confirmed: true } });
+
+    // Closing terminal-menu never steals focus back to the board
+    menuView.close();
+    assert.equal(sharedState.has("kanban.focusBoard"), false);
+
+    // Pane header right-click opens terminal-menu sized exactly to its item count with zero dead space
+    menuView.openTerminalMenu("p-1", "t-1");
+    const tmOverlay = overlays.at(-1);
+    assert.equal(tmOverlay.width, 232);
+    assert.equal(tmOverlay.height, 6 * 31 + 9 + 10);
+    assert.deepEqual(tmOverlay.props, { tab: "pane", target: { pane: "p-1", terminal: "t-1" } });
   } finally {
     deregister();
     delete globalThis[runtimeKey];
