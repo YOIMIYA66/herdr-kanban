@@ -1762,6 +1762,112 @@ export function planCloseAction({
   return { confirm: null, command: { name: "tab.close", args: { id: tabId, confirmed: true } } };
 }
 
+export function buildTerminalMenuItems({
+  target = null,
+  panes = [],
+  terminals = [],
+  keys = [],
+  isMac = false,
+} = {}) {
+  const tg = target && typeof target === "object" ? target : {};
+  const paneList = Array.isArray(panes) ? panes : [];
+  const termList = Array.isArray(terminals) ? terminals : [];
+  const keyList = Array.isArray(keys) ? keys : [];
+
+  const paneInfo = tg.pane ? paneList.find((pane) => pane?.pane === tg.pane) ?? null : null;
+  const inTab = Boolean(paneInfo);
+  const term = tg.terminal ? termList.find((item) => item?.address === tg.terminal) ?? null : null;
+  const parent = term?.parent ? termList.find((item) => item?.address === term.parent) ?? null : null;
+  const toProgram = term?.labels?.["herdr.right-click"] === "program";
+
+  const shortcutFor = (command, args = null) => {
+    const firstVal = args && typeof args === "object" ? Object.values(args)[0] : undefined;
+    const binding = keyList.find(
+      (b) => b?.section === "global" && (b.action === command || (firstVal !== undefined && b.action === `${command}:${firstVal}`)),
+    );
+    return binding?.keys ? formatHerdrShortcut(binding.keys, isMac) : "";
+  };
+
+  const items = [];
+  if (inTab) {
+    items.push(
+      {
+        id: "kb-tm-rename",
+        kind: "rename",
+        labelKey: "termMenuRename",
+        iconPath: "mods/workspace-chrome/square-pen.svg",
+        command: "pane.rename",
+        args: { pane: tg.pane },
+        shortcut: shortcutFor("pane.rename"),
+      },
+      {
+        id: "kb-tm-split-right",
+        kind: "command",
+        labelKey: "termMenuSplitRight",
+        iconPath: "mods/workspace-chrome/panel-right.svg",
+        command: "pane.split",
+        args: { direction: "right", pane: tg.pane },
+        shortcut: shortcutFor("pane.split", { direction: "right" }),
+      },
+      {
+        id: "kb-tm-split-down",
+        kind: "command",
+        labelKey: "termMenuSplitDown",
+        iconPath: "mods/workspace-chrome/panel-bottom.svg",
+        command: "pane.split",
+        args: { direction: "down", pane: tg.pane },
+        shortcut: shortcutFor("pane.split", { direction: "down" }),
+      },
+      {
+        id: "kb-tm-zoom",
+        kind: "command",
+        labelKey: paneInfo.zoomed ? "termMenuUnzoom" : "termMenuZoom",
+        iconPath: "mods/workspace-chrome/square.svg",
+        command: "pane.zoom",
+        args: { pane: tg.pane },
+        shortcut: shortcutFor("pane.zoom"),
+      },
+    );
+  }
+  if (term) {
+    items.push({
+      id: "kb-tm-right-click",
+      kind: "command",
+      labelKey: toProgram ? "termMenuRightClickToMenu" : "termMenuRightClickToPane",
+      iconPath: "mods/workspace-chrome/terminal.svg",
+      command: "terminal.right_click",
+      args: { terminal: term.address, to: toProgram ? "menu" : "program" },
+      shortcut: "",
+    });
+  }
+  if (parent) {
+    items.push({
+      id: "kb-tm-park",
+      kind: "command",
+      labelKey: "termMenuSendBack",
+      labelVars: { parent: parent.name || parent.address },
+      iconPath: "mods/workspace-chrome/terminal.svg",
+      command: "terminal.park",
+      args: { terminal: term.address },
+      shortcut: "",
+    });
+  }
+  if (inTab) {
+    items.push({
+      id: "kb-tm-close",
+      kind: "close",
+      labelKey: "termMenuClosePane",
+      iconPath: "mods/workspace-chrome/x.svg",
+      command: "pane.close",
+      args: { pane: tg.pane },
+      shortcut: shortcutFor("pane.close"),
+      danger: true,
+      dividerBefore: items.length > 0,
+    });
+  }
+  return items;
+}
+
 export function summarizeBoardActivity(tasks, liveByTaskId) {
   const counts = { working: 0, blocked: 0, turnDone: 0 };
   for (const task of tasks ?? []) {

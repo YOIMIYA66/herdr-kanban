@@ -1121,7 +1121,7 @@ export function renderTerminalsBar(view, t) {
                           tabPanes,
                           spacePanes,
                         });
-                        if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan);
+                        if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan, { skipBoardRefocus: true });
                         else if (plan?.command?.name) run(plan.command.name, plan.command.args ?? {});
                       })
                       .child(svg("mods/workspace-chrome/x.svg").size(10)),
@@ -1406,7 +1406,7 @@ export function renderPaneHeader(view, t) {
                   tabPanes,
                   spacePanes,
                 });
-                if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan);
+                if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan, { skipBoardRefocus: true });
                 else if (plan?.command?.name) run(plan.command.name, plan.command.args ?? {});
               },
               { size: 22, iconSize: 11, color: pt.dim, hoverColor: pt.blocked, hoverBg: withAlpha(pt.blocked, 0.16, pt.hover) },

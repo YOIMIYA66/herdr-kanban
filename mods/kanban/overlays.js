@@ -1,8 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
-import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
+import { agents, spaces, panes, terminals, props, run, settings, keys, window, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr, trCount } from "./i18n.js";
-import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
+import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask, buildTerminalMenuItems } from "./store.js";
 import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderCardMenu(view, t) {
@@ -1192,5 +1192,144 @@ export function renderConfirm(view, t) {
         .items_center()
         .child(sheetFooterBtn(t, "kb-confirm-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
         .child(sheetFooterBtn(t, "kb-confirm-accept", confirmLabel, "dangerSolid", accept)),
+    );
+}
+
+export function renderTerminalMenu(view, t) {
+  const lang = getLang();
+  const m = surfaceOf(t);
+  const p = props() ?? {};
+  const list = buildTerminalMenuItems({
+    target: p.target,
+    panes: panes(),
+    terminals: terminals(),
+    keys: typeof keys === "function" ? keys() : [],
+    isMac: window()?.platform === "macos",
+  });
+  const cursor = list.length > 0 ? Math.max(0, Math.min(list.length - 1, Number(view.termMenuCursor) || 0)) : -1;
+
+  return v_flex()
+    .id("kb-terminal-menu")
+    .track_focus(view.handle)
+    .w_full()
+    .min_h(0)
+    .p(5)
+    .bg(m.popoverBg)
+    .text_size(12.8)
+    .text_color(t.foreground)
+    .on_key_down((e, cx) => {
+      const key = normalizeNavKey(e.key);
+      if (key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+        return;
+      }
+      if (list.length === 0) return;
+      if (key === "down" || key === "j") {
+        view.termMenuCursor = (cursor + 1) % list.length;
+        cx.notify();
+        cx.stop_propagation();
+      } else if (key === "up" || key === "k") {
+        view.termMenuCursor = (cursor + list.length - 1) % list.length;
+        cx.notify();
+        cx.stop_propagation();
+      } else if (key === "enter") {
+        const active = list[cursor];
+        if (active) view.activateTerminalMenuItem?.(active, p);
+        cx.stop_propagation();
+      }
+    })
+    .children(
+      list.map((item, idx) => {
+        const focused = idx === cursor;
+        const label = tr(lang, item.labelKey, item.labelVars ?? null);
+        return v_flex()
+          .flex_none()
+          .when(Boolean(item.dividerBefore), (el) => el.child(div().h(1).mx(7).my(4).bg(m.divider).flex_none()))
+          .child(
+            h_flex()
+              .id(item.id)
+              .h(CARD_MENU_ROW_HEIGHT)
+              .px(8)
+              .gap(9)
+              .rounded(7)
+              .items_center()
+              .justify_between()
+              .flex_none()
+              .cursor_pointer()
+              .text_color(item.danger ? m.danger : t.foreground)
+              .when(focused, (el) => el.bg(item.danger ? m.dangerTint : m.rowActive))
+              .hover((s) =>
+                s
+                  .bg(item.danger ? m.dangerTint : m.rowHover)
+                  .text_color(item.danger ? m.danger : t.foreground),
+              )
+              .active((s) =>
+                s
+                  .bg(item.danger ? m.dangerTintHover : m.rowActive)
+                  .opacity(0.85),
+              )
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                view.activateTerminalMenuItem?.(item, p);
+              })
+              .child(svg(item.iconPath).size(14).flex_none().text_color(item.danger ? m.danger : t.muted))
+              .child(div().flex_1().min_w(0).truncate().child(label))
+              .when(Boolean(item.shortcut), (el) =>
+                el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.shortcut)),
+              ),
+          );
+      }),
+    );
+}
+
+export function renderRenamePane(view, t) {
+  const lang = getLang();
+  const m = surfaceOf(t);
+  const p = props() ?? {};
+  const close = () => closeOverlay(p.overlay);
+
+  return v_flex()
+    .id("kanban-rename-pane")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      const key = String(e.key ?? "").toLowerCase();
+      if (key === "escape") {
+        close();
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .p(20)
+    .bg(m.popoverBg)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .flex_none()
+        .items_center()
+        .pb(8)
+        .child(div().flex_1().text_size(15.5).font_semibold().child(tr(lang, "renamePaneTitle")))
+        .child(sheetEscBtn(t, "kb-rename-pane-esc", close)),
+    )
+    .child(sheetSectionLabel(t, tr(lang, "renamePaneLabel"), "", { first: true }))
+    .child(
+      sheetTextField(t, "kb-rename-pane-field", view.renameInput, {
+        focused: view.renameFocused,
+        h: 40,
+        textSize: 13,
+      }),
+    )
+    .child(div().flex_none().pt(7).text_size(11).text_color(t.dim).child(tr(lang, "renamePaneHint")))
+    .child(div().flex_1().min_h(0))
+    .child(
+      h_flex()
+        .flex_none()
+        .pt(14)
+        .justify_end()
+        .gap(8)
+        .items_center()
+        .child(sheetFooterBtn(t, "kb-rename-pane-cancel", tr(lang, "cancelBtn"), "secondary", close))
+        .child(sheetFooterBtn(t, "kb-rename-pane-save", tr(lang, "saveBtn"), "primary", () => view.submitRenamePane?.())),
     );
 }

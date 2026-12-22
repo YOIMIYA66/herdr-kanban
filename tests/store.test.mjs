@@ -71,6 +71,7 @@ import {
   computeCompletionProgress,
   formatElapsedAge,
   planCloseAction,
+  buildTerminalMenuItems,
   parseQuickAddInput,
   summarizeBoardActivity,
   formatWindowTitle,
@@ -1797,4 +1798,61 @@ test("parseQuickAddInput supports Chinese priority shorthands and formatElapsedA
   assert.equal(formatElapsedAge(now - 2 * 3600_000, now, "zh"), "2时");
   assert.equal(formatElapsedAge(now - 3 * 86400_000, now, "zh"), "3天");
   assert.equal(formatElapsedAge(now - 5 * 60_000, now, "en"), "5m");
+});
+
+test("buildTerminalMenuItems mirrors Herdr pane menu actions, shortcuts, toggles, and sub-agent parking", () => {
+  const keys = [
+    { section: "global", action: "pane.split:right", keys: "ctrl-shift-o" },
+    { section: "global", action: "pane.split:down", keys: "ctrl-shift-e" },
+    { section: "global", action: "pane.zoom", keys: "ctrl-shift-z" },
+    { section: "global", action: "pane.close", keys: "ctrl-shift-x" },
+  ];
+  const normal = buildTerminalMenuItems({
+    target: { pane: "p-1", terminal: "t-1" },
+    panes: [{ pane: "p-1", tab: "tb-1", terminal: "t-1", zoomed: false }],
+    terminals: [{ address: "t-1", labels: {} }],
+    keys,
+    isMac: false,
+  });
+  assert.deepEqual(
+    normal.map((item) => [item.id, item.labelKey, item.shortcut, Boolean(item.danger), Boolean(item.dividerBefore)]),
+    [
+      ["kb-tm-rename", "termMenuRename", "", false, false],
+      ["kb-tm-split-right", "termMenuSplitRight", "Ctrl ⇧ O", false, false],
+      ["kb-tm-split-down", "termMenuSplitDown", "Ctrl ⇧ E", false, false],
+      ["kb-tm-zoom", "termMenuZoom", "Ctrl ⇧ Z", false, false],
+      ["kb-tm-right-click", "termMenuRightClickToPane", "", false, false],
+      ["kb-tm-close", "termMenuClosePane", "Ctrl ⇧ X", true, true],
+    ],
+  );
+  assert.deepEqual(normal[4].args, { terminal: "t-1", to: "program" });
+
+  // Zoomed pane + program right-click + parked sub-agent parent on macOS
+  const rich = buildTerminalMenuItems({
+    target: { pane: "p-2", terminal: "t-child" },
+    panes: [{ pane: "p-2", tab: "tb-1", terminal: "t-child", zoomed: true }],
+    terminals: [
+      { address: "t-parent", name: "Claude Code", labels: {} },
+      { address: "t-child", parent: "t-parent", labels: { "herdr.right-click": "program" } },
+    ],
+    keys: [{ section: "global", action: "pane.split:right", keys: "secondary-shift-o" }],
+    isMac: true,
+  });
+  assert.equal(rich.find((i) => i.id === "kb-tm-zoom")?.labelKey, "termMenuUnzoom");
+  assert.equal(rich.find((i) => i.id === "kb-tm-split-right")?.shortcut, "⇧⌘O");
+  assert.equal(rich.find((i) => i.id === "kb-tm-right-click")?.labelKey, "termMenuRightClickToMenu");
+  assert.deepEqual(rich.find((i) => i.id === "kb-tm-right-click")?.args, { terminal: "t-child", to: "menu" });
+  const park = rich.find((i) => i.id === "kb-tm-park");
+  assert.equal(park?.labelKey, "termMenuSendBack");
+  assert.deepEqual(park?.labelVars, { parent: "Claude Code" });
+  assert.deepEqual(park?.args, { terminal: "t-child" });
+
+  // Terminal outside any tab omits pane-only entries
+  const detached = buildTerminalMenuItems({
+    target: { pane: "block-1", terminal: "t-1" },
+    panes: [],
+    terminals: [{ address: "t-1", labels: {} }],
+    keys,
+  });
+  assert.deepEqual(detached.map((i) => i.id), ["kb-tm-right-click"]);
 });
