@@ -69,7 +69,7 @@ export function renderCard(
   const statusBadgeColor = isDoneCol ? t.working : stMeta ? stColor : live?.isAgent ? t.accent : t.muted;
 
   const elapsedSince = resolveLiveElapsedSince(live, isDoneCol);
-  const elapsedLabel = elapsedSince === null ? "" : formatElapsedAge(elapsedSince);
+  const elapsedLabel = elapsedSince === null ? "" : formatElapsedAge(elapsedSince, Date.now(), lang);
   const machineName = spaceById?.get(task.spaceId)?.machine ?? "";
   const canPeek = !isDoneCol && live?.status === "blocked" && Boolean(live.address);
   const whisper = canPeek && readLayoutOptions().blocked_preview !== "off" ? view.readCachedTail(live) : "";

@@ -25,7 +25,7 @@ test("Kanban renderer and controller modules are acyclic and export their public
     board: ["renderBoard"],
     chrome: ["renderHeader", "renderSpacePicker", "renderNewMenu", "renderTerminalsBar", "renderPaneHeader"],
     editor: ["renderEditor", "renderAiPlanner"],
-    overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts"],
+    overlays: ["renderCardMenu", "renderArchive", "renderHandoff", "renderQuickLook", "renderShortcuts", "renderConfirm"],
   };
   for (const [name, exports] of Object.entries(renderers)) {
     for (const exported of exports) {
@@ -96,7 +96,7 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
     const { renderBoard } = await importModule("board");
     const { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } = await importModule("chrome");
     const { renderEditor, renderAiPlanner } = await importModule("editor");
-    const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } = await importModule("overlays");
+    const { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts, renderConfirm } = await importModule("overlays");
     const t = {
       background: "bg", canvas: "canvas", chrome: "chrome", surface: "surface", raised: "raised", popover: "popover",
       border: "border", input: "input", hover: "hover", selected: "selected", foreground: "fg",
@@ -193,6 +193,13 @@ test("all extracted board, chrome, editor, and overlay renderers execute cleanly
     activeProps = { lang: "en", overlay: "quick-look", taskId: "T-1", task };
     assert.doesNotThrow(() => renderQuickLook(view, t, cx));
     assert.doesNotThrow(() => renderShortcuts(view, t));
+    activeProps = {
+      lang: "zh",
+      overlay: "confirm-1",
+      confirm: { kind: "close_space", name: "acme-api", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "s-1", confirmed: true } },
+    };
+    assert.doesNotThrow(() => renderConfirm(view, t));
   } finally {
     deregister();
     delete globalThis[runtimeKey];
@@ -681,6 +688,106 @@ test("batch delete uses crimson destructive material and solid primary CTAs omit
     renderHeader(view, t, cx);
     assert.equal(recorded.get("kb-new-task")?.bg, t.solid);
     assert.equal(recorded.get("kb-new-task")?.border, undefined);
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("renderConfirm localizes close_space confirmation in Chinese and executes confirmed command on Enter", async () => {
+  const { registerHooks } = await import("node:module");
+  const runtimeKey = "__kanbanConfirmOverlayTest";
+  const texts = [];
+  const ran = [];
+  const closed = [];
+  let keyHandler = null;
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [],
+    panes: () => [],
+    terminals: () => [],
+    focused: () => null,
+    props: () => ({
+      lang: "zh",
+      overlay: "ov-confirm",
+      confirm: { kind: "close_space", name: "acme-api", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "sp-1", confirmed: true } },
+    }),
+    run: (name, args) => ran.push({ name, args }),
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: (id) => closed.push(id),
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced" }),
+    home: () => "/home/user",
+    terminalRows: () => null,
+    updates: () => null,
+    captureText: (val) => { if (typeof val === "string") texts.push(val); },
+    captureKey: (fn) => { keyHandler = fn; },
+  };
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "window", "layout",
+    "settings", "keys", "closeOverlay", "pickFiles", "setAgentOrder", "appHome", "readTextFile",
+    "writeTextFile", "shared", "setShared", "checking", "notify", "setBadge", "setWindowTitle",
+    "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  const herdrSource = `const rt = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => rt().${n}(...a);`).join(" ")}`;
+  const gpuiEl = `
+    const createElement = () => {
+      const el = new Proxy({}, {
+        get: (_t, prop) => (...args) => {
+          if (prop === "child") globalThis.${runtimeKey}.captureText(args[0]);
+          else if (prop === "on_key_down") globalThis.${runtimeKey}.captureKey(args[0]);
+          else if (prop === "when" && args[0] && typeof args[1] === "function") args[1](el);
+          return el;
+        },
+      });
+      return el;
+    };
+  `;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${gpuiEl} export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${gpuiEl} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const TextView = { markdown: createElement }; export const Scrollbar = { vertical: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderConfirm } = await import(`../mods/kanban/overlays.js?${runtimeKey}`);
+    const cx = createMockCx();
+    renderConfirm({ handle: {} }, createMockTheme());
+    assert.ok(texts.includes("关闭工作空间？"));
+    assert.ok(texts.includes("acme-api — 将关闭 1 个标签页、1 个终端。"));
+    assert.ok(texts.includes("取消"));
+    assert.ok(texts.includes("关闭空间"));
+    assert.equal(typeof keyHandler, "function");
+
+    keyHandler({ key: "escape" }, cx);
+    assert.deepEqual(closed, ["ov-confirm"]);
+    assert.deepEqual(ran, []);
+
+    keyHandler({ key: "enter" }, cx);
+    assert.deepEqual(closed, ["ov-confirm", "ov-confirm"]);
+    assert.deepEqual(ran, [{ name: "space.close", args: { id: "sp-1", confirmed: true } }]);
   } finally {
     hooks.deregister();
     delete globalThis[runtimeKey];

@@ -69,6 +69,8 @@ import {
   computeSpacePickerLayout,
   computeCompletionProgress,
   formatElapsedAge,
+  planCloseAction,
+  parseQuickAddInput,
   summarizeBoardActivity,
   formatWindowTitle,
   resolveLiveElapsedSince,
@@ -79,10 +81,16 @@ import {
 } from "../mods/kanban/store.js";
 import { DICT, tr, trCount } from "../mods/kanban/i18n.js";
 
-test("i18n en and zh dictionaries have identical key sets", () => {
+test("i18n en and zh dictionaries have identical key sets, non-empty copy, and matching placeholders", () => {
   const enKeys = Object.keys(DICT.en).sort();
   const zhKeys = Object.keys(DICT.zh).sort();
   assert.deepEqual(zhKeys, enKeys);
+  const placeholders = (str) => [...String(str).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
+  for (const key of enKeys) {
+    assert.ok(String(DICT.en[key]).trim().length > 0, `empty en key: ${key}`);
+    assert.ok(String(DICT.zh[key]).trim().length > 0, `empty zh key: ${key}`);
+    assert.deepEqual(placeholders(DICT.zh[key]), placeholders(DICT.en[key]), `placeholder mismatch for ${key}`);
+  }
   assert.equal(tr("zh", "blockedBy", { deps: "T-1" }), "等待前置：T-1");
   assert.equal(tr("en", "blockedBy", { deps: "T-1" }), "Waiting on T-1");
 });
@@ -1717,4 +1725,70 @@ test("computeSurfacePalette adapts dark and light themes with translucent hairli
   assert.equal(symbolic.danger, "blocked");
   assert.equal(symbolic.dangerSolidInk, "sfg");
   assert.equal(symbolic.hairline, "border");
+});
+
+test("planCloseAction routes last-tab space close and busy/split tabs through bilingual confirmation", () => {
+  const space = { id: "sp-1", name: "clawd-on-desk" };
+  const tab1 = { id: "tb-1", name: "pwsh", panes: 1, status: "idle" };
+  const tab2 = { id: "tb-2", name: "codex", panes: 1, status: "working" };
+  const pane1 = { pane: "p-1", tab: "tb-1", terminal: "t-1", status: "idle" };
+  const pane2 = { pane: "p-2", tab: "tb-1", terminal: "t-2", status: "idle" };
+
+  // Closing the sole tab in a space requires close_space confirmation and runs confirmed space.close
+  assert.deepEqual(
+    planCloseAction({ kind: "tab", space, tab: tab1, spaceTabs: [tab1], tabPanes: [pane1], spacePanes: [pane1] }),
+    {
+      confirm: { kind: "close_space", name: "clawd-on-desk", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "sp-1", confirmed: true } },
+    },
+  );
+
+  // Closing the sole pane in the sole tab of a space also uses close_space confirmation
+  assert.deepEqual(
+    planCloseAction({ kind: "pane", space, tab: tab1, pane: pane1, spaceTabs: [tab1], tabPanes: [pane1], spacePanes: [pane1] }),
+    {
+      confirm: { kind: "close_space", name: "clawd-on-desk", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "sp-1", confirmed: true } },
+    },
+  );
+
+  // Closing one split pane inside a multi-pane tab closes that pane immediately
+  assert.deepEqual(
+    planCloseAction({ kind: "pane", space, tab: tab1, pane: pane1, spaceTabs: [tab1], tabPanes: [pane1, pane2], spacePanes: [pane1, pane2] }),
+    {
+      confirm: null,
+      command: { name: "pane.close", args: { pane: "p-1" } },
+    },
+  );
+
+  // Closing a non-last tab with a working agent asks close_tab confirmation
+  assert.deepEqual(
+    planCloseAction({ kind: "tab", space, tab: tab2, spaceTabs: [tab1, tab2], tabPanes: [{ pane: "p-3", tab: "tb-2", terminal: "t-3", status: "working" }], spacePanes: [pane1] }),
+    {
+      confirm: { kind: "close_tab", name: "codex", paneCount: 1, hasBusyAgent: true },
+      command: { name: "tab.close", args: { id: "tb-2", confirmed: true } },
+    },
+  );
+
+  // Closing a non-last idle single-pane tab runs confirmed tab.close directly without an English fallback dialog
+  assert.deepEqual(
+    planCloseAction({ kind: "tab", space, tab: tab1, spaceTabs: [tab1, tab2], tabPanes: [pane1], spacePanes: [pane1] }),
+    {
+      confirm: null,
+      command: { name: "tab.close", args: { id: "tb-1", confirmed: true } },
+    },
+  );
+});
+
+test("parseQuickAddInput supports Chinese priority shorthands and formatElapsedAge localizes zh units", () => {
+  assert.deepEqual(parseQuickAddInput("修复登录 #前端 !高"), { title: "修复登录", tags: ["前端"], priority: "high" });
+  assert.deepEqual(parseQuickAddInput("整理文档 !低"), { title: "整理文档", tags: [], priority: "low" });
+  assert.deepEqual(parseQuickAddInput("排查超时 !中"), { title: "排查超时", tags: [], priority: "medium" });
+
+  const now = 1_700_000_000_000;
+  assert.equal(formatElapsedAge(now - 30_000, now, "zh"), "<1分");
+  assert.equal(formatElapsedAge(now - 5 * 60_000, now, "zh"), "5分");
+  assert.equal(formatElapsedAge(now - 2 * 3600_000, now, "zh"), "2时");
+  assert.equal(formatElapsedAge(now - 3 * 86400_000, now, "zh"), "3天");
+  assert.equal(formatElapsedAge(now - 5 * 60_000, now, "en"), "5m");
 });

@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
-import { tr } from "./i18n.js";
+import { tr, trCount } from "./i18n.js";
 import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
 import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
 
@@ -1007,5 +1007,75 @@ export function renderShortcuts(view, t) {
           .children(groups.map((item) => group(item.titleKey, item.rows))),
         { gutter: 12 },
       ),
+    );
+}
+
+export function renderConfirm(view, t) {
+  const lang = getLang();
+  const m = surfaceOf(t);
+  const p = props() ?? {};
+  const spec = p.confirm ?? {};
+  const command = p.command ?? null;
+
+  let title = tr(lang, "confirmDefaultTitle");
+  let detail = "";
+  let confirmLabel = tr(lang, "confirmActionBtn");
+
+  if (spec.kind === "close_space") {
+    const spaceName = spec.name || tr(lang, "noSpace");
+    const tabsText = trCount(lang, spec.tabCount, "unitTabOne", "unitTabMany", { n: spec.tabCount });
+    const termsText = trCount(lang, spec.termCount, "unitTermOne", "unitTermMany", { n: spec.termCount });
+    title = tr(lang, "confirmCloseSpaceTitle");
+    detail = tr(lang, "confirmCloseSpaceDetail", { name: spaceName, tabs: tabsText, terms: termsText });
+    confirmLabel = tr(lang, "confirmCloseSpaceBtn");
+  } else if (spec.kind === "close_tab") {
+    const tabName = spec.name || tr(lang, "shellName");
+    title = tr(lang, "confirmCloseTabTitle");
+    detail = spec.hasBusyAgent
+      ? tr(lang, "confirmCloseTabDetailBusy", { name: tabName })
+      : tr(lang, "confirmCloseTabDetailPanes", {
+          name: tabName,
+          panes: trCount(lang, spec.paneCount, "unitPaneOne", "unitPaneMany", { n: spec.paneCount }),
+        });
+    confirmLabel = tr(lang, "confirmCloseTabBtn");
+  }
+
+  const accept = () => {
+    closeOverlay(p.overlay);
+    if (command?.name) run(command.name, command.args ?? {});
+  };
+
+  return v_flex()
+    .id("kanban-confirm")
+    .track_focus(view.handle)
+    .on_key_down((e, cx) => {
+      const key = String(e.key ?? "").toLowerCase();
+      if (key === "enter") {
+        accept();
+        cx.stop_propagation();
+      } else if (key === "escape") {
+        closeOverlay(p.overlay);
+        cx.stop_propagation();
+      }
+    })
+    .size_full()
+    .p(20)
+    .gap(12)
+    .bg(m.popoverBg)
+    .text_color(t.foreground)
+    .child(
+      h_flex()
+        .items_center()
+        .child(div().flex_1().text_size(15.5).font_semibold().child(title))
+        .child(sheetEscBtn(t, "kb-confirm-esc", () => closeOverlay(p.overlay))),
+    )
+    .child(div().flex_1().min_h(0).text_size(12.5).text_color(t.muted).child(detail))
+    .child(
+      h_flex()
+        .justify_end()
+        .gap(8)
+        .items_center()
+        .child(sheetFooterBtn(t, "kb-confirm-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
+        .child(sheetFooterBtn(t, "kb-confirm-accept", confirmLabel, "dangerSolid", accept)),
     );
 }

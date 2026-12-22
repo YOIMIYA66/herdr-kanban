@@ -102,7 +102,7 @@ import {
 } from "./ui.js";
 import { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } from "./chrome.js";
 import { renderEditor, renderAiPlanner } from "./editor.js";
-import { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts } from "./overlays.js";
+import { renderCardMenu, renderArchive, renderHandoff, renderQuickLook, renderShortcuts, renderConfirm } from "./overlays.js";
 import { renderBoard } from "./board.js";
 import { batchMethods } from "./batch.js";
 import { actionMethods } from "./actions.js";
@@ -398,7 +398,7 @@ export default class Kanban extends View {
       return;
     }
 
-    if (this.role === "shortcuts") {
+    if (this.role === "shortcuts" || this.role === "confirm") {
       this.handle = cx.focus_handle();
       this.handle.focus();
       return;
@@ -599,7 +599,7 @@ export default class Kanban extends View {
       setBadge(null);
       setWindowTitle(null);
     }
-    const overlayRoles = ["editor", "ai-planner", "quick-look", "handoff", "archive", "shortcuts", "card-menu", "space-picker", "new-menu"];
+    const overlayRoles = ["editor", "ai-planner", "quick-look", "handoff", "archive", "shortcuts", "confirm", "card-menu", "space-picker", "new-menu"];
     if (overlayRoles.includes(this.role) && !checking() && !this.skipBoardRefocusOnClose) {
       setShared(FOCUS_BOARD_KEY, Date.now() + Math.random());
     }
@@ -1341,6 +1341,21 @@ export default class Kanban extends View {
     });
   }
 
+  requestCloseAction(plan) {
+    if (!plan) return;
+    if (plan.confirm) {
+      openOverlay({
+        mod: "kanban",
+        kind: "dialog",
+        width: 420,
+        height: 174,
+        props: { role: "confirm", confirm: plan.confirm, command: plan.command },
+      });
+      return;
+    }
+    if (plan.command?.name) run(plan.command.name, plan.command.args ?? {});
+  }
+
   activeAiInput() {
     const m = normalizeAiPlanMode(this.aiMode);
     return this.aiInputs?.[m] ?? this.aiInputs?.plan ?? this.aiInput ?? null;
@@ -1616,6 +1631,7 @@ export default class Kanban extends View {
     if (this.role === "handoff") return renderHandoff(this, t, cx);
     if (this.role === "archive") return renderArchive(this, t, cx);
     if (this.role === "shortcuts") return renderShortcuts(this, t);
+    if (this.role === "confirm") return renderConfirm(this, t);
     return renderBoard(this, t, cx);
   }
 }

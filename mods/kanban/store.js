@@ -47,11 +47,14 @@ export function parseTagsInput(text) {
 const QUICK_ADD_PRIORITY_TOKENS = new Map([
   ["!high", "high"],
   ["!p1", "high"],
+  ["!高", "high"],
   ["!medium", "medium"],
   ["!med", "medium"],
   ["!p2", "medium"],
+  ["!中", "medium"],
   ["!low", "low"],
   ["!p3", "low"],
+  ["!低", "low"],
 ]);
 
 export function parseQuickAddInput(rawText) {
@@ -1669,13 +1672,76 @@ export function computeCompletionProgress(tasks, trackWidth) {
   return { total, done, ratio, fillWidth, allDone: total > 0 && done === total };
 }
 
-export function formatElapsedAge(sinceMs, nowMs = Date.now()) {
+export function formatElapsedAge(sinceMs, nowMs = Date.now(), lang = "en") {
   if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs) || sinceMs <= 0 || nowMs < sinceMs) return "";
   const diffSec = Math.floor((nowMs - sinceMs) / 1000);
-  if (diffSec < 60) return "<1m";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  return `${Math.floor(diffSec / 86400)}d`;
+  const zh = lang === "zh";
+  if (diffSec < 60) return zh ? "<1分" : "<1m";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}${zh ? "分" : "m"}`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}${zh ? "时" : "h"}`;
+  return `${Math.floor(diffSec / 86400)}${zh ? "天" : "d"}`;
+}
+
+export function planCloseAction({
+  kind = "tab",
+  space = null,
+  tab = null,
+  pane = null,
+  spaceTabs = [],
+  tabPanes = [],
+  spacePanes = [],
+} = {}) {
+  const tabs = Array.isArray(spaceTabs) ? spaceTabs : [];
+  const panesInTab = Array.isArray(tabPanes) ? tabPanes : [];
+  const panesInSpace = Array.isArray(spacePanes) ? spacePanes : [];
+
+  if (kind === "pane") {
+    if (!pane?.pane) return null;
+    if (panesInTab.length > 1) {
+      return { confirm: null, command: { name: "pane.close", args: { pane: pane.pane } } };
+    }
+  }
+
+  const tabId = tab?.id ?? pane?.tab ?? null;
+  if (!tabId) {
+    if (pane?.pane) return { confirm: null, command: { name: "pane.close", args: { pane: pane.pane } } };
+    return null;
+  }
+
+  if (tabs.length <= 1 && space?.id) {
+    const tabCount = Math.max(1, tabs.length);
+    const liveTerminals = panesInSpace.filter((item) => Boolean(item?.terminal)).length;
+    const termCount = Math.max(1, liveTerminals || panesInTab.length || Number(tab?.panes) || 1);
+    return {
+      confirm: {
+        kind: "close_space",
+        name: String(space.name || ""),
+        tabCount,
+        termCount,
+      },
+      command: { name: "space.close", args: { id: space.id, confirmed: true } },
+    };
+  }
+
+  const paneCount = Math.max(1, panesInTab.length || Number(tab?.panes) || 1);
+  const hasBusyAgent = Boolean(
+    tab?.status === "working" ||
+      tab?.status === "blocked" ||
+      panesInTab.some((item) => item?.status === "working" || item?.status === "blocked"),
+  );
+  if (paneCount > 1 || hasBusyAgent) {
+    return {
+      confirm: {
+        kind: "close_tab",
+        name: String(tab?.name || ""),
+        paneCount,
+        hasBusyAgent,
+      },
+      command: { name: "tab.close", args: { id: tabId, confirmed: true } },
+    };
+  }
+
+  return { confirm: null, command: { name: "tab.close", args: { id: tabId, confirmed: true } } };
 }
 
 export function summarizeBoardActivity(tasks, liveByTaskId) {
