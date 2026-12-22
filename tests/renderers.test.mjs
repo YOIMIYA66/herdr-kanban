@@ -9,6 +9,12 @@ test("Kanban renderer and controller modules are acyclic and export their public
     name,
     readFileSync(new URL(`../mods/kanban/${name}.js`, import.meta.url), "utf8"),
   ]));
+  const layoutMathSrc = readFileSync(new URL("../mods/kanban/layout-math.js", import.meta.url), "utf8");
+  const storeSrc = readFileSync(new URL("../mods/kanban/store.js", import.meta.url), "utf8");
+  assert.doesNotMatch(layoutMathSrc, /\bfrom\s+["']/);
+  const storeImports = [...storeSrc.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map((match) => match[1]);
+  assert.ok(storeImports.length > 0);
+  assert.ok(storeImports.every((specifier) => specifier === "./layout-math.js"));
   for (const name of files.slice(0, -1)) {
     assert.doesNotMatch(sources[name], /from\s+["']\.\/main\.js["']/);
   }
