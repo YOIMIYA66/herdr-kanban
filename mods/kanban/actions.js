@@ -30,6 +30,19 @@ import {
   clearStarterTasks,
   appendDroppedPathsToPrompt,
   parseTagsInput,
+  normalizeTags,
+  normalizeSubtasks,
+  normalizeTemplates,
+  MAX_TASK_SUBTASKS,
+  MAX_TASK_TEMPLATES,
+  toggleTaskSubtask,
+  buildTaskLaunchPrompt,
+  formatBoardMarkdown,
+  formatTaskMarkdown,
+  saveTaskTemplate,
+  deleteTaskTemplate,
+  applyTemplateToDraft,
+  filterTasks,
   batchDeleteTasks,
 } from "./store.js";
 import {
@@ -37,6 +50,10 @@ import {
   KNOWN_CACHE_KEY,
   WELCOME_SEEN_KEY,
   SELECT_TASK_KEY,
+  SCOPE_KEY,
+  PRIO_KEY,
+  TAG_KEY,
+  QUERY_KEY,
   getLang,
   readTerminalTail,
   findNode,
@@ -374,8 +391,7 @@ export const actionMethods = {
           }
           launchArgv = freshResolved.argv;
           launchTabName = buildTabName(item);
-          const desc = (item.description ?? "").trim();
-          launchPrompt = launchArgv && desc ? `${item.id}: ${item.title}\n\n${desc}` : "";
+          launchPrompt = launchArgv ? buildTaskLaunchPrompt(item) : "";
           const nextCol =
             item.column === "todo"
               ? isReviewExecutor(item.role, targetExecs)
@@ -600,6 +616,10 @@ export const actionMethods = {
     const spaceName = chosenSpace ? chosenSpace.name : "";
     const folder = chosenSpace ? spaceFolderOf(chosenSpace, allPanes) : "";
     const tags = parseTagsInput(this.tagsText);
+    const pendingSub = String(this.subtaskDraft ?? "").trim();
+    const subtasks = normalizeSubtasks(
+      pendingSub ? [...(this.subtasks ?? []), { text: pendingSub, done: false }] : this.subtasks,
+    );
     const overlayId = props()?.overlay;
 
     cx.spawn(async (cx) => {
@@ -642,6 +662,7 @@ export const actionMethods = {
             }
             item.dependsOn = validDeps;
             item.tags = tags;
+            item.subtasks = subtasks;
             if (this.unlinkRequested) item.tabName = "";
             delete item.starter;
             item.updatedAt = now;
@@ -663,6 +684,7 @@ export const actionMethods = {
               folder,
               dependsOn: validDeps,
               tags,
+              subtasks,
               tabName: "",
               runCount: 0,
               createdAt: now,
@@ -916,5 +938,226 @@ export const actionMethods = {
 
   readCachedTail(live) {
     return this.readCachedTailLines(live, 1)?.[0] ?? "";
+  },
+
+  addEditorSubtask(cx) {
+    const raw = String(this.subtaskInput?.value?.() ?? this.subtaskDraft ?? "").trim();
+    if (!raw) return;
+    if ((this.subtasks?.length ?? 0) >= MAX_TASK_SUBTASKS) {
+      this.error = tr(getLang(), "subtaskLimitReached", { max: MAX_TASK_SUBTASKS });
+      cx?.notify?.();
+      return;
+    }
+    this.subtasks = normalizeSubtasks([...(this.subtasks ?? []), { text: raw, done: false }]);
+    this.subtaskDraft = "";
+    this.subtaskInput?.set_value?.("");
+    this.error = "";
+    cx?.notify?.();
+  },
+
+  toggleEditorSubtask(cx, subId) {
+    this.subtasks = (this.subtasks ?? []).map((item) =>
+      item && item.id === subId ? { ...item, done: !item.done } : item,
+    );
+    cx?.notify?.();
+  },
+
+  removeEditorSubtask(cx, subId) {
+    this.subtasks = (this.subtasks ?? []).filter((item) => item && item.id !== subId);
+    cx?.notify?.();
+  },
+
+  toggleQuickLookSubtask(cx, taskId, subId) {
+    if (this.subtaskBusy) return;
+    this.subtaskBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        let changed = false;
+        const updated = await mutateStore((data) => {
+          const res = toggleTaskSubtask(data, taskId, subId);
+          changed = res.changed;
+          return res.changed;
+        }, getLang(), { kind: "subtask", id: taskId });
+        if (updated && changed) {
+          this.applyLoadedStore(updated, undefined, cx, {
+            rev: shared(REV_KEY) ?? null,
+            meta: { kind: "subtask", id: taskId },
+          });
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.subtaskBusy = false;
+      }
+    });
+  },
+
+  applyEditorTemplate(cx, template) {
+    if (!template) return;
+    const installedRoles = (this.executors ?? []).filter((a) => a.installed).map((a) => a.key);
+    const applied = applyTemplateToDraft(
+      template,
+      { priority: this.prioValue, role: this.roleValue },
+      installedRoles,
+    );
+    this.prioValue = applied.priority;
+    this.roleValue = applied.role;
+    this.tagsList = applied.tags;
+    this.tagsText = applied.tags.join(", ");
+    this.tagsInput?.set_value?.(this.tagsText);
+    this.descText = applied.description;
+    this.descInput?.set_value?.(this.descText);
+    this.subtasks = applied.subtasks;
+    this.error = "";
+    cx?.notify?.();
+  },
+
+  openSaveTemplateMode(cx) {
+    this.templateNameOpen = true;
+    if (!String(this.templateNameDraft ?? "").trim()) {
+      this.templateNameDraft = String(this.titleText ?? "").trim();
+      this.templateNameInput?.set_value?.(this.templateNameDraft);
+    }
+    this.error = "";
+    cx?.notify?.();
+    cx?.timer?.after?.(0, () => {
+      if (!this.disposed) this.templateNameInput?.focus?.();
+    });
+  },
+
+  closeSaveTemplateMode(cx) {
+    this.templateNameOpen = false;
+    this.templateNameFocused = false;
+    this.templateNameDraft = "";
+    this.templateNameInput?.set_value?.("");
+    cx?.notify?.();
+  },
+
+  saveEditorAsTemplate(cx) {
+    if (this.templateBusy) return;
+    const lang = getLang();
+    const name = String(this.templateNameInput?.value?.() ?? this.templateNameDraft ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!name) {
+      this.error = tr(lang, "templateEmptyName");
+      cx?.notify?.();
+      return;
+    }
+    const draft = {
+      name,
+      priority: this.prioValue,
+      role: this.roleValue || "shell",
+      tags: parseTagsInput(this.tagsText),
+      description: String(this.descText ?? "").trim(),
+      subtasks: normalizeSubtasks(this.subtasks),
+    };
+    this.templateBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        let result = { ok: false, updated: false, template: null, reason: "" };
+        const updated = await mutateStore((data) => {
+          result = saveTaskTemplate(data, draft);
+          return result.ok;
+        }, lang, { kind: "template", id: "" });
+        if (!result.ok) {
+          if (result.reason === "limit") {
+            notify({
+              title: tr(lang, "templateLimitTitle"),
+              body: tr(lang, "templateLimitBody", { max: MAX_TASK_TEMPLATES }),
+              level: "warning",
+            });
+          }
+          if (!this.disposed) cx.notify();
+          return;
+        }
+        if (updated) {
+          this.templates = normalizeTemplates(updated.templates);
+          this.templateNameOpen = false;
+          this.templateNameFocused = false;
+          this.templateNameDraft = "";
+          this.templateNameInput?.set_value?.("");
+          this.error = "";
+          notify({
+            title: tr(lang, result.updated ? "templateUpdated" : "templateSaved", { name: result.template?.name ?? name }),
+            level: "info",
+          });
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.templateBusy = false;
+      }
+    });
+  },
+
+  deleteCustomTemplate(cx, templateId) {
+    if (this.templateBusy) return;
+    this.templateBusy = true;
+    const lang = getLang();
+    cx.spawn(async (cx) => {
+      try {
+        let removed = null;
+        const updated = await mutateStore((data) => {
+          const res = deleteTaskTemplate(data, templateId);
+          removed = res.removed;
+          return res.changed;
+        }, lang, { kind: "template_delete", id: templateId });
+        if (updated && removed) {
+          this.templates = normalizeTemplates(updated.templates);
+          notify({ title: tr(lang, "templateDeleted", { name: removed.name }), level: "info" });
+          if (!this.disposed) cx.notify();
+        }
+      } finally {
+        this.templateBusy = false;
+      }
+    });
+  },
+
+  exportCurrentBoardMarkdown(cx, { tasks = null, columnKey = null } = {}) {
+    const lang = getLang();
+    const scope = shared(SCOPE_KEY) === "space" ? "space" : "all";
+    const activeSpace = (spaces() ?? []).find((s) => s.active) ?? null;
+    const activeSpaceId = activeSpace?.id ?? "";
+    const rawPrio = shared(PRIO_KEY);
+    const priority = ["high", "medium", "low"].includes(rawPrio) ? rawPrio : "all";
+    const tag = normalizeTags([shared(TAG_KEY)])[0] ?? "";
+    const query = String(shared(QUERY_KEY) ?? "");
+    let exportTasks;
+    if (Array.isArray(tasks)) {
+      exportTasks = tasks.slice();
+    } else {
+      const allTasks = Array.isArray(this.store?.tasks) ? this.store.tasks : [];
+      exportTasks = filterTasks(allTasks, { scope, activeSpaceId, priority, tag, query });
+    }
+    if (columnKey) {
+      exportTasks = exportTasks.filter((task) => task && task.column === columnKey);
+    }
+    if (exportTasks.length === 0) {
+      notify({ title: tr(lang, "exportMdEmpty"), level: "info" });
+      return false;
+    }
+    const summaryParts = [];
+    if (scope === "space" && activeSpace) summaryParts.push(activeSpace.name);
+    if (priority !== "all") summaryParts.push(tr(lang, priority === "high" ? "prioHigh" : priority === "medium" ? "prioMedium" : "prioLow"));
+    if (tag) summaryParts.push(`#${tag}`);
+    if (query.trim()) summaryParts.push(`"${query.trim()}"`);
+    const filterSummary = summaryParts.length > 0
+      ? `${lang === "zh" ? "筛选：" : "Filters: "}${summaryParts.join(" · ")}`
+      : "";
+    const md = formatBoardMarkdown(exportTasks, { lang, filterSummary, columnKey });
+    cx.write_to_clipboard(md);
+    notify({
+      title: trCount(lang, exportTasks.length, "exportMdCopiedOne", "exportMdCopied", { n: exportTasks.length }),
+      level: "info",
+    });
+    return true;
+  },
+
+  copyTaskMarkdown(cx, task) {
+    if (!task) return false;
+    const lang = getLang();
+    const md = formatTaskMarkdown(task, { lang });
+    cx.write_to_clipboard(md);
+    notify({ title: tr(lang, "qlCopyMdDone", { id: task.id }), level: "info" });
+    return true;
   },
 };

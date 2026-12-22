@@ -55,6 +55,8 @@ import {
   computeCardMenuWidth,
   computeCardMenuHeight,
   normalizeTags,
+  normalizeSubtasks,
+  normalizeTemplates,
   parseTagsInput,
   parseQuickAddInput,
   isTaskVisibleUnderFilters,
@@ -337,6 +339,15 @@ export default class Kanban extends View {
       this.roleValue = existing?.role ?? installedDefault;
       this.spaceIdValue = existing?.spaceId ?? createDefaults.spaceId;
       this.dependsOn = Array.isArray(existing?.dependsOn) ? [...existing.dependsOn] : [];
+      this.subtasks = normalizeSubtasks(existing?.subtasks);
+      this.subtaskDraft = "";
+      this.subtaskFocused = false;
+      this.templates = normalizeTemplates(p.templates);
+      this.templateNameOpen = false;
+      this.templateNameDraft = "";
+      this.templateNameFocused = false;
+      this.templateBusy = false;
+      this.editorTemplatesScroll = createHorizontalScrollState();
       const initialTags = existing ? normalizeTags(existing.tags) : createDefaults.tags;
       this.tagsList = initialTags;
       this.tagsText = initialTags.join(", ");
@@ -386,6 +397,25 @@ export default class Kanban extends View {
       });
       this.tagsInput.on("focus", (_e, cx) => { this.tagsFocused = true; cx.notify(); });
       this.tagsInput.on("blur", (_e, cx) => { this.tagsFocused = false; cx.notify(); });
+
+      this.subtaskInput = InputState.new({ value: "", placeholder: tr(lang, "subtaskPlaceholder") });
+      this.subtaskInput.on("change", (_e, cx) => {
+        this.subtaskDraft = this.subtaskInput.value();
+        cx.notify();
+      });
+      this.subtaskInput.on("submit", (_e, cx) => this.addEditorSubtask(cx));
+      this.subtaskInput.on("focus", (_e, cx) => { this.subtaskFocused = true; cx.notify(); });
+      this.subtaskInput.on("blur", (_e, cx) => { this.subtaskFocused = false; cx.notify(); });
+
+      this.templateNameInput = InputState.new({ value: "", placeholder: tr(lang, "templateNamePlaceholder") });
+      this.templateNameInput.on("change", (_e, cx) => {
+        this.templateNameDraft = this.templateNameInput.value();
+        this.error = "";
+        cx.notify();
+      });
+      this.templateNameInput.on("submit", (_e, cx) => this.saveEditorAsTemplate(cx));
+      this.templateNameInput.on("focus", (_e, cx) => { this.templateNameFocused = true; cx.notify(); });
+      this.templateNameInput.on("blur", (_e, cx) => { this.templateNameFocused = false; cx.notify(); });
 
       this.handle = cx.focus_handle();
       this.titleInput.focus();
@@ -594,6 +624,7 @@ export default class Kanban extends View {
           else if (cmd === "shortcuts") this.openShortcutsOverlay();
           else if (cmd === "select_mode") this.toggleSelectMode(cx);
           else if (cmd === "archive") this.openArchive();
+          else if (cmd === "export_markdown") this.exportCurrentBoardMarkdown(cx);
           else if (cmd === "undo") {
             if (this.undoStack.length > 0) this.undoLastChange(cx);
             else notify({ title: tr(getLang(), "undoEmptyTitle"), body: tr(getLang(), "undoEmptyBody"), level: "info" });
@@ -685,10 +716,11 @@ export default class Kanban extends View {
     disposeSpringScrollState(this.unlinkedAgentsScroll);
     disposeSpringScrollState(this.batchTagScroll);
     disposeSpringScrollState(this.batchActionsScroll);
+    disposeSpringScrollState(this.editorTemplatesScroll);
     this.quickAddOpen = false;
     this.quickAddFocused = false;
     this.quickAddSaving = false;
-    for (const ref of ["quickAddInputs", "batchTagInputs", "searchInputs", "aiInputs", "titleInput", "descInput", "tagsInput", "handoffInput", "archiveSearchInput", "renameInput"]) {
+    for (const ref of ["quickAddInputs", "batchTagInputs", "searchInputs", "aiInputs", "titleInput", "descInput", "tagsInput", "subtaskInput", "templateNameInput", "handoffInput", "archiveSearchInput", "renameInput"]) {
       const holder = this[ref];
       if (!holder) continue;
       const list =
@@ -1364,6 +1396,7 @@ export default class Kanban extends View {
         initialPriority: typeof extra?.initialPriority === "string" ? extra.initialPriority : "",
         allTasks: Array.isArray(allTasks) ? allTasks : this.store.tasks,
         executors: this.executors,
+        templates: this.store?.templates ?? [],
       },
     });
   }
@@ -1383,7 +1416,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 460,
-      height: 710,
+      height: 736,
       props: { role: "shortcuts" },
     });
   }
