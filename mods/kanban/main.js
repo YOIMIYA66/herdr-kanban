@@ -1310,7 +1310,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 540,
-      height: task ? 664 : 636,
+      height: task ? 696 : 668,
       props: {
         role: "editor",
         task,

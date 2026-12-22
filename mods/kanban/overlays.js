@@ -489,17 +489,17 @@ export function renderArchive(view, t, cx) {
     .child(
       h_flex()
         .flex_none()
-        .h(34)
-        .px(10)
-        .gap(6)
+        .h(38)
+        .px(12)
+        .gap(7)
         .items_center()
-        .rounded(9)
+        .rounded(10)
         .border(1)
         .border_color(view.archiveSearchFocused ? m.accentFocusRing : m.inputBorder)
         .bg(m.wellBg)
         .child(
           svg("mods/workspace-chrome/search.svg")
-            .size(12)
+            .size(12.5)
             .text_color(view.archiveSearchFocused || Boolean(view.archiveQuery.trim()) ? t.accent : t.dim)
             .flex_none(),
         )
@@ -507,7 +507,7 @@ export function renderArchive(view, t, cx) {
           div()
             .flex_1()
             .min_w(0)
-            .child(Input.new(view.archiveSearchInput).h(24).text_size(12).text_color(t.foreground)),
+            .child(Input.new(view.archiveSearchInput).h(24).text_size(12.5).text_color(t.foreground)),
         )
         .when(Boolean(view.archiveQuery.trim()) && archived.length > 0, (el) =>
           el.child(
@@ -694,8 +694,8 @@ export function renderHandoff(view, t, cx) {
         .child(
           sheetTextField(t, "kb-handoff-note", view.handoffInput, {
             focused: view.handoffFocused,
-            h: 34,
-            textSize: 12,
+            h: 38,
+            textSize: 12.5,
           }),
         ),
         { gutter: 12 },

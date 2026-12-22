@@ -762,7 +762,7 @@ export function sheetSectionLabel(t, text, hint = "", opts = {}) {
 
 export function sheetTextField(t, id, inputState, opts = {}) {
   const m = surfaceOf(t);
-  const { focused = false, h = 36, px = 11, textSize = 12.5 } = opts;
+  const { focused = false, h = 38, px = 12, radius = 10, textSize = 12.5 } = opts;
   return h_flex()
     .id(id)
     .flex_none()
@@ -770,7 +770,7 @@ export function sheetTextField(t, id, inputState, opts = {}) {
     .h(h)
     .px(px)
     .items_center()
-    .rounded(9)
+    .rounded(radius)
     .bg(m.wellBg)
     .border(1)
     .border_color(focused ? m.accentFocusRing : m.inputBorder)

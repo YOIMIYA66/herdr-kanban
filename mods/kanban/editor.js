@@ -79,8 +79,8 @@ export function renderEditor(view, t, cx) {
         .child(
           sheetTextField(t, "ed-title-field", view.titleInput, {
             focused: view.titleFocused,
-            h: 36,
-            textSize: 12.5,
+            h: 40,
+            textSize: 13,
           }),
         )
         .child(
@@ -125,14 +125,14 @@ export function renderEditor(view, t, cx) {
           Textarea.new(view.descInput)
             .flex_none()
             .w_full()
-            .h(78)
-            .px(11)
-            .py(9)
-            .rounded(9)
+            .h(84)
+            .px(12)
+            .py(10)
+            .rounded(10)
             .border(1)
             .border_color(view.descFocused ? m.accentFocusRing : m.inputBorder)
             .bg(m.wellBg)
-            .text_size(12)
+            .text_size(12.5)
             .text_color(t.foreground),
         )
         .when(Boolean(view.editingId), (el) =>
@@ -220,8 +220,8 @@ export function renderEditor(view, t, cx) {
         .child(
           sheetTextField(t, "ed-tags-field", view.tagsInput, {
             focused: view.tagsFocused,
-            h: 34,
-            textSize: 12,
+            h: 38,
+            textSize: 12.5,
           }),
         )
         .when(activeTags.length > 0, (el) =>
@@ -534,14 +534,14 @@ export function renderAiPlanner(view, t, cx) {
           Textarea.new(typeof view.activeAiInput === "function" ? view.activeAiInput() : view.aiInput)
             .flex_none()
             .w_full()
-            .h(108)
-            .px(11)
-            .py(9)
-            .rounded(9)
+            .h(112)
+            .px(12)
+            .py(10)
+            .rounded(10)
             .border(1)
             .border_color(view.aiFocused ? m.accentFocusRing : m.inputBorder)
             .bg(m.wellBg)
-            .text_size(12)
+            .text_size(12.5)
             .text_color(t.foreground),
         )
         .child(sheetSectionLabel(t, tr(lang, "aiFieldAgent")))

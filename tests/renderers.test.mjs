@@ -950,10 +950,10 @@ test("renderCardMenu balances shortcut hints and crimson confirm state while ren
     };
     renderEditor(edView, t, createMockCx());
     assert.equal(recorded.get("ed-title-field")?.flex_none, true);
-    assert.equal(recorded.get("ed-title-field")?.h, 36);
+    assert.equal(recorded.get("ed-title-field")?.h, 40);
     assert.equal(recorded.get("ed-title-field")?.items_center, true);
     assert.equal(recorded.get("ed-tags-field")?.flex_none, true);
-    assert.equal(recorded.get("ed-tags-field")?.h, 34);
+    assert.equal(recorded.get("ed-tags-field")?.h, 38);
     assert.equal(recorded.get("ed-tags-field")?.items_center, true);
   } finally {
     hooks.deregister();
