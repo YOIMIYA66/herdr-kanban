@@ -19,13 +19,20 @@ import {
   batchArchiveTasks,
   batchDeleteTasks,
 } from "./store.js";
-import { REV_KEY, FOCUS_SEARCH_KEY, getLang, closeLinkedTerminal, mutateStore } from "./ui.js";
+import { REV_KEY, FOCUS_SEARCH_KEY, getLang, closeLinkedTerminals, mutateStore } from "./ui.js";
 
 export const batchMethods = {
   resetBatchDeleteConfirm() {
     try { this.confirmBatchDeleteTimer?.cancel?.(); } catch {}
     this.confirmBatchDeleteTimer = null;
     this.confirmBatchDelete = false;
+  },
+
+  syncEmptySelectionState() {
+    if (this.selectedIds?.size === 0) {
+      this.batchTagOpen = false;
+      this.batchTagFocused = false;
+    }
   },
 
   activeBatchTagInput() {
@@ -92,6 +99,7 @@ export const batchMethods = {
       this.selectionAnchorId = list[0].id;
       this.selectionAnchorCol = list[0].column;
     }
+    this.syncEmptySelectionState();
     cx?.notify?.();
   },
 
@@ -128,6 +136,7 @@ export const batchMethods = {
       for (const id of rangeIds) this.selectedIds.add(id);
       this.selectedTaskId = task.id;
       if (this.selectedIds.size > 0) this.selectMode = true;
+      this.syncEmptySelectionState();
       cx?.notify?.();
       return;
     }
@@ -137,6 +146,7 @@ export const batchMethods = {
     this.selectionAnchorCol = task.column;
     this.selectedTaskId = task.id;
     if (this.selectedIds.size > 0) this.selectMode = true;
+    this.syncEmptySelectionState();
     cx?.notify?.();
   },
 
@@ -151,6 +161,7 @@ export const batchMethods = {
       this.selectMode = true;
       for (const id of visibleIds) this.selectedIds.add(id);
     }
+    this.syncEmptySelectionState();
     cx?.notify?.();
   },
 
@@ -386,9 +397,7 @@ export const batchMethods = {
         if (updated && result.changed) {
           this.clearMultiSelection();
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
-          for (const task of result.archivedTasks) {
-            try { closeLinkedTerminal(task); } catch {}
-          }
+          try { closeLinkedTerminals(result.archivedTasks); } catch {}
           notify({
             title: tr(lang, "batchArchivedTitle"),
             body: trCount(lang, result.count, "batchArchivedBodyOne", "batchArchivedBody", { count: result.count }),
@@ -435,9 +444,7 @@ export const batchMethods = {
         if (updated && result.changed) {
           this.clearMultiSelection();
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
-          for (const task of result.removedTasks) {
-            try { closeLinkedTerminal(task); } catch {}
-          }
+          try { closeLinkedTerminals(result.removedTasks); } catch {}
           notify({
             title: tr(lang, "batchDeletedTitle"),
             body: trCount(lang, result.count, "batchDeletedBodyOne", "batchDeletedBody", { count: result.count }),

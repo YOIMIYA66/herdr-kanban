@@ -236,8 +236,19 @@ export function normalizeTask(raw) {
 
 export function normalizeStore(parsed) {
   if (!parsed || typeof parsed !== "object") return emptyStore();
-  const tasks = Array.isArray(parsed.tasks) ? parsed.tasks.map(normalizeTask).filter(Boolean) : [];
-  const archived = Array.isArray(parsed.archived) ? parsed.archived.map(normalizeTask).filter(Boolean) : [];
+  const seenIds = new Set();
+  const normalizeList = (rawList) => {
+    const result = [];
+    for (const raw of Array.isArray(rawList) ? rawList : []) {
+      const task = normalizeTask(raw);
+      if (!task || seenIds.has(task.id)) continue;
+      seenIds.add(task.id);
+      result.push(task);
+    }
+    return result;
+  };
+  const tasks = normalizeList(parsed.tasks);
+  const archived = normalizeList(parsed.archived);
   let maxNum = 0;
   for (const t of [...tasks, ...archived]) {
     const m = /^T-(\d+)$/.exec(t.id);
@@ -499,10 +510,33 @@ export function computeCardMenuHeight({ task, live } = {}) {
 }
 
 export function orderEligibleDependencies(tasks, editingId, selectedIds = []) {
+  const list = Array.isArray(tasks) ? tasks : [];
   const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const candidates = (Array.isArray(tasks) ? tasks : []).filter(
-    (other) => other && other.id !== editingId && !wouldCycle(tasks, editingId, other.id),
-  );
+  const forbidden = new Set();
+  if (editingId) {
+    const dependentsByDep = new Map();
+    for (const task of list) {
+      if (!task) continue;
+      for (const depId of task.dependsOn ?? []) {
+        let dependents = dependentsByDep.get(depId);
+        if (!dependents) {
+          dependents = [];
+          dependentsByDep.set(depId, dependents);
+        }
+        dependents.push(task.id);
+      }
+    }
+    forbidden.add(editingId);
+    const queue = [editingId];
+    for (let i = 0; i < queue.length; i += 1) {
+      for (const dependentId of dependentsByDep.get(queue[i]) ?? []) {
+        if (forbidden.has(dependentId)) continue;
+        forbidden.add(dependentId);
+        queue.push(dependentId);
+      }
+    }
+  }
+  const candidates = list.filter((other) => other && other.id !== editingId && !forbidden.has(other.id));
   return [
     ...candidates.filter((task) => selected.has(task.id)),
     ...candidates.filter((task) => !selected.has(task.id)),
@@ -571,7 +605,7 @@ export function duplicateTaskInStore(data, sourceTaskId, now = Date.now()) {
   return copy;
 }
 
-export function moveOrReorderTask(data, taskId, targetCol, beforeTaskId = null, now = Date.now()) {
+export function moveOrReorderTask(data, taskId, targetCol, beforeTaskId = null, now = Date.now(), options = null) {
   const check = canMoveTask(data.tasks, taskId, targetCol);
   if (!check.ok) return { changed: false, blocked: check.unmet };
 
@@ -581,7 +615,27 @@ export function moveOrReorderTask(data, taskId, targetCol, beforeTaskId = null, 
 
   const item = data.tasks[fromIdx];
   const sameCol = item.column === targetCol;
-  if (sameCol && !beforeTaskId) return { changed: false, blocked: [] };
+  if (sameCol) {
+    if (beforeTaskId) {
+      const colIds = data.tasks.filter((t) => t.column === targetCol).map((t) => t.id);
+      const itemIdx = colIds.indexOf(taskId);
+      const targetIdx = colIds.indexOf(beforeTaskId);
+      if (itemIdx !== -1 && targetIdx !== -1 && itemIdx === targetIdx - 1) {
+        return { changed: false, blocked: [] };
+      }
+    } else {
+      if (options?.appendToEnd !== true) return { changed: false, blocked: [] };
+      let lastInCol = null;
+      for (const t of data.tasks) {
+        if (t.column === targetCol) lastInCol = t;
+      }
+      if (lastInCol === item) return { changed: false, blocked: [] };
+      data.tasks.splice(fromIdx, 1);
+      item.updatedAt = now;
+      data.tasks.push(item);
+      return { changed: true, blocked: [] };
+    }
+  }
 
   data.tasks.splice(fromIdx, 1);
   item.column = targetCol;
@@ -1023,15 +1077,31 @@ export function archiveDoneTasks(data, now = Date.now()) {
   return doneList.length;
 }
 
-function sliceGraphemes(text, maxGraphemes, useSegmenter = true) {
-  const clean = String(text ?? "");
+let graphemeSegmenter = null;
+
+function getGraphemeSegmenter() {
+  if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") return null;
+  if (!graphemeSegmenter) {
+    graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  }
+  return graphemeSegmenter;
+}
+
+export function sliceGraphemes(text, maxGraphemes, useSegmenter = true) {
+  const str = String(text ?? "");
   const limit = Math.max(0, Math.floor(Number(maxGraphemes) || 0));
-  if (!clean || limit === 0) return "";
-  const units =
-    useSegmenter && typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-      ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(clean), (seg) => seg.segment)
-      : Array.from(clean);
-  return units.slice(0, limit).join("");
+  if (!str || limit === 0) return "";
+  if (str.length <= limit) return str;
+  const seg = useSegmenter ? getGraphemeSegmenter() : null;
+  if (!seg) return Array.from(str).slice(0, limit).join("");
+  let result = "";
+  let count = 0;
+  for (const { segment } of seg.segment(str)) {
+    result += segment;
+    count += 1;
+    if (count >= limit) break;
+  }
+  return result;
 }
 
 export function buildTabName(task) {
@@ -1913,8 +1983,9 @@ export function formatSpaceMark(name, useSegmenter = true) {
   const trimmed = String(name ?? "").trimStart();
   if (!trimmed) return "?";
   let mark = "";
-  if (useSegmenter && typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
-    mark = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(trimmed)[Symbol.iterator]().next().value?.segment ?? "";
+  const seg = useSegmenter ? getGraphemeSegmenter() : null;
+  if (seg) {
+    mark = seg.segment(trimmed)[Symbol.iterator]().next().value?.segment ?? "";
   } else {
     mark = trimmed.match(LEADING_EMOJI_CLUSTER_RE)?.[0] ?? Array.from(trimmed)[0] ?? "";
   }
@@ -1925,11 +1996,23 @@ export function truncateGraphemes(text, maxGraphemes, useSegmenter = true) {
   const clean = String(text ?? "").replace(/\s+/g, " ").trim();
   const limit = Math.max(1, Math.floor(Number(maxGraphemes) || 1));
   if (!clean) return "";
-  const units =
-    useSegmenter && typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-      ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(clean), (seg) => seg.segment)
-      : Array.from(clean);
-  if (units.length <= limit) return clean;
+  if (clean.length <= limit) return clean;
+  const seg = useSegmenter ? getGraphemeSegmenter() : null;
+  if (!seg) {
+    const units = Array.from(clean);
+    if (units.length <= limit) return clean;
+    return `${units.slice(0, Math.max(1, limit - 1)).join("").trimEnd()}…`;
+  }
+  const units = [];
+  let exceeds = false;
+  for (const { segment } of seg.segment(clean)) {
+    if (units.length >= limit) {
+      exceeds = true;
+      break;
+    }
+    units.push(segment);
+  }
+  if (!exceeds) return clean;
   return `${units.slice(0, Math.max(1, limit - 1)).join("").trimEnd()}…`;
 }
 

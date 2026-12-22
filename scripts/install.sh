@@ -16,8 +16,8 @@ if [ -f "$DST_LAYOUT" ] || [ -d "$DST_MOD" ]; then
   STAMP=$(date +%Y%m%d-%H%M%S)
   BACKUP_DIR="$HERDR_HOME/backups/kanban-$STAMP"
   mkdir -p "$BACKUP_DIR"
-  [ -f "$DST_LAYOUT" ] && cp -f "$DST_LAYOUT" "$BACKUP_DIR/"
-  [ -d "$DST_MOD" ] && cp -R "$DST_MOD" "$BACKUP_DIR/"
+  if [ -f "$DST_LAYOUT" ]; then cp -f "$DST_LAYOUT" "$BACKUP_DIR/"; fi
+  if [ -d "$DST_MOD" ]; then cp -R "$DST_MOD" "$BACKUP_DIR/"; fi
   printf 'Backed up previous kanban files to %s\n' "$BACKUP_DIR"
 fi
 

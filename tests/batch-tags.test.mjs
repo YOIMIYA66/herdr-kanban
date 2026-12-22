@@ -37,6 +37,7 @@ import {
   isTaskVisibleUnderFilters,
   filterArchivedTasks,
 } from "../mods/kanban/store.js";
+import { loadKanbanModule } from "./helpers.mjs";
 
 test("normalizeTags normalizes, strips hashes, collapses whitespace, dedupes case-insensitively, and caps limits", () => {
   assert.equal(MAX_TASK_TAGS, 8);
@@ -1138,4 +1139,213 @@ test("toggleArchiveTagQuery sets, toggles, switches, and ignores invalid tags", 
   assert.equal(toggleArchiveTagQuery("#UI", null), "#UI");
   assert.equal(toggleArchiveTagQuery(null, "docs"), "#docs");
   assert.equal(toggleArchiveTagQuery(undefined, ""), "");
+});
+
+test("batchTagOpen closes automatically when the last selected card is deselected", async () => {
+  const runtimeKey = "__kanbanBatchTagAutoCloseTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const runtime = {
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      notify: () => {},
+    };
+    globalThis[runtimeKey] = runtime;
+    const { TOGGLE_SELECT_TASK_KEY } = await importModule("ui");
+    const cx = { notify: () => {}, timer: { after: () => ({ cancel() {} }) } };
+    const makeBoard = () => {
+      const view = new Kanban();
+      Object.assign(view, {
+        role: "board",
+        disposed: false,
+        loading: false,
+        lastRev: 0,
+        lastBoardFocus: 0,
+        lastOpenFolderReq: 0,
+        lastSelectTaskRev: 0,
+        lastToggleSelectRev: 0,
+        hasLoadedStore: true,
+        lastRecordedRev: 0,
+        lastKnownRaw: null,
+        store: normalizeStore({
+          nextSeq: 3,
+          tasks: [
+            {
+              id: "T-1",
+              title: "One",
+              column: "todo",
+              priority: "medium",
+              role: "shell",
+              dependsOn: [],
+              tags: [],
+              tabName: "",
+              runCount: 0,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            {
+              id: "T-2",
+              title: "Two",
+              column: "todo",
+              priority: "medium",
+              role: "shell",
+              dependsOn: [],
+              tags: [],
+              tabName: "",
+              runCount: 0,
+              createdAt: 2,
+              updatedAt: 2,
+            },
+          ],
+          archived: [],
+        }),
+        undoStack: [],
+        redoStack: [],
+        undoBanner: null,
+        undoBannerTimer: null,
+        selectedIds: new Set(),
+        selectMode: false,
+        selectionAnchorId: null,
+        selectionAnchorCol: null,
+        selectedTaskId: null,
+        batchTagOpen: false,
+        batchTagFocused: false,
+        confirmBatchDelete: false,
+        confirmBatchDeleteTimer: null,
+        boardHandle: { focus: () => {} },
+      });
+      return view;
+    };
+
+    // toggleCardSelection keeps batch tag mode open while selection remains, then closes on the last removal.
+    const cardView = makeBoard();
+    cardView.selectedIds = new Set(["T-1", "T-2"]);
+    cardView.batchTagOpen = true;
+    cardView.batchTagFocused = true;
+    cardView.toggleCardSelection(cx, cardView.store.tasks[0], cardView.store.tasks, false);
+    assert.equal(cardView.batchTagOpen, true);
+    assert.equal(cardView.batchTagFocused, true);
+    cardView.toggleCardSelection(cx, cardView.store.tasks[1], cardView.store.tasks, false);
+    assert.equal(cardView.selectedIds.size, 0);
+    assert.equal(cardView.batchTagOpen, false);
+    assert.equal(cardView.batchTagFocused, false);
+
+    // toggleColumnSelection deselecting the whole column closes batch tag mode.
+    const colView = makeBoard();
+    colView.selectedIds = new Set(["T-1", "T-2"]);
+    colView.batchTagOpen = true;
+    colView.batchTagFocused = true;
+    colView.toggleColumnSelection(cx, colView.store.tasks);
+    assert.equal(colView.selectedIds.size, 0);
+    assert.equal(colView.batchTagOpen, false);
+    assert.equal(colView.batchTagFocused, false);
+
+    // selectAllVisible clearing the selection closes batch tag mode.
+    const allView = makeBoard();
+    allView.selectedIds = new Set(["T-1"]);
+    allView.batchTagOpen = true;
+    allView.batchTagFocused = true;
+    allView.selectAllVisible(cx, [allView.store.tasks[0]]);
+    assert.equal(allView.selectedIds.size, 0);
+    assert.equal(allView.batchTagOpen, false);
+    assert.equal(allView.batchTagFocused, false);
+
+    // TOGGLE_SELECT_TASK_KEY removal of the last selected card closes batch tag mode.
+    const signalView = makeBoard();
+    signalView.selectedIds = new Set(["T-1"]);
+    signalView.batchTagOpen = true;
+    signalView.batchTagFocused = true;
+    signalView.lastToggleSelectRev = 1;
+    sharedValues[TOGGLE_SELECT_TASK_KEY] = { rev: 2, taskId: "T-1" };
+    signalView.syncIfStale(cx);
+    assert.equal(signalView.selectedIds.size, 0);
+    assert.equal(signalView.batchTagOpen, false);
+    assert.equal(signalView.batchTagFocused, false);
+
+    // Removing one of two selected cards keeps batch tag mode open.
+    const signalKeepView = makeBoard();
+    signalKeepView.selectedIds = new Set(["T-1", "T-2"]);
+    signalKeepView.batchTagOpen = true;
+    signalKeepView.batchTagFocused = true;
+    signalKeepView.lastToggleSelectRev = 2;
+    sharedValues[TOGGLE_SELECT_TASK_KEY] = { rev: 3, taskId: "T-2" };
+    signalKeepView.syncIfStale(cx);
+    assert.equal(signalKeepView.selectedIds.size, 1);
+    assert.equal(signalKeepView.batchTagOpen, true);
+    assert.equal(signalKeepView.batchTagFocused, true);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("applyLoadedStore closes batch tag mode when an external reload empties the selection", async () => {
+  const runtimeKey = "__kanbanBatchTagReloadCloseTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { WELCOME_SEEN_KEY } = await importModule("ui");
+    const sharedValues = { [WELCOME_SEEN_KEY]: true };
+    const runtime = {
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      notify: () => {},
+    };
+    globalThis[runtimeKey] = runtime;
+    const cx = { notify: () => {}, timer: { after: () => ({ cancel() {} }) } };
+    const initial = normalizeStore({
+      nextSeq: 3,
+      tasks: [
+        {
+          id: "T-1",
+          title: "One",
+          column: "todo",
+          priority: "medium",
+          role: "shell",
+          dependsOn: [],
+          tags: [],
+          tabName: "",
+          runCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      archived: [],
+    });
+    const view = new Kanban();
+    Object.assign(view, {
+      role: "board",
+      disposed: false,
+      store: initial,
+      hasLoadedStore: true,
+      lastKnownRaw: null,
+      lastRecordedRev: 0,
+      lastRev: 0,
+      selectedIds: new Set(["T-1"]),
+      selectMode: true,
+      selectionAnchorId: "T-1",
+      selectionAnchorCol: "todo",
+      batchTagOpen: true,
+      batchTagFocused: true,
+      confirmBatchDelete: false,
+      undoStack: [],
+      redoStack: [],
+      undoBanner: null,
+      undoBannerTimer: null,
+    });
+    view.applyLoadedStore(normalizeStore({ nextSeq: 3, tasks: [], archived: [] }), "reloaded-raw", cx, { rev: 1 });
+    assert.equal(view.selectedIds.size, 0);
+    assert.equal(view.batchTagOpen, false);
+    assert.equal(view.batchTagFocused, false);
+    assert.equal(view.selectionAnchorId, null);
+    assert.equal(view.store.tasks.length, 0);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
 });

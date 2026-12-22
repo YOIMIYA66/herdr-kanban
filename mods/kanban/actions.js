@@ -33,6 +33,7 @@ import {
 } from "./store.js";
 import {
   REV_KEY,
+  KNOWN_CACHE_KEY,
   WELCOME_SEEN_KEY,
   SELECT_TASK_KEY,
   getLang,
@@ -43,6 +44,7 @@ import {
   executorLabel,
   isReviewExecutor,
   closeLinkedTerminal,
+  closeLinkedTerminals,
   mutateStore,
 } from "./ui.js";
 
@@ -79,7 +81,7 @@ export const actionMethods = {
           return count > 0;
         }, lang, meta);
         if (updated && count > 0) {
-          for (const t of archivedTasks) closeLinkedTerminal(t);
+          try { closeLinkedTerminals(archivedTasks); } catch {}
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
           notify({
             title: tr(lang, "archivedNoticeTitle"),
@@ -236,7 +238,7 @@ export const actionMethods = {
           return res.count > 0;
         }, lang, meta);
         if (updated && removed.length > 0) {
-          for (const task of removed) closeLinkedTerminal(task);
+          try { closeLinkedTerminals(removed); } catch {}
           this.applyLoadedStore(updated, undefined, cx, { rev: shared(REV_KEY) ?? null, meta });
           notify({ title: trCount(lang, removed.length, "starterClearedNoticeOne", "starterClearedNotice", { count: removed.length }), level: "info" });
           if (!this.disposed) cx.notify();
@@ -247,9 +249,17 @@ export const actionMethods = {
     });
   },
 
-  resolveArgvForTask(task, machine) {
+  resolveArgvForTask(task, machine, execList = null) {
     if (!task.role || task.role === "shell") return { ok: true, argv: null, name: tr(getLang(), "shellName") };
-    const list = this.executors.length > 0 ? this.executors : cachedExecutors(machine);
+    const where = machine ?? "";
+    let list = [];
+    if (Array.isArray(execList) && execList.length > 0) {
+      list = execList;
+    } else {
+      const cached = cachedExecutors(machine);
+      if (cached.length > 0) list = cached;
+      else if ((this.executorsMachine ?? "") === where && Array.isArray(this.executors)) list = this.executors;
+    }
     const hit = list.find((a) => a.key === task.role);
     if (hit && hit.installed && Array.isArray(hit.run) && hit.run.length > 0) {
       return { ok: true, argv: hit.run, name: hit.name };
@@ -299,14 +309,26 @@ export const actionMethods = {
           null;
 
         const machine = targetSpace?.machine ?? null;
-        if (this.executors.length === 0) {
+        const where = machine ?? "";
+        let targetExecs = cachedExecutors(machine);
+        if (targetExecs.length === 0 && (this.executorsMachine ?? "") === where && Array.isArray(this.executors)) {
+          targetExecs = this.executors;
+        }
+        if (targetExecs.length === 0) {
           try {
             const fresh = await knownAgents({ on: machine });
-            if (Array.isArray(fresh)) this.executors = fresh;
+            if (Array.isArray(fresh)) {
+              setShared(KNOWN_CACHE_KEY, { ...(shared(KNOWN_CACHE_KEY) ?? {}), [where]: fresh });
+              targetExecs = fresh;
+              if ((this.executorsMachine ?? "") === where || (this.executors?.length ?? 0) === 0) {
+                this.executors = fresh;
+                this.executorsMachine = where;
+              }
+            }
           } catch {}
         }
 
-        const resolved = this.resolveArgvForTask(task, machine);
+        const resolved = this.resolveArgvForTask(task, machine, targetExecs);
         if (!resolved.ok) {
           notify({
             title: tr(lang, "warnMissingAgentTitle"),
@@ -344,7 +366,7 @@ export const actionMethods = {
             blockedDeps = freshUnmet;
             return false;
           }
-          const freshResolved = this.resolveArgvForTask(item, machine);
+          const freshResolved = this.resolveArgvForTask(item, machine, targetExecs);
           if (!freshResolved.ok) {
             missingAgentName = freshResolved.name;
             return false;
@@ -355,7 +377,7 @@ export const actionMethods = {
           launchPrompt = launchArgv && desc ? `${item.id}: ${item.title}\n\n${desc}` : "";
           const nextCol =
             item.column === "todo"
-              ? isReviewExecutor(item.role, this.executors)
+              ? isReviewExecutor(item.role, targetExecs)
                 ? "in_review"
                 : "in_progress"
               : item.column;
@@ -428,7 +450,12 @@ export const actionMethods = {
     const task = this.handoffTask;
     const lang = getLang();
     const reviewer = this.executors.find(
-      (agent) => agent.key === this.handoffRole && agent.installed && agent.key !== "shell" && Array.isArray(agent.run),
+      (agent) =>
+        agent.key === this.handoffRole &&
+        agent.installed &&
+        agent.key !== "shell" &&
+        Array.isArray(agent.run) &&
+        agent.run.length > 0,
     );
     if (!task || !reviewer) {
       notify({ title: tr(lang, "handoffNoReviewer"), level: "warning" });
@@ -501,11 +528,16 @@ export const actionMethods = {
     }
     const branch = buildWorktreeBranchName(task);
     const tabName = buildTabName(task);
-    const agent = this.executors.find((candidate) => candidate.key === task.role && candidate.installed && Array.isArray(candidate.run));
-    if (task.description?.trim()) {
-      cx.write_to_clipboard(task.description);
-      notify({ title: tr(lang, "worktreePromptCopied"), level: "info" });
-    }
+    const where = targetSpace.machine ?? "";
+    const execList =
+      (this.executorsMachine ?? "") === where ? (this.executors ?? []) : cachedExecutors(targetSpace.machine ?? null);
+    const agent = execList.find(
+      (candidate) =>
+        candidate.key === task.role &&
+        candidate.installed &&
+        Array.isArray(candidate.run) &&
+        candidate.run.length > 0,
+    );
     this.worktreeBusy = true;
     cx.spawn(async (cx) => {
       try {
@@ -522,6 +554,10 @@ export const actionMethods = {
           rev: shared(REV_KEY) ?? null,
           meta: { kind: "worktree", id: task.id },
         });
+        if (task.description?.trim()) {
+          cx.write_to_clipboard(task.description);
+          notify({ title: tr(lang, "worktreePromptCopied"), level: "info" });
+        }
         if (overlayId && !this.disposed) {
           this.skipBoardRefocusOnClose = true;
           closeOverlay(overlayId);
@@ -868,14 +904,21 @@ export const actionMethods = {
     cx.notify();
   },
 
-  readCachedTail(live) {
-    if (!live?.address) return "";
+  readCachedTailLines(live, lines = 6) {
+    if (!live?.address) return null;
+    const count = Math.max(1, Math.floor(Number(lines) || 1));
     const now = Date.now();
     const sig = `${live.status ?? ""}:${live.changedAt ?? ""}`;
-    const hit = this.tailCache?.get(live.address);
-    if (hit && hit.sig === sig && now - hit.at < 500) return hit.text;
-    const text = readTerminalTail(live.address, 1)?.[0] ?? "";
-    this.tailCache?.set(live.address, { sig, at: now, text });
-    return text;
+    const cacheKey = `${live.address}:${count}`;
+    if (!this.tailCache) this.tailCache = new Map();
+    const hit = this.tailCache.get(cacheKey);
+    if (hit && hit.sig === sig && now - hit.at < 500) return hit.lines;
+    const result = readTerminalTail(live.address, count);
+    this.tailCache.set(cacheKey, { sig, at: now, lines: result });
+    return result;
+  },
+
+  readCachedTail(live) {
+    return this.readCachedTailLines(live, 1)?.[0] ?? "";
   },
 };

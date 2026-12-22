@@ -92,7 +92,10 @@ for (const name of listFiles("mods/kanban", ".js")) {
 if (failures.length === hexFailures) console.log("  ok");
 
 step("5/8 Custom monochrome icon SVG hygiene");
-const ICON_SVGS = ["mods/kanban/sparkle.svg", "mods/kanban/chevron-up.svg", "mods/kanban/arrow-down-wide-narrow.svg"];
+const ICON_SVGS = listFiles("mods/kanban", ".svg")
+  .filter((name) => name !== "preview.svg")
+  .map((name) => `mods/kanban/${name}`);
+if (ICON_SVGS.length === 0) fail("no icon SVG files found in mods/kanban");
 const ANY_HEX = /#[0-9a-fA-F]{3,8}/;
 const ROOT_SVG = /^<svg\b[^>]*>[\s\S]*<\/svg>$/;
 const stripProlog = (text) =>

@@ -2069,3 +2069,700 @@ test("dock openNewMenu opens native scrollable kanban new-menu, toggles cleanly,
     delete globalThis[runtimeKey];
   }
 });
+
+test("surfaceOf caches palettes until any theme field including hover/selected/muted/done changes", async () => {
+  const runtimeKey = "__kanbanSurfaceCacheTest";
+  const { importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    globalThis[runtimeKey] = {};
+    const { surfaceOf } = await importModule("ui");
+    const theme = {
+      canvas: "#101418",
+      background: "#101418",
+      chrome: "#161c22",
+      surface: "#1b222a",
+      raised: "#232c36",
+      popover: "#28323d",
+      border: "#33404d",
+      input: "#3a4857",
+      foreground: "#e6edf3",
+      accent: "#3b82f6",
+      blocked: "#ef4444",
+      working: "#f59e0b",
+      ansi1: "#dc2626",
+      solid_foreground: "#ffffff",
+      done: "#22c55e",
+      muted: "#94a3b8",
+      hover: "#2a3440",
+      selected: "#334155",
+    };
+    const p0 = surfaceOf(theme);
+    assert.equal(surfaceOf(theme), p0);
+    assert.equal(surfaceOf({ ...theme }), p0);
+
+    const variants = [
+      ["hover", "#3b4a5c", "rowHover"],
+      ["selected", "#41506a", "rowActive"],
+      ["muted", "#a8b6c8", null],
+      ["done", "#16a34a", "doneTint"],
+    ];
+    let prev = p0;
+    let current = theme;
+    for (const [field, value, paletteKey] of variants) {
+      current = { ...current, [field]: value };
+      const next = surfaceOf(current);
+      assert.notEqual(next, prev, `${field} must invalidate the cached palette`);
+      if (paletteKey) assert.notEqual(next[paletteKey], prev[paletteKey], `${field} must rebuild the palette`);
+      prev = next;
+    }
+    assert.equal(surfaceOf(current), prev);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("matchLiveTask indexed and legacy results agree on precedence, space scoping, and earliest-index ties", async () => {
+  const runtimeKey = "__kanbanLiveTaskIndexTest";
+  const { importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    globalThis[runtimeKey] = {};
+    const ui = await importModule("ui");
+    const spaces = [
+      {
+        id: "s1",
+        tabs: [
+          { id: "s1-prefix", name: "T-1 Tail", status: "idle", working_since: 10, changed_at: 11 },
+          { id: "s1-exact-id", name: "T-1", status: "working" },
+          { id: "s1-exact-name", name: "T-1 Beta", status: "blocked" },
+          { id: "s1-other", name: "T-2 Alpha", status: "idle" },
+        ],
+      },
+      {
+        id: "s2",
+        tabs: [
+          { id: "s2-prefix", name: "T-1 Remote", status: "idle" },
+          { id: "s2-exact-id", name: "T-1", status: "working" },
+        ],
+      },
+    ];
+    const panes = [
+      { tab: "s1-prefix", terminal: "term-p1", status: "idle", program: { name: "shell" } },
+      { tab: "s1-prefix", terminal: "term-p2", status: "working", program: { agent: true, name: "codex" } },
+      { tab: "s1-exact-id", terminal: "term-e1", status: "working", program: { name: "shell" } },
+      { tab: "s2-prefix", terminal: "term-s2", status: "blocked", program: { name: "shell" } },
+    ];
+    const terminals = [
+      { address: "term-p1", status: "idle" },
+      { address: "term-p2", status: "working" },
+      { address: "term-e1", status: "working" },
+      { address: "term-s2", status: "blocked" },
+    ];
+    const termByAddr = new Map(terminals.map((tm) => [tm.address, tm]));
+    const agents = [
+      { tab: "s1-exact-id", tab_name: "T-1", space: "s1", status: "idle", address: "a-id", program: { agent: true }, focused: false, since: 5 },
+      { tab: "s1-exact-name", tab_name: "T-1 Beta", space: "s1", status: "working", address: "a-name", program: { agent: true }, focused: true, since: 7 },
+      { tab: "s2-prefix", tab_name: "T-1 Remote", space: "s2", status: "blocked", address: "a-s2", program: { agent: true }, focused: false },
+    ];
+    const idx = ui.buildLiveTaskIndex(agents, panes, termByAddr, spaces);
+    const check = (task, agentList = agents, spaceList = spaces) => {
+      const ix =
+        agentList === agents && spaceList === spaces
+          ? idx
+          : ui.buildLiveTaskIndex(agentList, panes, termByAddr, spaceList);
+      const legacy = ui.matchLiveTask(task, agentList, panes, termByAddr, spaceList);
+      const indexed = ui.matchLiveTask(task, agentList, panes, termByAddr, spaceList, ix);
+      assert.deepEqual(indexed, legacy);
+      if (!String(task.id).includes(" ")) assert.deepEqual(ui.matchLiveTaskIndexed(task, ix), legacy);
+      return legacy;
+    };
+
+    // Exact tabName later in the agent list loses to the earlier task.id match (original order wins).
+    let live = check({ id: "T-1", tabName: "T-1 Beta", spaceId: "s1" });
+    assert.equal(live.kind, "agent");
+    assert.equal(live.address, "a-id");
+    assert.equal(live.tabId, "s1-exact-id");
+
+    // Space scoping skips earlier s1 agents and resolves the remote s2 prefix agent.
+    live = check({ id: "T-1", tabName: "T-1 Beta", spaceId: "s2" });
+    assert.equal(live.kind, "agent");
+    assert.equal(live.address, "a-s2");
+    assert.equal(live.spaceId, "s2");
+
+    // Agents always win over tabs; unscoped tasks pick the first matching agent.
+    live = check({ id: "T-1", tabName: "T-1 Beta", spaceId: "" });
+    assert.equal(live.kind, "agent");
+    assert.equal(live.address, "a-id");
+
+    // With no agents, unscoped tabs pick the earliest index (prefix tab) and prefer its agent pane as lead.
+    live = check({ id: "T-1", tabName: "T-1 Beta", spaceId: "" }, [], spaces);
+    assert.equal(live.kind, "tab");
+    assert.equal(live.tabId, "s1-prefix");
+    assert.equal(live.tabName, "T-1 Tail");
+    assert.equal(live.address, "term-p2");
+    assert.equal(live.status, "working");
+    assert.equal(live.isAgent, true);
+    assert.equal(live.workingSince, 10);
+    assert.equal(live.changedAt, 11);
+
+    // Space-scoped tab matching ignores s1 tabs in favor of s2.
+    live = check({ id: "T-1", tabName: "T-1 Beta", spaceId: "s2" }, [], spaces);
+    assert.equal(live.kind, "tab");
+    assert.equal(live.tabId, "s2-prefix");
+    assert.equal(live.address, "term-s2");
+    assert.equal(live.status, "blocked");
+
+    // Exact tabName tab match with no panes falls back to the tab status.
+    live = check({ id: "T-2", tabName: "T-2 Alpha", spaceId: "s1" }, [], spaces);
+    assert.equal(live.kind, "tab");
+    assert.equal(live.tabId, "s1-other");
+    assert.equal(live.tabName, "T-2 Alpha");
+    assert.equal(live.address, null);
+    assert.equal(live.status, "idle");
+
+    // Missing live matches return null in both paths.
+    live = check({ id: "T-9", tabName: "T-9 Gone", spaceId: "s1" }, [], spaces);
+    assert.equal(live, null);
+
+    // Task IDs containing spaces fall back to the linear scan even when a liveIndex is supplied.
+    const spacedSpaces = [{ id: "s1", tabs: [{ id: "tab-space", name: "T 1 Tail" }] }];
+    const spacedAgents = [
+      { tab: "tab-space", tab_name: "T 1", space: "s1", status: "working", address: "a-space", program: { agent: true }, focused: false },
+    ];
+    live = check({ id: "T 1", tabName: "", spaceId: "" }, spacedAgents, spacedSpaces);
+    assert.equal(live.kind, "agent");
+    assert.equal(live.address, "a-space");
+
+    // tabStatusOf matches its legacy signature when given the pre-indexed panes map.
+    const tab = spaces[0].tabs[0];
+    assert.deepEqual(
+      ui.tabStatusOf(tab, panes, termByAddr, idx.panesByTabId),
+      ui.tabStatusOf(tab, panes, termByAddr),
+    );
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("closeLinkedTerminals replaces fully closed spaces once and survives per-tab close failures", async () => {
+  const runtimeKey = "__kanbanCloseLinkedTerminalsTest";
+  const { importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    let spaceList = [];
+    let paneList = [];
+    let agentList = [];
+    let terminalList = [];
+    let runCalls = [];
+    let closeErrorOn = new Set();
+    const runtime = {
+      spaces: () => spaceList,
+      panes: () => paneList,
+      agents: () => agentList,
+      terminals: () => terminalList,
+      run: (cmd, args) => {
+        if (cmd === "tab.close" && closeErrorOn.has(args.id)) throw new Error("close failed");
+        runCalls.push({ cmd, args });
+      },
+    };
+    globalThis[runtimeKey] = runtime;
+    const ui = await importModule("ui");
+    spaceList = [{ id: "s1", tabs: [{ id: "tab-1", name: "T-1 One" }, { id: "tab-2", name: "T-2 Two" }] }];
+    paneList = [{ tab: "tab-1", terminal: "term-1" }, { tab: "tab-2", terminal: "term-2" }];
+    terminalList = [{ address: "term-1", status: "idle" }, { address: "term-2", status: "idle" }];
+    const tasks = [
+      { id: "T-1", tabName: "T-1 One", spaceId: "s1" },
+      { id: "T-2", tabName: "T-2 Two", spaceId: "s1" },
+    ];
+
+    // Closing every tab of a 2-tab space spawns exactly one replacement before closing both.
+    runCalls = [];
+    let closed = ui.closeLinkedTerminals(tasks);
+    assert.equal(closed, 2);
+    assert.deepEqual(runCalls.map((c) => c.cmd), ["tab.new", "tab.close", "tab.close"]);
+    assert.deepEqual(runCalls[0].args, { space: "s1", focus: true });
+    assert.deepEqual(runCalls.slice(1).map((c) => c.args), [
+      { id: "tab-1", confirmed: true },
+      { id: "tab-2", confirmed: true },
+    ]);
+
+    // Closing one of two tabs does not spawn a replacement.
+    runCalls = [];
+    closed = ui.closeLinkedTerminals([tasks[0]]);
+    assert.equal(closed, 1);
+    assert.deepEqual(runCalls.map((c) => c.cmd), ["tab.close"]);
+    assert.deepEqual(runCalls[0].args, { id: "tab-1", confirmed: true });
+
+    // A throwing close on the first tab still closes the remaining unique tab.
+    runCalls = [];
+    closeErrorOn = new Set(["tab-1"]);
+    closed = ui.closeLinkedTerminals(tasks);
+    assert.equal(closed, 1);
+    assert.equal(runCalls.filter((c) => c.cmd === "tab.new").length, 1);
+    assert.equal(runCalls.filter((c) => c.cmd === "tab.close").length, 1);
+    assert.deepEqual(runCalls.find((c) => c.cmd === "tab.close").args, { id: "tab-2", confirmed: true });
+    closeErrorOn = new Set();
+
+    // A single-tab space gets a replacement before its only tab closes; boolean wrapper delegates.
+    spaceList = [{ id: "s2", tabs: [{ id: "tab-only", name: "T-3 Only" }] }];
+    paneList = [{ tab: "tab-only", terminal: "term-3" }];
+    terminalList = [{ address: "term-3", status: "idle" }];
+    runCalls = [];
+    const onlyTask = { id: "T-3", tabName: "T-3 Only", spaceId: "s2" };
+    assert.equal(ui.closeLinkedTerminal(onlyTask), true);
+    assert.deepEqual(runCalls.map((c) => c.cmd), ["tab.new", "tab.close"]);
+    assert.equal(runCalls[1].args.id, "tab-only");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("mutateStore retries stale CAS writes, fails after three attempts, and refuses corrupt stores", async () => {
+  const runtimeKey = "__kanbanMutateStoreCasTest";
+  const { importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const notices = [];
+    const baseTask = {
+      id: "T-1",
+      title: "One",
+      description: "",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "",
+      spaceName: "",
+      folder: "",
+      dependsOn: [],
+      tags: [],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const externalTask = { ...baseTask, id: "T-2", title: "External", createdAt: 2, updatedAt: 2 };
+    const makeRaw = (tasks, nextSeq = tasks.length + 1) =>
+      `${JSON.stringify(normalizeStore({ version: 2, nextSeq, tasks, archived: [] }), null, 2)}\n`;
+    let storedRaw = makeRaw([baseTask]);
+    let writeCalls = 0;
+    let mutatorCalls = 0;
+    let rejectWrites = false;
+    let conflictOnce = true;
+    const runtime = {
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      notify: (msg) => notices.push(msg),
+      readTextFile: async () => storedRaw,
+      writeTextFile: async (_path, text, expectedRaw) => {
+        writeCalls += 1;
+        if (rejectWrites) throw new Error("always stale");
+        if (expectedRaw !== storedRaw) throw new Error("stale expected raw");
+        if (conflictOnce) {
+          conflictOnce = false;
+          storedRaw = makeRaw([baseTask, externalTask], 3);
+          throw new Error("concurrent write");
+        }
+        storedRaw = text;
+      },
+    };
+    globalThis[runtimeKey] = runtime;
+    const { mutateStore } = await importModule("ui");
+    const { tr } = await importModule("i18n");
+
+    const updated = await mutateStore((data) => {
+      mutatorCalls += 1;
+      data.tasks.find((t) => t.id === "T-1").title = "Renamed";
+      return true;
+    }, "en", { kind: "edit", id: "T-1" });
+    assert.ok(updated);
+    assert.equal(writeCalls, 2);
+    assert.equal(mutatorCalls, 2);
+    const parsed = JSON.parse(storedRaw);
+    assert.deepEqual(parsed.tasks.map((t) => t.id), ["T-1", "T-2"]);
+    assert.equal(parsed.tasks.find((t) => t.id === "T-1").title, "Renamed");
+    assert.equal(sharedValues["kanban.lastMutation"]?.id, "T-1");
+
+    // Three consecutive write failures notify once and return null.
+    writeCalls = 0;
+    mutatorCalls = 0;
+    notices.length = 0;
+    rejectWrites = true;
+    storedRaw = makeRaw([baseTask]);
+    const failed = await mutateStore((data) => {
+      mutatorCalls += 1;
+      data.tasks[0].title = "Lost";
+      return true;
+    }, "en", { kind: "edit", id: "T-1" });
+    assert.equal(failed, null);
+    assert.equal(writeCalls, 3);
+    assert.equal(mutatorCalls, 3);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].level, "error");
+    assert.equal(notices[0].title, tr("en", "errSaveTitle"));
+    assert.equal(notices[0].body, tr("en", "errSaveBody"));
+    assert.equal(JSON.parse(storedRaw).tasks[0].title, "One");
+
+    // Corrupt JSON refuses to mutate or overwrite and reports the corrupt error.
+    notices.length = 0;
+    writeCalls = 0;
+    mutatorCalls = 0;
+    rejectWrites = false;
+    storedRaw = "{not valid json";
+    const corruptResult = await mutateStore((data) => {
+      mutatorCalls += 1;
+      data.tasks.push({ ...baseTask, id: "T-3" });
+      return true;
+    }, "en");
+    assert.equal(corruptResult, null);
+    assert.equal(mutatorCalls, 0);
+    assert.equal(writeCalls, 0);
+    assert.equal(storedRaw, "{not valid json");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].title, tr("en", "errCorruptTitle"));
+    assert.equal(notices[0].level, "error");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("load preserves memory on corrupt JSON, notifies once per distinct raw, and honors disposal", async () => {
+  const runtimeKey = "__kanbanLoadCorruptGuardTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const sharedValues = {};
+    const notices = [];
+    let raw = "";
+    let writes = 0;
+    let notifyCalls = 0;
+    let bumpRevOnRead = false;
+    const runtime = {
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      readTextFile: async () => {
+        if (bumpRevOnRead) {
+          bumpRevOnRead = false;
+          sharedValues["kanban.rev"] = (sharedValues["kanban.rev"] ?? 0) + 1;
+        }
+        return raw;
+      },
+      writeTextFile: async (_path, text) => {
+        writes += 1;
+        raw = text;
+      },
+      notify: (msg) => notices.push(msg),
+      setBadge: () => {},
+      setWindowTitle: () => {},
+    };
+    globalThis[runtimeKey] = runtime;
+    const { tr } = await importModule("i18n");
+    const { REV_KEY } = await importModule("ui");
+    const validTask = {
+      id: "T-1",
+      title: "Keep me",
+      description: "",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "",
+      spaceName: "",
+      folder: "",
+      dependsOn: [],
+      tags: [],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const validRaw = `${JSON.stringify(normalizeStore({ version: 2, nextSeq: 2, tasks: [validTask], archived: [] }), null, 2)}\n`;
+    raw = validRaw;
+    sharedValues[REV_KEY] = 0;
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => { notifyCalls += 1; },
+    };
+    const board = new Kanban();
+    Object.assign(board, {
+      role: "board",
+      disposed: false,
+      loading: false,
+      lastRev: 0,
+      lastKnownRaw: validRaw,
+      store: normalizeStore({ version: 2, nextSeq: 2, tasks: [validTask], archived: [] }),
+      hasLoadedStore: true,
+      lastRecordedRev: 0,
+      undoStack: [],
+      redoStack: [],
+      undoBanner: null,
+      undoBannerTimer: null,
+      selectedIds: new Set(),
+      selectMode: false,
+      batchTagOpen: false,
+      batchTagFocused: false,
+      colScrollHandles: {},
+    });
+
+    board.load(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(board.store.tasks[0].title, "Keep me");
+    assert.equal(notices.length, 0);
+    assert.equal(board.loading, false);
+
+    // Corrupt reload keeps the existing in-memory tasks and notifies once for that raw.
+    raw = "{broken one";
+    board.load(cx);
+    await jobs.shift()(cx);
+    assert.equal(board.store.tasks.length, 1);
+    assert.equal(board.store.tasks[0].title, "Keep me");
+    assert.equal(writes, 0);
+    assert.equal(board.lastKnownRaw, "{broken one");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].title, tr("en", "errCorruptTitle"));
+    assert.equal(notices[0].level, "error");
+
+    // Re-reading the same corrupt raw does not spam duplicate notifications.
+    board.load(cx);
+    await jobs.shift()(cx);
+    assert.equal(notices.length, 1);
+
+    // A different corrupt raw notifies again.
+    raw = "{broken two";
+    board.load(cx);
+    await jobs.shift()(cx);
+    assert.equal(notices.length, 2);
+
+    // Disposed views neither notify nor schedule recursive reloads even if shared rev changes.
+    board.close();
+    assert.equal(board.disposed, true);
+    raw = "{broken three";
+    sharedValues[REV_KEY] = 0;
+    bumpRevOnRead = true;
+    const notificationsBefore = notifyCalls;
+    board.load(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(notices.length, 2);
+    assert.equal(notifyCalls, notificationsBefore);
+    assert.equal(jobs.length, 0);
+    assert.equal(board.loading, false);
+    assert.equal(board.store.tasks[0].title, "Keep me");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("runOrFocusTask resolves remote machine executors instead of local ones", async () => {
+  const runtimeKey = "__kanbanMultiMachineRunTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { KNOWN_CACHE_KEY } = await importModule("ui");
+    const sharedValues = {};
+    const runs = [];
+    const notices = [];
+    const knownCalls = [];
+    const localExecutors = [{ key: "claude", name: "Local Claude", installed: true, run: ["local-claude"] }];
+    const remoteExecutors = [
+      { key: "claude", name: "Remote Claude", installed: true, run: ["remote-claude", "--yes"] },
+    ];
+    const baseTask = {
+      id: "T-1",
+      title: "Remote fix",
+      description: "Do remote work",
+      column: "todo",
+      priority: "medium",
+      role: "claude",
+      spaceId: "s-remote",
+      spaceName: "Remote",
+      folder: "/remote",
+      dependsOn: [],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    let raw = JSON.stringify({ version: 2, nextSeq: 2, tasks: [{ ...baseTask }], archived: [] });
+    const runtime = {
+      props: () => ({ lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [
+        { id: "s-remote", name: "Remote", machine: "ssh-box", active: true, folder: "/remote", tabs: [] },
+      ],
+      panes: () => [],
+      layout: () => ({}),
+      run: (cmd, args) => runs.push({ cmd, args }),
+      notify: (msg) => notices.push(msg),
+      closeOverlay: () => {},
+      knownAgents: async (opts) => {
+        knownCalls.push(opts);
+        return opts?.on === "ssh-box" ? remoteExecutors : localExecutors;
+      },
+      readTextFile: async () => raw,
+      writeTextFile: async (_path, text) => { raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+    const jobs = [];
+    const cx = { spawn: (job) => jobs.push(job), notify: () => {} };
+    const view = new Kanban();
+    Object.assign(view, {
+      role: "card-menu",
+      disposed: false,
+      runBusy: false,
+      menuBusy: false,
+      skipBoardRefocusOnClose: false,
+      store: { version: 2, nextSeq: 2, tasks: [], archived: [] },
+      executors: localExecutors,
+      executorsMachine: "",
+    });
+
+    // Machine-scoped resolution never falls back to local executors when the cache is empty.
+    assert.equal(view.resolveArgvForTask(baseTask, "ssh-box").ok, false);
+    assert.deepEqual(view.resolveArgvForTask(baseTask, null).argv, ["local-claude"]);
+
+    view.runOrFocusTask(cx, baseTask, null, []);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(knownCalls.length, 1);
+    assert.equal(knownCalls[0]?.on, "ssh-box");
+    const tabNew = runs.find((entry) => entry.cmd === "tab.new");
+    assert.ok(tabNew);
+    assert.equal(tabNew.args.space, "s-remote");
+    assert.deepEqual(tabNew.args.argv, ["remote-claude", "--yes"]);
+    assert.deepEqual(sharedValues[KNOWN_CACHE_KEY]?.["ssh-box"], remoteExecutors);
+    assert.equal(view.executors, localExecutors);
+    assert.equal(view.executorsMachine, "");
+    assert.deepEqual(view.resolveArgvForTask(baseTask, "ssh-box").argv, ["remote-claude", "--yes"]);
+    const saved = JSON.parse(raw);
+    assert.equal(saved.tasks[0].column, "in_progress");
+    assert.equal(saved.tasks[0].runCount, 1);
+    assert.equal(notices.length, 0);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("launchInWorktree copies the prompt and notifies only after a successful mutation", async () => {
+  const runtimeKey = "__kanbanWorktreePromptOrderTest";
+  const { Kanban, importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { tr } = await importModule("i18n");
+    const sharedValues = {};
+    const notices = [];
+    const overlays = [];
+    let clipboard = "";
+    let raw = "";
+    let writeCalls = 0;
+    const task = {
+      id: "T-1",
+      title: "Fix parser",
+      description: "Inspect the parser",
+      column: "todo",
+      priority: "medium",
+      role: "shell",
+      spaceId: "s1",
+      spaceName: "App",
+      folder: "/work/app",
+      dependsOn: [],
+      tabName: "",
+      runCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const runtime = {
+      props: () => ({ role: "card-menu", lang: "en" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      readTextFile: async () => raw,
+      writeTextFile: async (_path, text) => {
+        writeCalls += 1;
+        raw = text;
+      },
+      spaces: () => [{ id: "s1", name: "App", active: true, folder: "/work/app", tabs: [] }],
+      notify: (msg) => notices.push(msg),
+      openOverlay: (spec) => overlays.push(spec),
+      closeOverlay: () => {},
+      run: () => {},
+    };
+    globalThis[runtimeKey] = runtime;
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      write_to_clipboard: (text) => { clipboard = text; },
+    };
+    const makeView = () => {
+      const view = new Kanban();
+      Object.assign(view, {
+        role: "card-menu",
+        store: { tasks: [] },
+        executors: [],
+        disposed: false,
+        worktreeBusy: false,
+      });
+      return view;
+    };
+
+    // Missing task: no write, clipboard, toast, or overlay.
+    raw = JSON.stringify({ version: 2, nextSeq: 2, tasks: [], archived: [] });
+    makeView().launchInWorktree(cx, task);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(writeCalls, 0);
+    assert.equal(clipboard, "");
+    assert.equal(notices.length, 0);
+    assert.equal(overlays.length, 0);
+
+    // Corrupt store: only the corrupt-store error fires, never the copied-prompt toast.
+    raw = "{corrupt";
+    clipboard = "";
+    notices.length = 0;
+    overlays.length = 0;
+    makeView().launchInWorktree(cx, task);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(clipboard, "");
+    assert.equal(notices.some((notice) => notice.title === tr("en", "worktreePromptCopied")), false);
+    assert.equal(
+      notices.some((notice) => notice.title === tr("en", "errCorruptTitle") && notice.level === "error"),
+      true,
+    );
+    assert.equal(overlays.length, 0);
+    assert.equal(raw, "{corrupt");
+
+    // Successful mutation: prompt is copied, toast fires, and the worktree overlay opens.
+    raw = JSON.stringify({ version: 2, nextSeq: 2, tasks: [task], archived: [] });
+    clipboard = "";
+    notices.length = 0;
+    overlays.length = 0;
+    writeCalls = 0;
+    makeView().launchInWorktree(cx, task);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+    assert.equal(writeCalls, 1);
+    assert.equal(clipboard, "Inspect the parser");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].title, tr("en", "worktreePromptCopied"));
+    assert.equal(notices[0].level, "info");
+    assert.equal(overlays.length, 1);
+    assert.equal(overlays[0].mod, "worktree");
+    assert.equal(JSON.parse(raw).tasks[0].tabName, "T-1 Fix parser");
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});

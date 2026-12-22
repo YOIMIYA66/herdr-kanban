@@ -30,6 +30,7 @@ foreach ($file in @('mod.json', 'main.js', 'actions.js', 'batch.js', 'board.js',
 $herdrCmd = Get-Command 'herdr-app' -ErrorAction SilentlyContinue
 if ($herdrCmd) {
   & $herdrCmd.Source check $dstMod
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 Write-Host ''
