@@ -1075,6 +1075,7 @@ export function renderShortcuts(view, t) {
       rows: [
         { keys: ["↑ ↓ ← →", "h j k l"], labelKey: "shortcutSelectCard" },
         { keys: ["Shift + ← / →"], labelKey: "shortcutMoveCard" },
+        { keys: ["Alt + ↑ / ↓"], labelKey: "shortcutReorderCard" },
         { keys: ["Shift + ↑ / ↓"], labelKey: "shortcutRangeMulti" },
         { keys: ["x"], labelKey: "shortcutToggleMulti" },
         { keys: ["Ctrl/⌘ + A"], labelKey: "shortcutSelectAllVisible" },

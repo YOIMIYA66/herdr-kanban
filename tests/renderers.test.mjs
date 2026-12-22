@@ -1137,7 +1137,10 @@ function createRecordingElementBaseSource(runtimeKey) {
             } else if (prop === "on_drop") {
               state.events.push(["drop", args[0]]);
               if (state.id) rt().__handlers.set("drop:" + state.id, args[0]);
-            } else if (prop === "bg" || prop === "text_color" || prop === "border_color") {
+            } else if (prop === "on_mouse_move") {
+              state.events.push(["mousemove", args[0]]);
+              if (state.id) rt().__handlers.set("mousemove:" + state.id, args[0]);
+            } else if (prop === "bg" || prop === "text_color" || prop === "border_color" || prop === "h" || prop === "opacity") {
               state.styles[prop] = args[0];
             } else if (prop === "spring" || prop === "transition" || prop === "loop" || prop === "spin") {
               state.calls.push(String(prop));
@@ -1677,6 +1680,244 @@ test("renderTerminalsBar groups panes by tab with lead and rank precedence", asy
         (r) => !r.id && r.styles.bg === m.dangerTint && collectRecordTexts(r).includes("Terminals"),
       );
       assert.ok(urgentBadge, "urgent dock badge reflects blocked rank precedence");
+    },
+  );
+});
+
+test("renderBoard restrains same-column end drop to a 2px slot and clears stale drag hover state", async () => {
+  const runtimeKey = "__kanbanBoardSameColEndDropIndicatorTest";
+  const tasks = [
+    { id: "T-1", title: "First", description: "", column: "todo", priority: "medium", role: "shell", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 1, updatedAt: 1 },
+    { id: "T-2", title: "Second", description: "", column: "todo", priority: "medium", role: "shell", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 2, updatedAt: 2 },
+  ];
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      spaces: () => [{ id: "s-1", name: "acme", active: true, folder: "/work", tabs: [] }],
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderBoard } = await importModule("board");
+      const t = createMockTheme();
+      let notifyCount = 0;
+      let stopCount = 0;
+      const cx = {
+        ...createMockCx(),
+        notify: () => {
+          notifyCount += 1;
+        },
+        stop_propagation: () => {
+          stopCount += 1;
+        },
+      };
+      const view = {
+        boardHandle: {},
+        store: { tasks },
+        executors: [],
+        selectedIds: new Set(),
+        selectMode: false,
+        undoStack: [],
+        redoStack: [],
+        undoBanner: null,
+        quickAddOpen: false,
+        batchTagOpen: false,
+        boardRawWidth: 1200,
+        tagBarScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+        unlinkedAgentsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+        dragTaskId: null,
+        dragOriginCol: null,
+        dragOverCol: null,
+        dragOverTaskId: null,
+        syncIfStale: () => {},
+        promoteArmedDrag: () => {},
+        clearDragState: () => {
+          view.dragTaskId = null;
+          view.dragOriginCol = null;
+        },
+        moveTask: () => {},
+      };
+      const renderSlot = () => {
+        runtime.__records.length = 0;
+        renderBoard(view, t, cx);
+        return runtime.__records.find((r) => r.id === "kb-drop-slot-end-todo");
+      };
+
+      // Non-last card over its own column background: restrained 7px slot (2px line) is revealed.
+      view.dragTaskId = "T-1";
+      view.dragOriginCol = "todo";
+      view.dragOverCol = "todo";
+      view.dragOverTaskId = null;
+      let slot = renderSlot();
+      assert.ok(slot, "end drop slot rendered after cards");
+      assert.equal(slot.styles.h, 7);
+      assert.equal(slot.styles.opacity, 1);
+
+      // Hovering any card (including the dragged card itself) hides the end drop slot.
+      view.dragOverTaskId = "T-2";
+      slot = renderSlot();
+      assert.equal(slot.styles.h, 0);
+      assert.equal(slot.styles.opacity, 0);
+      view.dragOverTaskId = "T-1";
+      slot = renderSlot();
+      assert.equal(slot.styles.h, 0);
+      assert.equal(slot.styles.opacity, 0);
+
+      // Dragging the already-last card never reveals the end drop slot.
+      view.dragTaskId = "T-2";
+      view.dragOriginCol = "todo";
+      view.dragOverCol = "todo";
+      view.dragOverTaskId = null;
+      slot = renderSlot();
+      assert.equal(slot.styles.h, 0);
+      assert.equal(slot.styles.opacity, 0);
+
+      // Column mouse move over empty space clears stale card hover state.
+      const colMove = runtime.__handlers.get("mousemove:kb-col-todo");
+      assert.equal(typeof colMove, "function");
+      view.dragTaskId = "T-1";
+      view.dragOriginCol = "todo";
+      view.dragOverCol = "todo";
+      view.dragOverTaskId = "T-2";
+      notifyCount = 0;
+      colMove({ pressed_button: "left" }, cx);
+      assert.equal(view.dragOverCol, "todo");
+      assert.equal(view.dragOverTaskId, null);
+      assert.equal(notifyCount, 1);
+
+      // Card mouse move stops propagation and sets hovered card, notifying only on change.
+      const cardMove = runtime.__handlers.get("mousemove:kb-card-T-2");
+      assert.equal(typeof cardMove, "function");
+      view.dragTaskId = "T-1";
+      view.dragOverCol = null;
+      view.dragOverTaskId = null;
+      notifyCount = 0;
+      stopCount = 0;
+      cardMove({ pressed_button: "left" }, cx);
+      assert.equal(stopCount, 1);
+      assert.equal(view.dragOverCol, "todo");
+      assert.equal(view.dragOverTaskId, "T-2");
+      assert.equal(notifyCount, 1);
+      notifyCount = 0;
+      cardMove({ pressed_button: "left" }, cx);
+      assert.equal(notifyCount, 0);
+
+      // Hovering the dragged card itself still stops propagation and records its id.
+      const draggedCardMove = runtime.__handlers.get("mousemove:kb-card-T-1");
+      assert.equal(typeof draggedCardMove, "function");
+      view.dragTaskId = "T-1";
+      view.dragOverCol = "todo";
+      view.dragOverTaskId = null;
+      notifyCount = 0;
+      stopCount = 0;
+      draggedCardMove({ pressed_button: "left" }, cx);
+      assert.equal(stopCount, 1);
+      assert.equal(view.dragOverCol, "todo");
+      assert.equal(view.dragOverTaskId, "T-1");
+      assert.equal(notifyCount, 1);
+    },
+  );
+});
+
+test("renderShortcuts includes the Alt + Up/Down reorder-card row in EN and ZH", async () => {
+  const runtimeKey = "__kanbanShortcutsReorderRowTest";
+  let lang = "en";
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      props: () => ({ lang, overlay: "ov-shortcuts" }),
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderShortcuts } = await importModule("overlays");
+      const t = createMockTheme();
+      const view = { handle: {} };
+
+      runtime.__records.length = 0;
+      renderShortcuts(view, t);
+      let texts = runtime.__records.flatMap((r) => r.texts);
+      assert.ok(texts.includes("Alt + ↑ / ↓"));
+      assert.ok(texts.includes("Reorder card within column"));
+
+      lang = "zh";
+      runtime.__records.length = 0;
+      renderShortcuts(view, t);
+      texts = runtime.__records.flatMap((r) => r.texts);
+      assert.ok(texts.includes("Alt + ↑ / ↓"));
+      assert.ok(texts.includes("在列内上下调整卡片顺序"));
+    },
+  );
+});
+
+test("renderPaneHeader close button routes through shared planPaneClose", async () => {
+  const runtimeKey = "__kanbanPaneHeaderClosePlanTest";
+  let panesList = [];
+  const space = {
+    id: "s-1",
+    name: "acme",
+    active: true,
+    folder: "/work",
+    tabs: [{ id: "tb-1", name: "shell", active: true }],
+  };
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      spaces: () => [space],
+      panes: () => panesList,
+      props: () => ({ lang: "en", pane: "p-1" }),
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderPaneHeader } = await importModule("chrome");
+      const t = createMockTheme();
+      const runCalls = [];
+      runtime.run = (...args) => runCalls.push(args);
+      const plans = [];
+      let stops = 0;
+      const cx = {
+        ...createMockCx(),
+        stop_propagation: () => {
+          stops += 1;
+        },
+      };
+
+      // Last pane of the space triggers the close_space confirm plan.
+      panesList = [
+        { pane: "p-1", tab: "tb-1", focused: true, terminal: "t-1", cwd: "/work", program: { name: "shell" } },
+      ];
+      const view = {
+        paneHovered: true,
+        requestCloseAction: (plan, opts) => plans.push([plan, opts]),
+      };
+      renderPaneHeader(view, t);
+      const closeClick = runtime.__handlers.get("click:kb-pane-close-p-1");
+      assert.equal(typeof closeClick, "function");
+      closeClick({}, cx);
+      assert.equal(stops, 1);
+      assert.equal(plans.length, 1);
+      assert.equal(plans[0][0].confirm.kind, "close_space");
+      assert.equal(plans[0][0].command.name, "space.close");
+      assert.deepEqual(plans[0][0].command.args, { id: "s-1", confirmed: true });
+      assert.deepEqual(plans[0][1], { skipBoardRefocus: true });
+
+      // Non-busy split pane in the same tab closes directly via pane.close.
+      panesList = [
+        { pane: "p-1", tab: "tb-1", focused: true, terminal: "t-1", cwd: "/work", program: { name: "shell" } },
+        { pane: "p-2", tab: "tb-1", focused: false, terminal: "t-2", cwd: "/work", program: { name: "shell" } },
+      ];
+      plans.length = 0;
+      renderPaneHeader(view, t);
+      const splitClose = runtime.__handlers.get("click:kb-pane-close-p-1");
+      assert.equal(typeof splitClose, "function");
+      splitClose({}, cx);
+      assert.equal(plans.length, 1);
+      assert.equal(plans[0][0].confirm, null);
+      assert.deepEqual(plans[0][0].command, { name: "pane.close", args: { pane: "p-1" } });
+
+      // Without requestCloseAction the resolved command runs directly.
+      const directView = { paneHovered: true };
+      renderPaneHeader(directView, t);
+      const directClose = runtime.__handlers.get("click:kb-pane-close-p-1");
+      assert.equal(typeof directClose, "function");
+      runCalls.length = 0;
+      directClose({}, cx);
+      assert.deepEqual(runCalls, [["pane.close", { pane: "p-1" }]]);
     },
   );
 });

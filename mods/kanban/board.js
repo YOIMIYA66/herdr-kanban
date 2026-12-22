@@ -270,6 +270,14 @@ export function renderBoard(view, t, cx) {
             const isDropTarget = Boolean(
               view.dragTaskId && view.dragOverCol === col.key && view.dragOriginCol !== col.key && !view.dragOverTaskId,
             );
+            const isAppendEndDrop = Boolean(
+              view.dragTaskId &&
+                view.dragOriginCol === col.key &&
+                view.dragOverCol === col.key &&
+                !view.dragOverTaskId &&
+                colAll.length > 1 &&
+                colAll[colAll.length - 1]?.id !== view.dragTaskId,
+            );
             const dragTask = isDropTarget ? byId.get(view.dragTaskId) ?? null : null;
             const dragUnmet =
               isDropTarget && col.key === "in_progress" && dragTask ? unmetDepsOf(dragTask, byId) : [];
@@ -301,7 +309,7 @@ export function renderBoard(view, t, cx) {
                   clearDrag(cx);
                   return;
                 }
-                if (view.dragOverCol !== col.key) {
+                if (view.dragOverCol !== col.key || view.dragOverTaskId !== null) {
                   view.dragOverCol = col.key;
                   view.dragOverTaskId = null;
                   cx.notify();
@@ -776,6 +784,23 @@ export function renderBoard(view, t, cx) {
                             showBlockedPreview,
                           },
                         ),
+                      ),
+                    )
+                    .when(cards.length > 0, (el) =>
+                      el.child(
+                        div()
+                          .id(`kb-drop-slot-end-${col.key}`)
+                          .w_full()
+                          .flex_none()
+                          .overflow_hidden()
+                          .h(isAppendEndDrop ? 7 : 0)
+                          .opacity(isAppendEndDrop ? 1 : 0)
+                          .when(smooth, (slot) =>
+                            slot
+                              .spring("height", { response: 160, damping: 1 })
+                              .spring("opacity", { response: 130, damping: 1 }),
+                          )
+                          .child(div().w_full().h(2).rounded(2).bg(t.accent)),
                       ),
                     ),
                   { gutter: 10, mode: "hover", top: 4, bottom: 4, right: 0, scrollHandle: view.colScrollHandles?.[col.key] ?? null },
