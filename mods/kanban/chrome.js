@@ -3,11 +3,12 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, props, run, window, settings, keys, closeOverlay, shared, setShared, home, updates } from "herdr";
 import { tr } from "./i18n.js";
 import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, SPACE_PICKER_VIEWPORT_CHROME_OFFSET, SPACE_PICKER_ROW_HEIGHT, SPACE_PICKER_ROW_GAP, computeNewMenuLayout, buildNewMenuChoices, formatHerdrShortcut, normalizeNavKey, NEW_MENU_VIEWPORT_CHROME_OFFSET, NEW_MENU_ROW_HEIGHT, NEW_MENU_ROW_GAP, computeRowRevealScrollY, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, normalizeTags, formatTerminalTabLabel } from "./store.js";
-import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, NEW_MENU_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn, pulseSpringScrollActivity, handleSpringThumbMove, handleSpringThumbUp, renderSpringScrollViewport, renderHorizontalSpringStrip } from "./ui.js";
+import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, NEW_MENU_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn, pulseSpringScrollActivity, handleSpringThumbMove, handleSpringThumbUp, renderSpringScrollViewport, renderHorizontalSpringStrip, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderHeader(view, t, cx) {
   view.syncIfStale(cx);
   const lang = getLang();
+  const m = surfaceOf(t);
   const w = window();
   const allSpaces = spaces();
   const active = allSpaces.find((s) => s.active);
@@ -102,7 +103,7 @@ export function renderHeader(view, t, cx) {
     .gap(headerLayout.gap)
     .items_center()
     .border_b(1)
-    .border_color(t.border)
+    .border_color(m.divider)
     .child(
       h_flex()
         .gap(2.5)
@@ -114,22 +115,22 @@ export function renderHeader(view, t, cx) {
       h_flex()
         .id("kb-space-switcher")
         .h(28)
-        .px(9)
+        .px(9.5)
         .gap(6)
         .max_w(headerLayout.spaceMaxWidth)
         .flex_none()
         .items_center()
-        .rounded(7)
-        .bg(spacePickerOpen ? t.raised : t.surface)
+        .rounded(8)
+        .bg(spacePickerOpen ? m.controlActive : m.controlBg)
         .border(1)
-        .border_color(spacePickerOpen ? t.accent : t.border)
-        .when(spacePickerOpen, (el) => el.shadow_2xs())
+        .border_color(spacePickerOpen ? m.accentRim : m.hairlineFaint)
+        .when(spacePickerOpen, (el) => el.shadow_xs())
         .cursor_pointer()
         .tooltip(active?.name ? `${active.name} — ${tr(lang, "spaceSwitcherTip")}` : tr(lang, "spaceSwitcherTip"))
         .hover((s) =>
-          s.bg(spacePickerOpen ? t.raised : t.hover).border_color(spacePickerOpen ? t.accent : t.muted),
+          s.bg(spacePickerOpen ? m.controlActive : m.controlHover).border_color(spacePickerOpen ? m.accentRim : m.hairlineHover),
         )
-        .active((s) => s.bg(t.selected))
+        .active((s) => s.opacity(0.78))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           view.toggleSpacePicker(e?.bounds ?? null, macInset, zoom);
@@ -217,14 +218,14 @@ export function renderHeader(view, t, cx) {
         .id("kb-search-box")
         .w(headerLayout.searchWidth)
         .h(28)
-        .px(8)
+        .px(8.5)
         .gap(6)
         .flex_none()
         .items_center()
-        .rounded(7)
-        .bg(t.background)
+        .rounded(8)
+        .bg(m.wellBg)
         .border(1)
-        .border_color(view.searchFocused ? t.accent : t.border)
+        .border_color(view.searchFocused ? m.accentFocusRing : m.hairlineFaint)
         .when(smooth, (el) => el.spring("width", { response: 155, damping: 1 }))
         .on_mouse_down("left", stop)
         .on_key_down((e, cx) => {
@@ -337,7 +338,7 @@ export function renderHeader(view, t, cx) {
     )
     .when(Boolean(w?.buttons), (el) =>
       el
-        .child(div().w(1).h(16).mx(1).bg(t.border).flex_none())
+        .child(div().w(1).h(16).mx(1).bg(m.divider).flex_none())
         .child(
           winBtn(
             t,
@@ -383,6 +384,7 @@ export function renderHeader(view, t, cx) {
 
 export function renderSpacePicker(view, t) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const allSpaces = spaces();
   const hasRemoteSpaces = allSpaces.some((s) => Boolean(s.machine));
@@ -413,17 +415,19 @@ export function renderSpacePicker(view, t) {
       .h(height)
       .px(9)
       .gap(8)
-      .rounded(7)
+      .rounded(8)
       .items_center()
       .flex_none()
-      .bg(active && keyFocused ? t.selected : active ? t.raised : keyFocused ? t.hover : t.popover)
+      .when(active && keyFocused, (el) => el.bg(m.rowActive))
+      .when(active && !keyFocused, (el) => el.bg(m.controlBg))
+      .when(!active && keyFocused, (el) => el.bg(m.rowHover))
       .text_size(12.25)
       .when(active, (el) => el.font_medium())
       .text_color(active || keyFocused ? t.foreground : t.muted)
       .cursor_pointer()
       .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
-      .hover((s) => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
-      .active((s) => s.bg(t.selected).opacity(0.85))
+      .hover((s) => s.bg(active ? m.rowActive : m.rowHover).text_color(t.foreground))
+      .active((s) => s.bg(m.rowActive).opacity(0.85))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(() => view.activateSpaceEntry(entry, p.overlay, lang))
       .child(leading)
@@ -458,10 +462,10 @@ export function renderSpacePicker(view, t) {
             .when(openCount > 0, (el) =>
               el.child(
                 div()
-                  .px(5)
+                  .px(5.5)
                   .py(1)
-                  .rounded(5)
-                  .bg(t.chrome)
+                  .rounded(5.5)
+                  .bg(m.chipBg)
                   .text_size(10)
                   .text_color(t.dim)
                   .flex_none()
@@ -564,11 +568,11 @@ export function renderSpacePicker(view, t) {
         .h(cardHeight)
         .top(revealed ? 0 : -5)
         .opacity(revealed ? 1 : 0.15)
-        .rounded(10)
-        .bg(t.popover)
+        .rounded(12)
+        .bg(m.popoverBg)
         .border(1)
-        .border_color(t.border)
-        .shadow_lg()
+        .border_color(m.popoverBorder)
+        .shadow_xl()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .when(smooth, (el) =>
           el
@@ -578,7 +582,7 @@ export function renderSpacePicker(view, t) {
         .child(
           v_flex()
             .size_full()
-            .rounded(9)
+            .rounded(11)
             .overflow_hidden()
             .p(8)
             .gap(2)
@@ -595,7 +599,7 @@ export function renderSpacePicker(view, t) {
                 ),
             )
             .child(scrollArea.element)
-            .child(div().h(1).my(4).mx(6).bg(t.border).flex_none())
+            .child(div().h(1).my(4).mx(6).bg(m.divider).flex_none())
             .child(
               v_flex()
                 .gap(2)
@@ -633,6 +637,7 @@ export function renderSpacePicker(view, t) {
 
 export function renderNewMenu(view, t) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const activeSpace = spaces().find((s) => s.active) ?? null;
   const smooth = isSmoothMotion();
@@ -685,18 +690,18 @@ export function renderNewMenu(view, t) {
       .h(height)
       .px(9)
       .gap(9)
-      .rounded(7)
+      .rounded(8)
       .items_center()
       .flex_none()
-      .bg(focused ? t.hover : t.popover)
+      .when(focused, (el) => el.bg(m.rowHover))
       .text_size(12.25)
       .text_color(!enabled ? t.dim : focused ? t.foreground : t.muted)
       .when(!enabled, (el) => el.opacity(0.55))
       .when(enabled, (el) =>
         el
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .active((s) => s.bg(t.selected).opacity(0.85)),
+          .hover((s) => s.bg(m.rowHover).text_color(t.foreground))
+          .active((s) => s.bg(m.rowActive).opacity(0.85)),
       )
       .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -851,11 +856,11 @@ export function renderNewMenu(view, t) {
         .h(cardHeight)
         .top(revealed ? 0 : placement === "above" ? 5 : -5)
         .opacity(revealed ? 1 : 0.15)
-        .rounded(10)
-        .bg(t.popover)
+        .rounded(12)
+        .bg(m.popoverBg)
         .border(1)
-        .border_color(t.border)
-        .shadow_lg()
+        .border_color(m.popoverBorder)
+        .shadow_xl()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .when(smooth, (el) =>
           el
@@ -865,7 +870,7 @@ export function renderNewMenu(view, t) {
         .child(
           v_flex()
             .size_full()
-            .rounded(9)
+            .rounded(11)
             .overflow_hidden()
             .p(8)
             .gap(2)
@@ -892,7 +897,7 @@ export function renderNewMenu(view, t) {
                 ),
             )
             .child(scrollArea.element)
-            .child(div().h(1).my(5).mx(6).bg(t.border).flex_none())
+            .child(div().h(1).my(5).mx(6).bg(m.divider).flex_none())
             .child(
               v_flex()
                 .gap(2)
@@ -941,6 +946,7 @@ export function renderNewMenu(view, t) {
   // Stacked, closable, collapsible terminal dock bar.
 export function renderTerminalsBar(view, t) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const allSpaces = spaces();
   const active = allSpaces.find((s) => s.active);
   const spaceTabs = active?.tabs ?? [];
@@ -984,14 +990,14 @@ export function renderTerminalsBar(view, t) {
     .child(
       h_flex()
         .h(24)
-        .px(8)
+        .px(8.5)
         .gap(6)
         .flex_none()
         .items_center()
-        .rounded(6)
-        .bg(t.surface)
+        .rounded(7)
+        .bg(urgentStatus === "blocked" ? m.dangerTint : m.controlBg)
         .border(1)
-        .border_color(urgentStatus === "blocked" ? t.blocked : t.border)
+        .border_color(urgentStatus === "blocked" ? m.dangerRim : m.hairlineFaint)
         .child(
           urgentStatus === "working"
             ? svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(750)
@@ -1005,19 +1011,19 @@ export function renderTerminalsBar(view, t) {
         h_flex()
           .id("kb-dock-needs-you")
           .h(24)
-          .px(8)
+          .px(8.5)
           .gap(5)
           .flex_none()
           .items_center()
-          .rounded(6)
-          .bg(t.raised)
+          .rounded(7)
+          .bg(m.dangerTint)
           .border(1)
-          .border_color(t.blocked)
+          .border_color(m.dangerRim)
           .text_size(11)
           .font_medium()
-          .text_color(t.blocked)
+          .text_color(m.danger)
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(m.dangerTintHover))
           .active((s) => s.opacity(0.76))
           .tooltip(tr(lang, "needsYouJumpTip"))
           .on_mouse_down("left", stop)
@@ -1050,20 +1056,24 @@ export function renderTerminalsBar(view, t) {
                 return h_flex()
                   .id(`kb-dock-tab-${tb.id}`)
                   .h(26)
-                  .pl(8)
-                  .pr(4)
+                  .pl(8.5)
+                  .pr(4.5)
                   .gap(6)
                   .max_w(220)
                   .flex_none()
                   .items_center()
-                  .rounded(7)
-                  .border(1)
-                  .border_color(status === "blocked" ? t.blocked : isSelected ? t.accent : t.border)
-                  .bg(isSelected ? t.raised : t.surface)
+                  .rounded(8)
+                  .bg(status === "blocked" ? m.dangerTint : isSelected ? m.thumbBg : m.chipBg)
+                  .when(status === "blocked" || isSelected, (el) =>
+                    el.border(1).border_color(status === "blocked" ? m.dangerRim : m.accentRim),
+                  )
+                  .when(isSelected, (el) => el.shadow_xs())
                   .cursor_pointer()
                   .when(label.length > 20, (el) => el.tooltip(label))
-                  .hover((s) => s.bg(t.hover))
-                  .active((s) => s.bg(t.selected))
+                  .hover((s) =>
+                    s.bg(status === "blocked" ? m.dangerTintHover : isSelected ? m.thumbBg : m.controlHover),
+                  )
+                  .active((s) => s.opacity(0.80))
                   .on_click(() => {
                     view.expandDock();
                     run("tab.select", { id: tb.id });
@@ -1090,10 +1100,10 @@ export function renderTerminalsBar(view, t) {
                       .flex()
                       .items_center()
                       .justify_center()
-                      .rounded(5)
+                      .rounded(6)
                       .text_color(t.dim)
                       .tooltip(tr(lang, "dockCloseTabTip"))
-                      .hover((s) => s.bg(t.surface).text_color(t.blocked))
+                      .hover((s) => s.bg(m.dangerTint).text_color(m.danger))
                       .on_mouse_down("left", stop)
                       .on_click(() => run("tab.close", { id: tb.id }))
                       .child(svg("mods/workspace-chrome/x.svg").size(10)),
@@ -1166,7 +1176,7 @@ export function renderTerminalsBar(view, t) {
             { size: 24, iconSize: 12, active: isCompact, color: isCompact ? t.accent : t.dim },
           ),
         )
-        .child(div().w(1).h(14).mx(2).bg(t.border).flex_none())
+        .child(div().w(1).h(14).mx(2).bg(m.divider).flex_none())
         .child(
           segmented(
             t,
@@ -1203,7 +1213,7 @@ export function renderTerminalsBar(view, t) {
                 },
               },
             ],
-            { h: 24, itemH: 18, radius: 7, thumbRadius: 5, textSize: 10.5 },
+            { h: 24, itemH: 18, radius: 8, thumbRadius: 6, textSize: 10.5 },
           ).tooltip(tr(lang, "workspaceModeTip")),
         ),
     );
@@ -1294,12 +1304,12 @@ export function renderPaneHeader(view, t) {
       el.child(
         h_flex()
           .h(18)
-          .px(6)
+          .px(6.5)
           .gap(5)
           .flex_none()
           .items_center()
-          .rounded(5)
-          .bg(pt.raised)
+          .rounded(6)
+          .bg(withAlpha(pt.blocked, 0.16, pt.raised))
           .text_size(10)
           .font_medium()
           .text_color(pt.blocked)

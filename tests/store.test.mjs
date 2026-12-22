@@ -58,6 +58,9 @@ import {
   applyHorizontalWheelDelta,
   computeRowRevealScrollY,
   countOpenTasksBySpace,
+  withAlpha,
+  mixColors,
+  computeSurfacePalette,
   SPACE_PICKER_MAX_UNSCROLLED_ROWS,
   SPACE_PICKER_ROW_HEIGHT,
   SPACE_PICKER_ROW_GAP,
@@ -1635,4 +1638,83 @@ test("filterTasks and filterArchivedTasks support order-independent multi-token 
     filterArchivedTasks(tasks, "#auth missing-term").map((t) => t.id),
     [],
   );
+});
+
+test("withAlpha and mixColors derive translucent and blended hex colors with safe fallbacks", () => {
+  assert.equal(withAlpha("#ff0000", 0.5), "#ff000080");
+  assert.equal(withAlpha("#0f8", 0), "#00ff8800");
+  assert.equal(withAlpha("#112233cc", 1), "#112233ff");
+  assert.equal(withAlpha("accent", 0.2, "border"), "border");
+  assert.equal(mixColors("#000000", "#ffffff", 0.5), "#808080");
+  assert.equal(mixColors("#102030", "#304050", 0), "#102030");
+  assert.equal(mixColors("#102030", "#304050", 1), "#304050");
+  assert.equal(mixColors("surface", "#ffffff", 0.4, "surface"), "surface");
+});
+
+test("computeSurfacePalette adapts dark and light themes with translucent hairlines and readable danger ink", () => {
+  const darkTheme = {
+    canvas: "#101114",
+    background: "#121316",
+    chrome: "#15171b",
+    surface: "#1b1d22",
+    raised: "#252830",
+    popover: "#1e2026",
+    border: "#2e323c",
+    foreground: "#e6e8ed",
+    muted: "#9ca3af",
+    accent: "#7aa2f7",
+    blocked: "#ef6b73",
+    working: "#e5b567",
+    ansi2: "#7bc88f",
+    solid: "#f3f4f6",
+    solid_foreground: "#111317",
+  };
+  const dark = computeSurfacePalette(darkTheme);
+  assert.equal(dark.isDark, true);
+  assert.equal(dark.danger, "#ef6b73");
+  assert.equal(dark.dangerSolidInk, "#ffffff");
+  assert.match(dark.hairlineFaint, /^#e6e8ed[0-9a-f]{2}$/);
+  assert.match(dark.dangerTint, /^#ef6b73[0-9a-f]{2}$/);
+  assert.match(dark.accentTint, /^#7aa2f7[0-9a-f]{2}$/);
+  assert.notEqual(dark.columnBg, dark.cardBg);
+  assert.notEqual(dark.cardBg, dark.cardHoverBg);
+
+  const lightTheme = {
+    ...darkTheme,
+    canvas: "#eceef2",
+    background: "#ffffff",
+    chrome: "#f3f4f7",
+    surface: "#ffffff",
+    raised: "#eef0f4",
+    popover: "#ffffff",
+    foreground: "#181a1f",
+    accent: "#2563eb",
+    blocked: "#dc2626",
+  };
+  const light = computeSurfacePalette(lightTheme);
+  assert.equal(light.isDark, false);
+  assert.equal(light.cardBg, "#ffffff");
+  assert.equal(light.thumbBg, "#ffffff");
+  assert.equal(light.dangerSolidInk, "#ffffff");
+  assert.match(light.hairline, /^#181a1f[0-9a-f]{2}$/);
+
+  const brightPastelDanger = computeSurfacePalette({ ...darkTheme, blocked: "#ffb4b8" });
+  assert.equal(brightPastelDanger.dangerSolidInk, "#121418");
+
+  const symbolic = computeSurfacePalette({
+    canvas: "canvas",
+    chrome: "chrome",
+    surface: "surface",
+    raised: "raised",
+    popover: "popover",
+    border: "border",
+    foreground: "fg",
+    accent: "accent",
+    blocked: "blocked",
+    working: "working",
+    solid_foreground: "sfg",
+  });
+  assert.equal(symbolic.danger, "blocked");
+  assert.equal(symbolic.dangerSolidInk, "sfg");
+  assert.equal(symbolic.hairline, "border");
 });

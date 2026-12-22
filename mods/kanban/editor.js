@@ -3,10 +3,11 @@ import { h_flex, v_flex, Input, Textarea } from "gpui-base";
 import { agents, spaces, panes, terminals, props, closeOverlay, pickFiles } from "herdr";
 import { tr } from "./i18n.js";
 import { COLUMNS, PRIORITIES, MAX_TASK_TAGS, orderEligibleDependencies, truncateGraphemes, AI_PLAN_MODES, normalizeAiPlanMode, collectTagCounts, toggleTagInList } from "./store.js";
-import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection } from "./ui.js";
+import { getLang, executorLabel, matchLiveTask, segmented, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf } from "./ui.js";
 
 export function renderEditor(view, t, cx) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const allSpaces = spaces();
   const installedAgents = view.executors.filter((a) => a.installed);
@@ -53,7 +54,7 @@ export function renderEditor(view, t, cx) {
     .on_drop((e, cx) => view.attachPathsToEditor(e?.paths ?? [], cx))
     .size_full()
     .p(20)
-    .bg(t.popover)
+    .bg(m.popoverBg)
     .text_color(t.foreground)
     .child(
       h_flex()
@@ -78,10 +79,10 @@ export function renderEditor(view, t, cx) {
           Input.new(view.titleInput)
             .h(34)
             .px(10)
-            .rounded(8)
+            .rounded(9)
             .border_1()
-            .border_color(view.titleFocused ? t.accent : t.input)
-            .bg(t.background)
+            .border_color(view.titleFocused ? m.accentFocusRing : m.hairline)
+            .bg(m.wellBg)
             .text_size(12.5)
             .text_color(t.foreground),
         )
@@ -126,10 +127,10 @@ export function renderEditor(view, t, cx) {
           Textarea.new(view.descInput)
             .h(72)
             .p(8)
-            .rounded(8)
+            .rounded(9)
             .border_1()
-            .border_color(view.descFocused ? t.accent : t.input)
-            .bg(t.background)
+            .border_color(view.descFocused ? m.accentFocusRing : m.hairline)
+            .bg(m.wellBg)
             .text_size(12)
             .text_color(t.foreground),
         )
@@ -196,12 +197,13 @@ export function renderEditor(view, t, cx) {
             .child(
               div()
                 .id("ed-tags-count")
-                .px(6)
+                .px(6.5)
                 .py(1)
-                .rounded(5)
-                .bg(t.background)
-                .border(1)
-                .border_color(atTagLimit ? t.working : activeTags.length > 0 ? t.accent : t.border)
+                .rounded(6)
+                .bg(atTagLimit ? m.warnTint : activeTags.length > 0 ? m.accentTint : m.chipBg)
+                .when(atTagLimit || activeTags.length > 0, (el) =>
+                  el.border(1).border_color(atTagLimit ? m.warnRim : m.accentRim),
+                )
                 .text_size(10)
                 .font_medium()
                 .text_color(atTagLimit ? t.working : activeTags.length > 0 ? t.accent : t.dim)
@@ -213,10 +215,10 @@ export function renderEditor(view, t, cx) {
           Input.new(view.tagsInput)
             .h(32)
             .px(10)
-            .rounded(8)
+            .rounded(9)
             .border_1()
-            .border_color(view.tagsFocused ? t.accent : t.input)
-            .bg(t.background)
+            .border_color(view.tagsFocused ? m.accentFocusRing : m.hairline)
+            .bg(m.wellBg)
             .text_size(12)
             .text_color(t.foreground),
         )
@@ -275,7 +277,6 @@ export function renderEditor(view, t, cx) {
                     maxW: 156,
                     textSize: 10.5,
                     radius: 6,
-                    bg: t.background,
                     tooltip: `#${entry.tag} (${entry.count})`,
                     onClick: (_e, cx) => {
                       if (atTagLimit) return;
@@ -402,7 +403,7 @@ export function renderEditor(view, t, cx) {
         .mt(4)
         .pt(12)
         .border_t(1)
-        .border_color(t.border)
+        .border_color(m.divider)
         .gap(8)
         .items_center()
         .when(Boolean(view.editingId), (el) => {
@@ -422,7 +423,7 @@ export function renderEditor(view, t, cx) {
               view.confirmDelete
                 ? tr(lang, hasLiveTerm ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
                 : tr(lang, "deleteBtn"),
-              "danger",
+              view.confirmDelete ? "dangerSolid" : "danger",
               (_e, cx) => view.deleteEditorTask(cx),
             ),
           );
@@ -443,6 +444,7 @@ export function renderEditor(view, t, cx) {
 
 export function renderAiPlanner(view, t, cx) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const activeSpace = spaces().find((s) => s.active) ?? null;
   const installedAgents = view.executors.filter((a) => a.installed && a.key !== "shell");
@@ -466,7 +468,7 @@ export function renderAiPlanner(view, t, cx) {
     })
     .size_full()
     .p(20)
-    .bg(t.popover)
+    .bg(m.popoverBg)
     .text_color(t.foreground)
     .child(
       h_flex()
@@ -494,13 +496,13 @@ export function renderAiPlanner(view, t, cx) {
             segmented(
               t,
               "kb-ai-mode-seg",
-              AI_PLAN_MODES.map((m) => ({
-                id: `ai-mode-${m}`,
-                label: tr(lang, labelKeys[m]),
-                w: lang === "zh" ? 72 : m === "plan" ? 64 : m === "organize" ? 84 : 92,
-                active: mode === m,
+              AI_PLAN_MODES.map((planMode) => ({
+                id: `ai-mode-${planMode}`,
+                label: tr(lang, labelKeys[planMode]),
+                w: lang === "zh" ? 72 : planMode === "plan" ? 64 : planMode === "organize" ? 84 : 92,
+                active: mode === planMode,
                 onClick: (_e, cx) => {
-                  view.aiMode = m;
+                  view.aiMode = planMode;
                   view.aiError = "";
                   cx.notify();
                 },
@@ -520,10 +522,10 @@ export function renderAiPlanner(view, t, cx) {
           Textarea.new(typeof view.activeAiInput === "function" ? view.activeAiInput() : view.aiInput)
             .h(108)
             .p(8)
-            .rounded(8)
+            .rounded(9)
             .border_1()
-            .border_color(view.aiFocused ? t.accent : t.input)
-            .bg(t.background)
+            .border_color(view.aiFocused ? m.accentFocusRing : m.hairline)
+            .bg(m.wellBg)
             .text_size(12)
             .text_color(t.foreground),
         )
@@ -571,7 +573,7 @@ export function renderAiPlanner(view, t, cx) {
         .mt(4)
         .pt(12)
         .border_t(1)
-        .border_color(t.border)
+        .border_color(m.divider)
         .gap(8)
         .items_center()
         .child(div().flex_1())

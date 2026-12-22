@@ -1769,3 +1769,143 @@ export function computeProgramInkColors(baseTheme, programBg) {
     done: mix(0.66),
   };
 }
+
+function parseHexRgb(color) {
+  if (typeof color !== "string") return null;
+  const raw = color.trim();
+  if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+    return [1, 2, 3].map((i) => Number.parseInt(raw[i] + raw[i], 16));
+  }
+  if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(raw)) {
+    return [1, 3, 5].map((i) => Number.parseInt(raw.slice(i, i + 2), 16));
+  }
+  return null;
+}
+
+function formatHexRgb(rgb, alpha = null) {
+  const clampByte = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  const hexByte = (v) => clampByte(v).toString(16).padStart(2, "0");
+  const base = "#" + rgb.map(hexByte).join("");
+  if (alpha === null || alpha === undefined) return base;
+  return base + hexByte(Math.max(0, Math.min(1, Number(alpha))) * 255);
+}
+
+function relativeLuminance(rgb) {
+  const linear = rgb.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+export function withAlpha(color, alpha, fallback = color) {
+  const rgb = parseHexRgb(color);
+  if (!rgb) return fallback;
+  return formatHexRgb(rgb, alpha);
+}
+
+export function mixColors(colorA, colorB, weightB = 0.5, fallback = colorA) {
+  const rgbA = parseHexRgb(colorA);
+  const rgbB = parseHexRgb(colorB);
+  if (!rgbA || !rgbB) return fallback;
+  const w = Math.max(0, Math.min(1, Number(weightB) || 0));
+  return formatHexRgb(rgbA.map((channel, index) => channel * (1 - w) + rgbB[index] * w));
+}
+
+// Theme-adaptive satin surface, hairline, and iOS tinted semantic material palette.
+export function computeSurfacePalette(t = {}) {
+  const baseBgRgb = parseHexRgb(t.canvas) ?? parseHexRgb(t.background) ?? parseHexRgb(t.chrome);
+  const isDark = baseBgRgb ? relativeLuminance(baseBgRgb) < 0.38 : true;
+  const danger = t.blocked || t.ansi1 || t.working;
+  const accent = t.accent || t.foreground;
+  const warn = t.working || t.accent;
+  const done = t.ansi2 || t.done || t.accent;
+
+  const dangerRgb = parseHexRgb(danger);
+  const dangerSolidInk = dangerRgb
+    ? formatHexRgb(relativeLuminance(dangerRgb) > 0.42 ? [18, 20, 24] : [255, 255, 255])
+    : (t.solid_foreground ?? t.foreground);
+
+  const columnBg = isDark
+    ? mixColors(t.canvas, t.chrome, 0.72, t.chrome)
+    : mixColors(t.chrome, t.foreground, 0.025, t.chrome);
+  const cardBase = isDark
+    ? mixColors(t.surface, t.raised, 0.36, t.surface)
+    : (t.popover || t.surface);
+  const cardBg = isDark ? mixColors(cardBase, t.foreground, 0.02, cardBase) : cardBase;
+  const cardHoverBg = isDark
+    ? mixColors(t.surface, t.raised, 0.82, t.raised)
+    : mixColors(cardBg, t.foreground, 0.025, t.hover);
+
+  const wellBg = isDark
+    ? mixColors(t.canvas, t.background, 0.55, t.background)
+    : mixColors(t.chrome, t.foreground, 0.055, t.background);
+  const thumbBg = isDark
+    ? mixColors(t.raised, t.foreground, 0.075, t.raised)
+    : (t.popover || t.background);
+  const popoverBg = isDark ? mixColors(t.popover, t.raised, 0.24, t.popover) : t.popover;
+
+  return {
+    isDark,
+    danger,
+    dangerSolidInk,
+
+    // Translucent glass hairlines (prevents opaque 1px SDF stair-stepping on rounded corners)
+    hairlineFaint: withAlpha(t.foreground, isDark ? 0.06 : 0.065, t.border),
+    hairline: withAlpha(t.foreground, isDark ? 0.09 : 0.085, t.border),
+    hairlineHover: withAlpha(t.foreground, isDark ? 0.16 : 0.15, t.muted),
+    hairlineStrong: withAlpha(t.foreground, isDark ? 0.24 : 0.22, t.muted),
+    divider: withAlpha(t.foreground, isDark ? 0.075 : 0.08, t.border),
+    thumbRim: withAlpha(t.foreground, isDark ? 0.13 : 0.08, t.border),
+    popoverBorder: withAlpha(t.foreground, isDark ? 0.125 : 0.10, t.border),
+
+    // 5-step satin elevation ladder
+    columnBg,
+    columnDropBg: mixColors(columnBg, accent, isDark ? 0.10 : 0.07, t.raised),
+    columnBlockedDropBg: mixColors(columnBg, danger, isDark ? 0.10 : 0.07, t.raised),
+    emptyWellBg: withAlpha(t.foreground, isDark ? 0.026 : 0.03, t.surface),
+
+    cardBg,
+    cardHoverBg,
+    cardSelectedBg: mixColors(cardHoverBg, accent, isDark ? 0.09 : 0.06, t.raised),
+    cardCheckedBg: mixColors(cardHoverBg, accent, isDark ? 0.15 : 0.10, t.selected),
+    cardBlockedBg: mixColors(cardBg, danger, isDark ? 0.08 : 0.05, cardBg),
+    cardBlockedHoverBg: mixColors(cardHoverBg, danger, isDark ? 0.11 : 0.07, t.raised),
+
+    wellBg,
+    thumbBg,
+    popoverBg,
+    batchBarBg: mixColors(t.chrome, accent, isDark ? 0.06 : 0.04, t.chrome),
+    batchBarBorder: withAlpha(accent, isDark ? 0.34 : 0.28, accent),
+
+    // Borderless Apple tonal fills for neutral interactive controls
+    controlBg: withAlpha(t.foreground, isDark ? 0.06 : 0.05, t.surface),
+    controlHover: withAlpha(t.foreground, isDark ? 0.11 : 0.09, t.hover),
+    controlActive: withAlpha(t.foreground, isDark ? 0.15 : 0.13, t.selected),
+    pillBg: withAlpha(t.foreground, isDark ? 0.065 : 0.055, t.chrome),
+    pillHover: withAlpha(t.foreground, isDark ? 0.12 : 0.10, t.hover),
+    chipBg: withAlpha(t.foreground, isDark ? 0.055 : 0.05, t.chrome),
+    chipHover: withAlpha(t.foreground, isDark ? 0.105 : 0.09, t.hover),
+    rowHover: withAlpha(t.foreground, isDark ? 0.075 : 0.06, t.hover),
+    rowActive: withAlpha(t.foreground, isDark ? 0.12 : 0.10, t.selected),
+
+    // iOS tinted semantic materials
+    accentTint: withAlpha(accent, isDark ? 0.14 : 0.10, t.raised),
+    accentTintHover: withAlpha(accent, isDark ? 0.22 : 0.16, t.hover),
+    accentRim: withAlpha(accent, isDark ? 0.28 : 0.24, accent),
+    accentFocusRing: withAlpha(accent, isDark ? 0.50 : 0.45, accent),
+
+    dangerTint: withAlpha(danger, isDark ? 0.15 : 0.10, t.raised),
+    dangerTintHover: withAlpha(danger, isDark ? 0.24 : 0.16, t.hover),
+    dangerRim: withAlpha(danger, isDark ? 0.30 : 0.26, danger),
+    dangerFocusRing: withAlpha(danger, isDark ? 0.52 : 0.46, danger),
+
+    warnTint: withAlpha(warn, isDark ? 0.14 : 0.11, t.raised),
+    warnTintHover: withAlpha(warn, isDark ? 0.22 : 0.17, t.hover),
+    warnRim: withAlpha(warn, isDark ? 0.28 : 0.24, warn),
+
+    doneTint: withAlpha(done, isDark ? 0.14 : 0.10, t.raised),
+    doneTintHover: withAlpha(done, isDark ? 0.22 : 0.16, t.hover),
+    doneRim: withAlpha(done, isDark ? 0.28 : 0.24, done),
+  };
+}

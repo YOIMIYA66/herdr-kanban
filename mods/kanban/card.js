@@ -18,6 +18,7 @@ import {
   ghostIconBtn,
   cardPillBtn,
   tagPill,
+  surfaceOf,
 } from "./ui.js";
 
 export function renderCard(
@@ -33,6 +34,7 @@ export function renderCard(
   { multiActive = false, isChecked = false, colCards = [], activeTagKey = "" } = {},
 ) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const colIdx = COLUMNS.findIndex((c) => c.key === task.column);
   const prio = PRIORITIES.find((p) => p.key === task.priority) ?? PRIORITIES[1];
   const prioColor = t[prio.token] ?? t.dim;
@@ -99,51 +101,58 @@ export function renderCard(
       v_flex()
         .id(`kb-card-${task.id}`)
         .w_full()
-        .rounded(10)
+        .rounded(12)
         .px(compact ? 10 : 12)
-        .py(compact ? 7 : 10)
+        .py(compact ? 7.5 : 10.5)
         .gap(compact ? 4 : 7)
         .bg(
           isChecked
-            ? t.selected
-            : isFocused || (isSelected && live?.status !== "blocked")
-              ? t.raised
-              : t.surface,
+            ? m.cardCheckedBg
+            : live?.status === "blocked"
+              ? m.cardBlockedBg
+              : isFocused || isSelected
+                ? m.cardSelectedBg
+                : m.cardBg,
         )
         .border(1)
         .border_color(
           live?.status === "blocked"
-            ? t.blocked
-            : isChecked
-              ? t.accent
+            ? m.dangerFocusRing
+            : isChecked || isFocused
+              ? m.accentFocusRing
               : isSelected
                 ? multiActive
-                  ? t.foreground
-                  : t.accent
-                : isFocused
-                  ? t.accent
-                  : t.border,
+                  ? m.hairlineStrong
+                  : m.accentFocusRing
+                : m.hairline,
         )
         .when(multiActive, (el) => el.cursor_pointer())
         .when(!multiActive, (el) => el.cursor_grab())
         .when(smooth, (el) => el.spring("opacity", { response: 160, damping: 1 }))
         .when(view.dragTaskId === task.id, (el) => el.cursor_grabbing())
         .when(isDragging, (el) => el.opacity(0.42))
-        .when(cardHighlighted, (el) => el.shadow_xs())
+        .when(!cardHighlighted, (el) => el.shadow_2xs())
+        .when(cardHighlighted, (el) => el.shadow_sm())
         .hover((s) =>
           s
             .border_color(
               live?.status === "blocked"
-                ? t.blocked
-                : isChecked || isFocused
-                  ? t.accent
+                ? m.dangerFocusRing
+                : isChecked || isFocused || (isSelected && !multiActive)
+                  ? m.accentFocusRing
                   : isSelected && multiActive
-                    ? t.foreground
-                    : cardHighlighted
-                      ? t.accent
-                      : t.muted,
+                    ? m.hairlineStrong
+                    : m.hairlineHover,
             )
-            .bg(isChecked ? t.selected : t.raised),
+            .bg(
+              isChecked
+                ? m.cardCheckedBg
+                : live?.status === "blocked"
+                  ? m.cardBlockedHoverBg
+                  : isSelected || isFocused
+                    ? m.cardSelectedBg
+                    : m.cardHoverBg,
+            ),
         )
         .on_mouse_down("left", (e, cx) => {
           const mod = Boolean(e.modifiers?.control || e.modifiers?.platform);
@@ -217,14 +226,17 @@ export function renderCard(
                 h_flex()
                   .id(`kb-check-${task.id}`)
                   .size(15)
-                  .rounded(4)
+                  .rounded(5)
                   .flex_none()
                   .items_center()
                   .justify_center()
-                  .bg(isChecked ? t.accent : t.background)
-                  .border(1)
-                  .border_color(isChecked || isSelected ? t.accent : t.muted)
-                  .hover((s) => s.border_color(t.accent))
+                  .bg(isChecked ? t.accent : m.wellBg)
+                  .when(!isChecked, (box) =>
+                    box
+                      .border(1)
+                      .border_color(isSelected ? m.accentFocusRing : m.hairlineStrong)
+                      .hover((s) => s.border_color(m.accentFocusRing)),
+                  )
                   .active((s) => s.opacity(0.75))
                   .when(isChecked, (box) =>
                     box.child(svg("mods/workspace-chrome/check.svg").size(10).text_color(t.solid_foreground)),
@@ -234,10 +246,10 @@ export function renderCard(
             .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(task.id))
             .child(
               div()
-                .px(6)
-                .py(1)
-                .rounded(5)
-                .bg(t.chrome)
+                .px(6.5)
+                .py(1.5)
+                .rounded(6)
+                .bg(m.chipBg)
                 .text_size(10)
                 .text_color(t.muted)
                 .flex_none()
@@ -385,12 +397,12 @@ export function renderCard(
         .when(Boolean(whisper), (el) =>
           el.child(
             div()
-              .px(7)
-              .py(4)
-              .rounded(6)
-              .bg(t.background)
+              .px(8)
+              .py(5)
+              .rounded(8)
+              .bg(m.wellBg)
               .border(1)
-              .border_color(t.border)
+              .border_color(m.hairlineFaint)
               .text_size(10.5)
               .text_color(t.muted)
               .truncate()

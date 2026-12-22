@@ -3,10 +3,11 @@ import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr } from "./i18n.js";
 import { COLUMNS, PRIORITIES, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
-import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection } from "./ui.js";
+import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderCardMenu(view, t) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const stop = (_e, cx) => cx.stop_propagation();
   const p = props() ?? {};
   const task = p.task;
@@ -20,31 +21,34 @@ export function renderCardMenu(view, t) {
   const padX = Number(p.padX ?? 8);
   const padTop = Number(p.padTop ?? 2);
   const padBottom = Number(p.padBottom ?? 16);
-  const divider = () => div().h(1).my(3).mx(6).bg(t.border);
+  const divider = () => div().h(1).my(3).mx(6).bg(m.divider);
   const rows = [];
   const addRow = (id, iconPath, label, onClick, color = t.muted, tooltipText = "") =>
     rows.push({ id, iconPath, label, onClick, color, tooltipText });
-  const pill = (id, label, active, onClick, color = null) =>
-    h_flex()
+  const pill = (id, label, active, onClick, color = null) => {
+    const activeHue = color ?? t.accent;
+    const activeBg = withAlpha(activeHue, m.isDark ? 0.16 : 0.11, t.raised);
+    const activeRim = withAlpha(activeHue, m.isDark ? 0.30 : 0.25, activeHue);
+    return h_flex()
       .id(id)
       .h(22)
-      .px(5)
+      .px(5.5)
       .flex_none()
       .items_center()
       .justify_center()
-      .rounded(5)
-      .border(1)
-      .border_color(active ? (color ?? t.accent) : t.border)
-      .bg(active ? t.raised : t.popover)
+      .rounded(6)
+      .bg(active ? activeBg : m.chipBg)
+      .when(active, (el) => el.border(1).border_color(activeRim))
       .text_size(10)
       .font_medium()
       .text_color(active ? (color ?? t.foreground) : t.muted)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
-      .active((s) => s.bg(t.selected))
+      .hover((s) => s.bg(active ? withAlpha(activeHue, m.isDark ? 0.23 : 0.16, t.hover) : m.chipHover))
+      .active((s) => s.opacity(0.76))
       .on_mouse_down("left", stop)
       .on_click(onClick)
       .child(label);
+  };
 
   const primaryLabel = live
     ? tr(lang, "focusBtn")
@@ -70,16 +74,16 @@ export function renderCardMenu(view, t) {
       .h(30)
       .px(10)
       .gap(8)
-      .rounded(7)
+      .rounded(8)
       .items_center()
       .flex_none()
-      .bg(focused ? t.hover : t.popover)
+      .when(focused, (el) => el.bg(m.rowHover))
       .text_size(12)
       .text_color(focused && r.color === t.muted ? t.foreground : r.color)
       .cursor_pointer()
       .when(Boolean(r.tooltipText), (el) => el.tooltip(r.tooltipText))
-      .hover((s) => s.bg(t.hover).text_color(r.color === t.muted ? t.foreground : r.color))
-      .active((s) => s.bg(t.selected).opacity(0.85))
+      .hover((s) => s.bg(r.color === m.danger ? m.dangerTint : m.rowHover).text_color(r.color === t.muted ? t.foreground : r.color))
+      .active((s) => s.bg(r.color === m.danger ? m.dangerTintHover : m.rowActive).opacity(0.85))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((e, cx) => r.onClick(e, cx))
       .when(Boolean(r.iconPath), (el) => el.child(svg(r.iconPath).size(13).text_color(r.color).flex_none()))
@@ -182,7 +186,7 @@ export function renderCardMenu(view, t) {
       ? tr(lang, live ? "confirmDeleteCloseBtn" : "confirmDeleteBtn")
       : tr(lang, "deleteBtn"),
     (_e, cx) => view.deleteCardMenuTask(cx, task),
-    t.blocked,
+    m.danger,
   );
 
   const storedCursor = typeof view.cardMenuCursor === "number" ? view.cardMenuCursor : -1;
@@ -231,11 +235,11 @@ export function renderCardMenu(view, t) {
         .h(cardHeight)
         .top(revealed ? 0 : -5)
         .opacity(revealed ? 1 : 0.15)
-        .rounded(10)
-        .bg(t.popover)
+        .rounded(12)
+        .bg(m.popoverBg)
         .border(1)
-        .border_color(t.border)
-        .shadow_lg()
+        .border_color(m.popoverBorder)
+        .shadow_xl()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .when(smooth, (el) =>
           el
@@ -245,7 +249,7 @@ export function renderCardMenu(view, t) {
         .child(
           v_flex()
             .size_full()
-            .rounded(9)
+            .rounded(11)
             .overflow_hidden()
             .p(6)
             .gap(2)
@@ -319,6 +323,7 @@ export function renderCardMenu(view, t) {
 export function renderArchive(view, t, cx) {
   view.syncIfStale(cx);
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const archived = Array.isArray(view.store.archived) ? view.store.archived : [];
   const filtered = filterArchivedTasks(archived, view.archiveQuery);
@@ -356,14 +361,14 @@ export function renderArchive(view, t, cx) {
     .size_full()
     .p(18)
     .gap(10)
-    .bg(t.popover)
+    .bg(m.popoverBg)
     .text_color(t.foreground)
     .child(
       h_flex()
         .items_center()
         .gap(7)
         .child(div().text_size(15.5).font_semibold().child(tr(lang, "archiveTitle")))
-        .child(div().px(6).py(1).rounded(5).bg(t.raised).text_size(10.5).text_color(t.muted).child(String(archived.length)))
+        .child(div().px(7).py(1).rounded_full().bg(m.chipBg).text_size(10.5).text_color(t.muted).child(String(archived.length)))
         .child(div().flex_1())
         .child(sheetEscBtn(t, "kb-archive-esc", () => closeOverlay(p.overlay))),
     )
@@ -373,10 +378,10 @@ export function renderArchive(view, t, cx) {
         .px(10)
         .gap(6)
         .items_center()
-        .rounded(8)
+        .rounded(9)
         .border(1)
-        .border_color(view.archiveSearchFocused ? t.accent : t.input)
-        .bg(t.background)
+        .border_color(view.archiveSearchFocused ? m.accentFocusRing : m.hairline)
+        .bg(m.wellBg)
         .child(
           svg("mods/workspace-chrome/search.svg")
             .size(12)
@@ -422,25 +427,26 @@ export function renderArchive(view, t, cx) {
         v_flex()
           .gap(7)
           .when(filtered.length === 0, (el) =>
-          el.child(div().p(18).rounded(9).bg(t.background).border(1).border_color(t.border).text_size(11.5).text_color(t.dim).child(tr(lang, archived.length === 0 ? "archiveEmpty" : "archiveNoMatches"))),
+          el.child(div().p(18).rounded(11).bg(m.emptyWellBg).text_size(11.5).text_color(t.dim).child(tr(lang, archived.length === 0 ? "archiveEmpty" : "archiveNoMatches"))),
         )
         .children(filtered.map((task) =>
           v_flex()
             .id(`kb-archive-item-${task.id}`)
             .flex_none()
-            .p(10)
+            .p(10.5)
             .gap(6)
-            .rounded(9)
-            .bg(t.surface)
+            .rounded(11)
+            .bg(m.cardBg)
             .border(1)
-            .border_color(t.border)
+            .border_color(m.hairline)
+            .shadow_2xs()
             .child(
               h_flex()
                 .gap(6)
                 .items_center()
                 .child(div().w(3).h(14).rounded(2).bg(t[PRIORITIES.find((prio) => prio.key === task.priority)?.token] ?? t.dim).flex_none())
                 .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(task.id))
-                .child(div().px(5).py(1).rounded(4).bg(t.chrome).text_size(9.5).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, view.executors, lang)))
+                .child(div().px(6).py(1).rounded(5.5).bg(m.chipBg).text_size(9.5).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, view.executors, lang)))
                 .child(div().flex_1().min_w(0).text_size(12).font_semibold().truncate().tooltip(task.title).child(task.title)),
             )
             .when(Boolean(task.description), (el) =>
@@ -491,8 +497,8 @@ export function renderArchive(view, t, cx) {
                     ),
                 )
                 .child(div().flex_1())
-                .child(cardPillBtn(t, `kb-archive-restore-${task.id}`, tr(lang, "archiveRestore"), tr(lang, "archiveRestore"), (_e, cx) => view.restoreArchiveTask(cx, task.id), { kind: "accent", h: 23, px: 9 }))
-                .child(cardPillBtn(t, `kb-archive-delete-${task.id}`, "×", tr(lang, "archiveDeleteTip", { id: task.id }), (_e, cx) => view.deleteArchiveTask(cx, task.id), { kind: "blocked", h: 23, px: 8 })),
+                .child(cardPillBtn(t, `kb-archive-restore-${task.id}`, tr(lang, "archiveRestore"), tr(lang, "archiveRestore"), (_e, cx) => view.restoreArchiveTask(cx, task.id), { kind: "accent", h: 23, px: 9.5 }))
+                .child(cardPillBtn(t, `kb-archive-delete-${task.id}`, "×", tr(lang, "archiveDeleteTip", { id: task.id }), (_e, cx) => view.deleteArchiveTask(cx, task.id), { kind: "danger", h: 23, px: 8 })),
             ),
         )),
         { gutter: 12 },
@@ -504,15 +510,16 @@ export function renderArchive(view, t, cx) {
           .flex_none()
           .pt(10)
           .border_t(1)
-          .border_color(t.border)
+          .border_color(m.divider)
           .child(div().flex_1())
-          .child(sheetFooterBtn(t, "kb-archive-clear", tr(lang, view.confirmClearArchive ? "archiveClearConfirm" : "archiveClearAll"), "danger", (_e, cx) => view.clearArchive(cx))),
+          .child(sheetFooterBtn(t, "kb-archive-clear", tr(lang, view.confirmClearArchive ? "archiveClearConfirm" : "archiveClearAll"), view.confirmClearArchive ? "dangerSolid" : "danger", (_e, cx) => view.clearArchive(cx))),
       ),
     );
 }
 
 export function renderHandoff(view, t, cx) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const task = view.handoffTask;
   const installed = view.executors.filter((agent) => agent.installed && agent.key !== "shell");
@@ -528,7 +535,7 @@ export function renderHandoff(view, t, cx) {
     })
     .size_full()
     .p(20)
-    .bg(t.popover)
+    .bg(m.popoverBg)
     .text_color(t.foreground)
     .child(
       h_flex()
@@ -569,10 +576,10 @@ export function renderHandoff(view, t, cx) {
           Input.new(view.handoffInput)
             .h(34)
             .px(10)
-            .rounded(8)
+            .rounded(9)
             .border_1()
-            .border_color(view.handoffFocused ? t.accent : t.input)
-            .bg(t.background)
+            .border_color(view.handoffFocused ? m.accentFocusRing : m.hairline)
+            .bg(m.wellBg)
             .text_size(12)
             .text_color(t.foreground),
         ),
@@ -584,7 +591,7 @@ export function renderHandoff(view, t, cx) {
         .mt(4)
         .pt(12)
         .border_t(1)
-        .border_color(t.border)
+        .border_color(m.divider)
         .gap(8)
         .child(div().flex_1())
         .child(sheetFooterBtn(t, "kb-handoff-cancel", tr(lang, "cancelBtn"), "secondary", () => closeOverlay(p.overlay)))
@@ -595,6 +602,7 @@ export function renderHandoff(view, t, cx) {
 export function renderQuickLook(view, t, cx) {
   view.syncIfStale(cx);
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const tasks = view.store.tasks.length > 0 ? view.store.tasks : view.allTasks;
   const task = tasks.find((candidate) => candidate.id === view.qlTaskId) ?? null;
@@ -670,7 +678,7 @@ export function renderQuickLook(view, t, cx) {
     .size_full()
     .p(16)
     .gap(10)
-    .bg(t.popover)
+    .bg(m.popoverBg)
     .text_color(t.foreground)
     .child(
       h_flex()
@@ -694,9 +702,9 @@ export function renderQuickLook(view, t, cx) {
         .when(Boolean(task), (el) =>
           el
             .child(div().text_size(11).font_semibold().text_color(t.dim).flex_none().child(task.id))
-            .child(div().px(6).py(2).rounded(5).bg(t.raised).text_size(10).text_color(t[COLUMNS.find((col) => col.key === task.column)?.token] ?? t.muted).flex_none().child(tr(lang, COLUMNS.find((col) => col.key === task.column)?.labelKey ?? "colTodo")))
+            .child(div().px(6.5).py(2).rounded(6).bg(m.chipBg).text_size(10).font_medium().text_color(t[COLUMNS.find((col) => col.key === task.column)?.token] ?? t.muted).flex_none().child(tr(lang, COLUMNS.find((col) => col.key === task.column)?.labelKey ?? "colTodo")))
             .child(dot(t[PRIORITIES.find((prio) => prio.key === task.priority)?.token] ?? t.dim, 6))
-            .child(div().px(6).py(2).rounded(5).bg(t.chrome).text_size(10).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, view.executors, lang))),
+            .child(div().px(6.5).py(2).rounded(6).bg(m.chipBg).text_size(10).text_color(t.muted).flex_none().child(shortExecutorLabel(task.role, view.executors, lang))),
         )
         .child(div().flex_1())
         .when(Boolean(stMeta), (el) =>
@@ -770,7 +778,6 @@ export function renderQuickLook(view, t, cx) {
                     maxW: 164,
                     textSize: 11,
                     radius: 6,
-                    bg: isActive ? t.raised : t.background,
                     tooltip: tr(lang, "tagFilterTip", { tag }),
                     onClick: () => {
                       setShared(TAG_KEY, isActive ? "" : tag);
@@ -791,10 +798,10 @@ export function renderQuickLook(view, t, cx) {
               section.child(
                 div()
                   .p(12)
-                  .rounded(8)
-                  .bg(t.background)
+                  .rounded(10)
+                  .bg(m.wellBg)
                   .border(1)
-                  .border_color(t.border)
+                  .border_color(m.hairlineFaint)
                   .child(TextView.markdown(`kb-ql-md-${task.id}`, task.description).raw_html(false).selectable(true)),
               ),
             )
@@ -834,10 +841,10 @@ export function renderQuickLook(view, t, cx) {
                     v_flex()
                       .p(10)
                       .gap(3)
-                      .rounded(8)
-                      .bg(t.background)
+                      .rounded(10)
+                      .bg(m.wellBg)
                       .border(1)
-                      .border_color(t.border)
+                      .border_color(m.hairlineFaint)
                       .children(
                         tail.map((line, index) =>
                           div()
@@ -860,7 +867,7 @@ export function renderQuickLook(view, t, cx) {
             .flex_none()
             .pt(10)
             .border_t(1)
-            .border_color(t.border)
+            .border_color(m.divider)
             .gap(5)
             .flex_wrap()
             .items_center()
@@ -901,15 +908,16 @@ export function renderQuickLook(view, t, cx) {
 
 export function renderShortcuts(view, t) {
   const lang = getLang();
+  const m = surfaceOf(t);
   const p = props() ?? {};
   const keycap = (label) =>
     h_flex()
-      .px(6)
+      .px(6.5)
       .h(20)
-      .rounded(5)
-      .bg(t.background)
+      .rounded(6)
+      .bg(m.controlBg)
       .border(1)
-      .border_color(t.border)
+      .border_color(m.hairlineFaint)
       .items_center()
       .justify_center()
       .flex_none()
@@ -982,7 +990,7 @@ export function renderShortcuts(view, t) {
     })
     .size_full()
     .p(20)
-    .bg(t.popover)
+    .bg(m.popoverBg)
     .text_color(t.foreground)
     .child(
       h_flex()

@@ -531,3 +531,158 @@ test("Quick-Look, Space Picker, and Card Menu handle GPUI native arrow keys and 
     delete globalThis[runtimeKey];
   }
 });
+
+test("batch delete uses crimson destructive material and solid primary CTAs omit redundant border strokes", async () => {
+  const { registerHooks } = await import("node:module");
+  const runtimeKey = "__kanbanMaterialStyleTest";
+  const recorded = new Map();
+  globalThis[runtimeKey] = {
+    agents: () => [],
+    spaces: () => [{ id: "s-1", name: "acme", active: true, folder: "/work/acme", tabs: [] }],
+    panes: () => [],
+    terminals: () => [],
+    focused: () => null,
+    props: () => ({ lang: "zh" }),
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1, wsl: "" }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable" }),
+    home: () => "/home/user",
+    terminalRows: () => ({ total: 0, rows: [] }),
+    updates: () => ({ app: { ready: null, available: null, downloading: false }, mode: "auto" }),
+    recordStyle: (id, key, value) => {
+      if (!id) return;
+      if (!recorded.has(id)) recorded.set(id, {});
+      recorded.get(id)[key] = value;
+    },
+  };
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "window", "layout",
+    "settings", "keys", "closeOverlay", "pickFiles", "setAgentOrder", "appHome", "readTextFile",
+    "writeTextFile", "shared", "setShared", "checking", "notify", "setBadge", "setWindowTitle",
+    "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  const herdrSource = `const rt = () => globalThis.${runtimeKey}; ${herdrExports.map((n) => `export const ${n} = (...a) => rt().${n}(...a);`).join(" ")}`;
+  const gpuiEl = `
+    const createElement = () => {
+      let curId = "";
+      const pending = {};
+      const flush = () => {
+        if (!curId) return;
+        for (const [k, v] of Object.entries(pending)) globalThis.${runtimeKey}.recordStyle(curId, k, v);
+      };
+      const el = new Proxy({}, {
+        get: (_t, prop) => (...args) => {
+          if (prop === "id") { curId = String(args[0] ?? ""); flush(); }
+          else if (prop === "bg" || prop === "text_color" || prop === "border" || prop === "border_color") {
+            pending[prop] = args[0];
+            if (curId) globalThis.${runtimeKey}.recordStyle(curId, prop, args[0]);
+          } else if (prop === "when") {
+            if (args[0] && typeof args[1] === "function") args[1](el);
+          }
+          return el;
+        },
+      });
+      return el;
+    };
+  `;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(`${gpuiEl} export const div = createElement; export const svg = createElement; export const image = createElement;`)],
+    ["gpui-base", dataUrl(`${gpuiEl} export const h_flex = createElement; export const v_flex = createElement; export const Input = { new: createElement }; export const Scrollbar = { vertical: createElement };`)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (urls.has(specifier)) return { url: urls.get(specifier), shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    const { renderBoardBottomBars } = await import(`../mods/kanban/board-bars.js?${runtimeKey}`);
+    const { renderHeader } = await import(`../mods/kanban/chrome.js?${runtimeKey}`);
+    const { computeSurfacePalette } = await import(`../mods/kanban/store.js?${runtimeKey}`);
+    const t = {
+      canvas: "#101114",
+      background: "#121316",
+      chrome: "#15171b",
+      surface: "#1b1d22",
+      raised: "#252830",
+      popover: "#1e2026",
+      border: "#2e323c",
+      input: "#2e323c",
+      hover: "#2a2e38",
+      selected: "#313644",
+      foreground: "#e6e8ed",
+      muted: "#9ca3af",
+      dim: "#6b7280",
+      accent: "#7aa2f7",
+      solid: "#f3f4f6",
+      solid_foreground: "#111317",
+      working: "#e5b567",
+      blocked: "#ef6b73",
+      idle: "#6b7280",
+      ansi2: "#7bc88f",
+    };
+    const m = computeSurfacePalette(t);
+    const task = { id: "T-1", title: "Ship fix", column: "todo", priority: "medium", tags: [] };
+    const cx = createMockCx();
+    const baseOpts = {
+      lang: "zh",
+      smooth: false,
+      allTasks: [task],
+      filtered: [task],
+      byId: new Map([[task.id, task]]),
+      unlinkedAgents: [],
+      multiActive: true,
+      selectedCount: 1,
+      selectedTasks: [task],
+      activeSelectedIds: [task.id],
+      allVisibleSelected: true,
+      batchLayout: { gap: 6, compactLabels: false, hideGroupLabels: false },
+      batchColumnKeys: { todo: "colTodo", in_progress: "colInProgressShort", in_review: "colInReviewShort", done: "colDone" },
+      batchTagClean: "",
+      tagCounts: [],
+      showInlineBatchUndo: false,
+      showStandaloneUndoBanner: false,
+      extLabel: "",
+    };
+
+    const view = { confirmBatchDelete: false, batchTagOpen: false, undoStack: [], redoStack: [], store: { tasks: [task], archived: [] }, headerRawWidth: 1280, searchInputs: {}, syncIfStale: () => {} };
+    renderBoardBottomBars(view, t, baseOpts);
+    assert.equal(recorded.get("kb-batch-delete")?.text_color, m.danger);
+    assert.equal(recorded.get("kb-batch-delete")?.bg, m.dangerTint);
+    assert.notEqual(recorded.get("kb-batch-delete")?.text_color, t.working);
+
+    recorded.clear();
+    view.confirmBatchDelete = true;
+    renderBoardBottomBars(view, t, baseOpts);
+    assert.equal(recorded.get("kb-batch-delete")?.bg, m.danger);
+    assert.equal(recorded.get("kb-batch-delete")?.text_color, m.dangerSolidInk);
+    assert.equal(recorded.get("kb-batch-delete")?.border, undefined);
+
+    recorded.clear();
+    renderHeader(view, t, cx);
+    assert.equal(recorded.get("kb-new-task")?.bg, t.solid);
+    assert.equal(recorded.get("kb-new-task")?.border, undefined);
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+});

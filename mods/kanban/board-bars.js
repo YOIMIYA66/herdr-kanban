@@ -14,6 +14,7 @@ import {
   cardPillBtn,
   tagPill,
   renderHorizontalSpringStrip,
+  surfaceOf,
 } from "./ui.js";
 
 export function renderBoardTopBars(
@@ -38,6 +39,7 @@ export function renderBoardTopBars(
     trimmedQuery,
   },
 ) {
+  const m = surfaceOf(t);
   const tagBarShell = div()
     .id("kb-tag-bar-shell")
     .w_full()
@@ -61,7 +63,7 @@ export function renderBoardTopBars(
           .items_center()
           .bg(t.chrome)
           .border_b(1)
-          .border_color(t.border)
+          .border_color(m.divider)
           .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(tr(lang, "tagBarLabel")))
           .child(
             renderHorizontalSpringStrip(view, t, view.tagBarScroll, {
@@ -74,18 +76,17 @@ export function renderBoardTopBars(
                 h_flex()
                   .id("kb-tag-filter-all")
                   .h(20)
-                  .px(7)
+                  .px(7.5)
                   .flex_none()
                   .items_center()
-                  .rounded(5)
-                  .bg(!activeTagKey ? t.raised : t.surface)
-                  .border(1)
-                  .border_color(!activeTagKey ? t.accent : t.border)
+                  .rounded(6)
+                  .bg(!activeTagKey ? m.accentTint : m.chipBg)
+                  .when(!activeTagKey, (el) => el.border(1).border_color(m.accentRim))
                   .text_size(10.5)
                   .font_medium()
-                  .text_color(!activeTagKey ? t.foreground : t.muted)
+                  .text_color(!activeTagKey ? t.accent : t.muted)
                   .cursor_pointer()
-                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .hover((s) => s.bg(!activeTagKey ? m.accentTintHover : m.chipHover).text_color(!activeTagKey ? t.accent : t.foreground))
                   .active((s) => s.opacity(0.76))
                   .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                   .on_click((_e, cx) => {
@@ -103,8 +104,7 @@ export function renderBoardTopBars(
                         px: 7,
                         maxW: 156,
                         textSize: 10.5,
-                        radius: 5,
-                        bg: t.raised,
+                        radius: 6,
                         tooltip: tr(lang, "tagFilterTip", { tag: tagFilter }),
                         onClick: (_e, cx) => {
                           setShared(TAG_KEY, "");
@@ -123,8 +123,7 @@ export function renderBoardTopBars(
                     px: 7,
                     maxW: 156,
                     textSize: 10.5,
-                    radius: 5,
-                    bg: active ? t.raised : t.surface,
+                    radius: 6,
                     tooltip: tr(lang, "tagFilterTip", { tag: entry.tag }),
                     onClick: (_e, cx) => {
                       setShared(TAG_KEY, active ? "" : entry.tag);
@@ -202,7 +201,7 @@ export function renderBoardTopBars(
           .items_center()
           .bg(t.chrome)
           .border_b(1)
-          .border_color(t.border)
+          .border_color(m.divider)
           .child(dot(filtered.length === 0 && allTasks.length > 0 ? t.working : t.accent, 6))
           .child(
             div()
@@ -217,20 +216,18 @@ export function renderBoardTopBars(
               h_flex()
                 .id("kb-filter-chip-space")
                 .h(20)
-                .px(6)
+                .px(6.5)
                 .gap(4)
                 .items_center()
-                .rounded(5)
-                .bg(t.surface)
-                .border(1)
-                .border_color(t.border)
+                .rounded(6)
+                .bg(m.chipBg)
                 .max_w(168)
                 .text_size(10.5)
                 .text_color(t.foreground)
                 .cursor_pointer()
                 .flex_none()
                 .tooltip(activeSpace.name)
-                .hover((s) => s.bg(t.hover).border_color(t.muted))
+                .hover((s) => s.bg(m.chipHover))
                 .active((s) => s.opacity(0.76))
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => {
@@ -246,18 +243,16 @@ export function renderBoardTopBars(
               h_flex()
                 .id("kb-filter-chip-prio")
                 .h(20)
-                .px(6)
+                .px(6.5)
                 .gap(4)
                 .items_center()
-                .rounded(5)
-                .bg(t.surface)
-                .border(1)
-                .border_color(t.border)
+                .rounded(6)
+                .bg(m.chipBg)
                 .text_size(10.5)
                 .text_color(t[prioMeta.token] ?? t.foreground)
                 .cursor_pointer()
                 .flex_none()
-                .hover((s) => s.bg(t.hover).border_color(t.muted))
+                .hover((s) => s.bg(m.chipHover))
                 .active((s) => s.opacity(0.76))
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => {
@@ -275,11 +270,10 @@ export function renderBoardTopBars(
                 active: true,
                 removable: true,
                 h: 20,
-                px: 6,
+                px: 6.5,
                 maxW: 164,
                 textSize: 10.5,
-                radius: 5,
-                bg: t.surface,
+                radius: 6,
                 tooltip: tr(lang, "tagFilterTip", { tag: tagFilter }),
                 onClick: (_e, cx) => {
                   setShared(TAG_KEY, "");
@@ -293,19 +287,17 @@ export function renderBoardTopBars(
               h_flex()
                 .id("kb-filter-chip-query")
                 .h(20)
-                .px(6)
+                .px(6.5)
                 .gap(4)
                 .items_center()
-                .rounded(5)
-                .bg(t.surface)
-                .border(1)
-                .border_color(t.border)
+                .rounded(6)
+                .bg(m.chipBg)
                 .max_w(188)
                 .text_size(10.5)
                 .text_color(t.foreground)
                 .cursor_pointer()
                 .tooltip(trimmedQuery)
-                .hover((s) => s.bg(t.hover).border_color(t.muted))
+                .hover((s) => s.bg(m.chipHover))
                 .active((s) => s.opacity(0.76))
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => {
@@ -363,6 +355,7 @@ export function renderBoardBottomBars(
     extLabel,
   },
 ) {
+  const m = surfaceOf(t);
   const children = [];
 
   if (unlinkedAgents.length > 0) {
@@ -375,7 +368,7 @@ export function renderBoardBottomBars(
         .items_center()
         .bg(t.chrome)
         .border_t(1)
-        .border_color(t.border)
+        .border_color(m.divider)
         .child(div().text_size(10.5).font_medium().text_color(t.dim).flex_none().child(tr(lang, "otherAgentsLabel")))
         .child(
           h_flex()
@@ -388,20 +381,20 @@ export function renderBoardBottomBars(
               unlinkedAgents.map((a) => {
                 const st = STATUS_META[a.status];
                 const stColor = st ? (t[st.token] ?? t.dim) : t.dim;
+                const isBlocked = a.status === "blocked";
                 return h_flex()
                   .id(`kb-unlinked-${a.address}`)
                   .h(22)
-                  .px(8)
+                  .px(8.5)
                   .gap(5)
                   .flex_none()
                   .items_center()
-                  .rounded(6)
-                  .bg(t.surface)
-                  .border(1)
-                  .border_color(a.status === "blocked" ? t.blocked : t.border)
+                  .rounded(7)
+                  .bg(isBlocked ? m.dangerTint : m.controlBg)
+                  .when(isBlocked, (el) => el.border(1).border_color(m.dangerRim))
                   .cursor_pointer()
-                  .hover((s) => s.bg(t.hover).border_color(t.accent))
-                  .active((s) => s.bg(t.selected).opacity(0.78))
+                  .hover((s) => s.bg(isBlocked ? m.dangerTintHover : m.controlHover))
+                  .active((s) => s.opacity(0.76))
                   .on_click(() => {
                     view.expandDock();
                     run("agent.focus", { terminal: a.address });
@@ -439,9 +432,9 @@ export function renderBoardBottomBars(
                 .px(14)
                 .gap(6)
                 .items_center()
-                .bg(t.chrome)
+                .bg(m.batchBarBg)
                 .border_t(1)
-                .border_color(t.accent)
+                .border_color(m.batchBarBorder)
                 .child(
                   ghostIconBtn(
                     t,
@@ -469,10 +462,10 @@ export function renderBoardBottomBars(
                     .gap(4)
                     .flex_none()
                     .items_center()
-                    .rounded(6)
-                    .bg(t.background)
+                    .rounded(7)
+                    .bg(m.wellBg)
                     .border(1)
-                    .border_color(view.batchTagFocused ? t.accent : t.input)
+                    .border_color(view.batchTagFocused ? m.accentFocusRing : m.hairline)
                     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                     .on_key_down((e, cx) => {
                       if (e.key !== "escape") return;
@@ -499,7 +492,7 @@ export function renderBoardBottomBars(
                 )
                 .when(tagCounts.length > 0, (el) =>
                   el
-                    .child(div().w(1).h(14).bg(t.border).flex_none())
+                    .child(div().w(1).h(14).bg(m.divider).flex_none())
                     .child(
                       h_flex()
                         .flex_1()
@@ -519,11 +512,10 @@ export function renderBoardBottomBars(
                               active: allHave,
                               removable: allHave,
                               h: 20,
-                              px: 6,
+                              px: 6.5,
                               maxW: 132,
                               textSize: 10,
-                              radius: 5,
-                              bg: allHave ? t.raised : t.surface,
+                              radius: 6,
                               tooltip: tr(lang, allHave ? "batchTagRemoveTip" : "batchTagAddTip", { tag: entry.tag }),
                               onClick: (_e, cx) => {
                                 if (allHave) view.batchRemoveTagSelected(cx, entry.tag);
@@ -576,9 +568,9 @@ export function renderBoardBottomBars(
                 .px(14)
                 .gap(batchLayout.gap)
                 .items_center()
-                .bg(t.chrome)
+                .bg(m.batchBarBg)
                 .border_t(1)
-                .border_color(t.accent)
+                .border_color(m.batchBarBorder)
                 .child(svg("mods/workspace-chrome/circle-check.svg").size(13).text_color(t.accent).flex_none())
                 .child(
                   div()
@@ -600,11 +592,11 @@ export function renderBoardBottomBars(
                         ? tr(lang, "batchDeselectAll")
                         : tr(lang, "batchSelectAll", { n: filtered.length }),
                       (_e, cx) => view.selectAllVisible(cx, filtered),
-                      { kind: "ghost", h: 22, px: batchLayout.compactLabels ? 6 : 7 },
+                      { kind: "ghost", h: 22, px: batchLayout.compactLabels ? 6 : 7.5 },
                     ),
                   ),
                 )
-                .child(div().w(1).h(14).bg(t.border).flex_none())
+                .child(div().w(1).h(14).bg(m.divider).flex_none())
                 .child(
                   h_flex()
                     .flex_1()
@@ -630,7 +622,7 @@ export function renderBoardBottomBars(
                         );
                       }),
                     )
-                    .child(div().w(1).h(14).bg(t.border).flex_none())
+                    .child(div().w(1).h(14).bg(m.divider).flex_none())
                     .when(!batchLayout.hideGroupLabels, (el) =>
                       el.child(div().text_size(10.5).text_color(t.dim).flex_none().child(tr(lang, "batchPriorityLabel"))),
                     )
@@ -638,18 +630,18 @@ export function renderBoardBottomBars(
                       PRIORITIES.map((pr) => {
                         const canSetAny =
                           selectedCount > 0 && activeSelectedIds.some((id) => byId.get(id)?.priority !== pr.key);
-                        const kind = pr.key === "high" ? "blocked" : pr.key === "medium" ? "warn" : "ghost";
+                        const kind = pr.key === "high" ? "danger" : pr.key === "medium" ? "warn" : "ghost";
                         return cardPillBtn(
                           t,
                           `kb-batch-prio-${pr.key}`,
                           tr(lang, pr.shortKey),
                           tr(lang, "batchSetPriorityTip", { prio: tr(lang, pr.labelKey) }),
                           (_e, cx) => view.batchSetPrioritySelected(cx, pr.key),
-                          { kind, disabled: !canSetAny, h: 22, px: 7 },
+                          { kind, disabled: !canSetAny, h: 22, px: 7.5 },
                         );
                       }),
                     )
-                    .child(div().w(1).h(14).bg(t.border).flex_none())
+                    .child(div().w(1).h(14).bg(m.divider).flex_none())
                     .child(
                       cardPillBtn(
                         t,
@@ -661,7 +653,7 @@ export function renderBoardBottomBars(
                           .when(!batchLayout.compactLabels, (el) => el.child(tr(lang, "batchTagBtn"))),
                         tr(lang, "batchTagBtnTip"),
                         (_e, cx) => view.openBatchTagMode(cx),
-                        { kind: "ghost", disabled: selectedCount === 0, h: 22, px: 7 },
+                        { kind: "ghost", disabled: selectedCount === 0, h: 22, px: 7.5 },
                       ),
                     ),
                 )
@@ -676,7 +668,7 @@ export function renderBoardBottomBars(
                       .when(!batchLayout.compactLabels, (el) => el.child(tr(lang, "batchArchiveBtn"))),
                     tr(lang, "batchArchiveTip"),
                     (_e, cx) => view.batchArchiveSelected(cx),
-                    { kind: "accent", disabled: selectedCount === 0, h: 22, px: batchLayout.compactLabels ? 7 : 8 },
+                    { kind: "accent", disabled: selectedCount === 0, h: 22, px: batchLayout.compactLabels ? 7.5 : 8.5 },
                   ),
                 )
                 .child(
@@ -689,10 +681,10 @@ export function renderBoardBottomBars(
                     tr(lang, "batchDeleteTip"),
                     (_e, cx) => view.batchDeleteSelected(cx),
                     {
-                      kind: view.confirmBatchDelete ? "blocked" : "warn",
+                      kind: view.confirmBatchDelete ? "dangerSolid" : "danger",
                       disabled: selectedCount === 0,
                       h: 22,
-                      px: batchLayout.compactLabels ? 7 : 8,
+                      px: batchLayout.compactLabels ? 7.5 : 8.5,
                     },
                   ),
                 )
@@ -760,7 +752,7 @@ export function renderBoardBottomBars(
             .items_center()
             .bg(t.chrome)
             .border_t(1)
-            .border_color(t.border)
+            .border_color(m.divider)
             .child(dot(t.dim, 6))
             .child(
               div()
@@ -822,7 +814,7 @@ export function renderBoardBottomBars(
             .items_center()
             .bg(t.chrome)
             .border_t(1)
-            .border_color(t.border)
+            .border_color(m.divider)
             .child(dot(t.accent, 6))
             .child(
               div()

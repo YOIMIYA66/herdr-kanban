@@ -54,6 +54,8 @@ import {
   cardPillBtn,
   tagPill,
   scrollableSection,
+  surfaceOf,
+  withAlpha,
 } from "./ui.js";
 import { renderCard } from "./card.js";
 import { renderBoardTopBars, renderBoardBottomBars } from "./board-bars.js";
@@ -61,6 +63,7 @@ import { renderBoardTopBars, renderBoardBottomBars } from "./board-bars.js";
 export function renderBoard(view, t, cx) {
   view.syncIfStale(cx);
   const lang = getLang();
+  const m = surfaceOf(t);
   const agentList = agents();
   const paneList = panes();
   const spaceList = spaces();
@@ -276,12 +279,12 @@ export function renderBoard(view, t, cx) {
               .flex_1()
               .min_w(0)
               .h_full()
-              .rounded(14)
-              .p(9)
+              .rounded(16)
+              .p(10)
               .gap(8)
-              .bg(isDropTarget ? t.raised : t.chrome)
+              .bg(isBlockedDrop ? m.columnBlockedDropBg : isDropTarget ? m.columnDropBg : m.columnBg)
               .border(1)
-              .border_color(isBlockedDrop ? t.blocked : isDropTarget ? t.accent : t.border)
+              .border_color(isBlockedDrop ? m.dangerRim : isDropTarget ? m.accentRim : m.hairlineFaint)
               .on_mouse_move((e, cx) => {
                 view.promoteArmedDrag(e, cx);
                 if (!view.dragTaskId) return;
@@ -321,20 +324,23 @@ export function renderBoard(view, t, cx) {
                       h_flex()
                         .id(`kb-col-check-${col.key}`)
                         .size(15)
-                        .rounded(4)
+                        .rounded(5)
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .bg(colSel?.state === "all" ? t.accent : colSel?.state === "partial" ? t.raised : t.background)
-                        .border(1)
-                        .border_color(colSel?.state === "none" ? t.muted : t.accent)
+                        .bg(colSel?.state === "all" ? t.accent : colSel?.state === "partial" ? m.accentTint : m.wellBg)
+                        .when(colSel?.state !== "all", (box) =>
+                          box
+                            .border(1)
+                            .border_color(colSel?.state === "none" ? m.hairlineStrong : m.accentRim)
+                            .hover((s) => s.border_color(m.accentFocusRing)),
+                        )
                         .cursor_pointer()
                         .tooltip(
                           tr(lang, colSel?.state === "all" ? "colDeselectAllTip" : "colSelectAllTip", {
                             col: colLabel,
                           }),
                         )
-                        .hover((s) => s.border_color(t.accent))
                         .active((s) => s.opacity(0.75))
                         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                         .on_click((_e, cx) => {
@@ -353,11 +359,11 @@ export function renderBoard(view, t, cx) {
                   .child(div().text_size(12.5).font_semibold().text_color(t.foreground).truncate().child(colLabel))
                   .child(
                     h_flex()
-                      .px(6)
+                      .px(6.5)
                       .py(1)
                       .gap(1)
-                      .rounded(6)
-                      .bg(t.surface)
+                      .rounded_full()
+                      .bg(m.chipBg)
                       .min_w(20)
                       .items_center()
                       .justify_center()
@@ -451,13 +457,13 @@ export function renderBoard(view, t, cx) {
                             .h(30)
                             .px(10)
                             .py(6)
-                            .rounded(8)
+                            .rounded(9)
                             .border(1)
-                            .border_color(isBlockedDrop ? t.blocked : t.accent)
-                            .bg(t.surface)
+                            .border_color(isBlockedDrop ? m.dangerRim : m.accentRim)
+                            .bg(isBlockedDrop ? m.dangerTint : m.accentTint)
                             .text_size(11)
                             .font_medium()
-                            .text_color(isBlockedDrop ? t.blocked : t.accent)
+                            .text_color(isBlockedDrop ? m.danger : t.accent)
                             .truncate()
                             .child(
                               isBlockedDrop
@@ -487,14 +493,14 @@ export function renderBoard(view, t, cx) {
                               .id("kb-quick-add")
                               .w_full()
                               .h(showQuickAddPreview ? 64 : 38)
-                              .px(8)
+                              .px(9)
                               .py(6)
                               .gap(5)
                               .justify_center()
-                              .rounded(10)
-                              .bg(t.surface)
+                              .rounded(11)
+                              .bg(m.wellBg)
                               .border(1)
-                              .border_color(view.quickAddFocused ? t.accent : t.border)
+                              .border_color(view.quickAddFocused ? m.accentFocusRing : m.hairline)
                               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                               .on_key_down((e, cx) => {
                                 const key = String(e.key ?? "").toLowerCase();
@@ -553,28 +559,29 @@ export function renderBoard(view, t, cx) {
                                     .gap(4)
                                     .items_center()
                                     .overflow_hidden()
-                                    .when(Boolean(quickAddPrioMeta), (row) =>
-                                      row.child(
+                                    .when(Boolean(quickAddPrioMeta), (row) => {
+                                      const qaColor = t[quickAddPrioMeta.token] ?? t.accent;
+                                      return row.child(
                                         h_flex()
                                           .h(17)
-                                          .px(5)
+                                          .px(5.5)
                                           .gap(3.5)
                                           .items_center()
-                                          .rounded(4)
-                                          .bg(t.raised)
+                                          .rounded(5)
+                                          .bg(withAlpha(qaColor, m.isDark ? 0.16 : 0.11, t.raised))
                                           .border(1)
-                                          .border_color(t[quickAddPrioMeta.token] ?? t.border)
+                                          .border_color(withAlpha(qaColor, m.isDark ? 0.28 : 0.24, t.border))
                                           .flex_none()
-                                          .child(dot(t[quickAddPrioMeta.token] ?? t.accent, 5))
+                                          .child(dot(qaColor, 5))
                                           .child(
                                             div()
                                               .text_size(9.5)
                                               .font_medium()
-                                              .text_color(t[quickAddPrioMeta.token] ?? t.foreground)
+                                              .text_color(qaColor)
                                               .child(tr(lang, quickAddPrioMeta.labelKey)),
                                           ),
-                                      ),
-                                    )
+                                      );
+                                    })
                                     .children(
                                       quickAddParsed.tags.slice(0, 3).map((tag) =>
                                         tagPill(t, `kb-qa-tag-${tag.toLowerCase()}`, tag, {
@@ -613,12 +620,13 @@ export function renderBoard(view, t, cx) {
                         v_flex()
                           .id("kb-welcome-card")
                           .w_full()
-                          .rounded(12)
+                          .rounded(13)
                           .p(14)
                           .gap(10)
-                          .bg(t.surface)
+                          .bg(m.cardBg)
                           .border(1)
-                          .border_color(t.border)
+                          .border_color(m.hairline)
+                          .shadow_xs()
                           .child(
                             h_flex()
                               .gap(7)
@@ -653,13 +661,14 @@ export function renderBoard(view, t, cx) {
                               .gap(7)
                               .items_center()
                               .justify_center()
-                              .rounded(8)
+                              .rounded(9)
                               .bg(t.solid)
+                              .shadow_xs()
                               .text_size(11.5)
                               .font_medium()
                               .text_color(t.solid_foreground)
                               .cursor_pointer()
-                              .hover((s) => s.opacity(0.88))
+                              .hover((s) => s.opacity(0.90))
                               .active((s) => s.opacity(0.76))
                               .on_click((_e, cx) => {
                                 view.dismissWelcome(cx);
@@ -675,15 +684,15 @@ export function renderBoard(view, t, cx) {
                               .px(11)
                               .items_center()
                               .justify_center()
-                              .rounded(8)
-                              .bg(t.raised)
+                              .rounded(9)
+                              .bg(m.controlBg)
                               .border(1)
-                              .border_color(t.border)
+                              .border_color(m.hairlineFaint)
                               .text_size(11.5)
                               .font_medium()
                               .text_color(t.foreground)
                               .cursor_pointer()
-                              .hover((s) => s.bg(t.hover))
+                              .hover((s) => s.bg(m.controlHover))
                               .active((s) => s.opacity(0.76))
                               .on_click((_e, cx) => view.seedStarterTasks(cx))
                               .child(tr(lang, "welcomeStarterBtn")),
@@ -693,13 +702,11 @@ export function renderBoard(view, t, cx) {
                     .when(cards.length === 0 && !showWelcome, (el) =>
                       el.child(
                         v_flex()
-                          .px(11)
-                          .py(12)
+                          .px(12)
+                          .py(13)
                           .gap(8)
-                          .rounded(10)
-                          .border(1)
-                          .border_color(t.border)
-                          .bg(t.surface)
+                          .rounded(11)
+                          .bg(m.emptyWellBg)
                           .child(
                             div()
                               .text_size(11.5)
