@@ -276,6 +276,7 @@ test("kanban manifest registers the complete native command palette", () => {
       "kanban.undo",
       "kanban.redo",
       "kanban.lang",
+      "kanban.export_markdown",
     ],
   );
   for (const entry of manifest.palette) {

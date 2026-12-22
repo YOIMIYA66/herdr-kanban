@@ -19,6 +19,10 @@ export const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 export const MAX_UNDO_STEPS = 10;
 export const MAX_TASK_TAGS = 8;
 export const MAX_TAG_LENGTH = 24;
+export const MAX_TASK_SUBTASKS = 20;
+export const MAX_SUBTASK_LENGTH = 160;
+export const MAX_TASK_TEMPLATES = 12;
+export const MAX_TEMPLATE_NAME_LENGTH = 36;
 
 export function normalizeTags(rawTags) {
   if (!Array.isArray(rawTags)) return [];
@@ -42,6 +46,312 @@ export function normalizeTags(rawTags) {
 
 export function parseTagsInput(text) {
   return normalizeTags(String(text ?? "").split(/[,，、;；\r\n]+/));
+}
+
+export function normalizeSubtasks(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const reserved = new Set();
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object") continue;
+    const rawId = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (rawId) reserved.add(rawId);
+  }
+  const used = new Set();
+  const result = [];
+  let nextId = 1;
+  for (const entry of rawList) {
+    if (result.length >= MAX_TASK_SUBTASKS) break;
+    const isObject = Boolean(entry) && typeof entry === "object";
+    const rawText = typeof entry === "string" ? entry : isObject ? entry.text : "";
+    if (typeof rawText !== "string") continue;
+    const text = sliceGraphemes(rawText.replace(/\s+/g, " ").trim(), MAX_SUBTASK_LENGTH);
+    if (!text) continue;
+    let id = isObject && typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!id || used.has(id)) {
+      do {
+        id = `s${nextId}`;
+        nextId += 1;
+      } while (used.has(id) || reserved.has(id));
+    }
+    used.add(id);
+    result.push({ id, text, done: Boolean(isObject && entry.done) });
+  }
+  return result;
+}
+
+export function summarizeSubtasks(subtasks) {
+  const list = Array.isArray(subtasks) ? subtasks : [];
+  let done = 0;
+  for (const item of list) {
+    if (item && item.done) done += 1;
+  }
+  const total = list.length;
+  return { total, done, remaining: total - done, allDone: total > 0 && done === total };
+}
+
+export function toggleTaskSubtask(data, taskId, subtaskId, now = Date.now()) {
+  const task = (Array.isArray(data?.tasks) ? data.tasks : []).find((item) => item?.id === taskId);
+  if (!task) return { changed: false, task: null, subtask: null };
+  const subtask = (Array.isArray(task.subtasks) ? task.subtasks : []).find((item) => item?.id === subtaskId);
+  if (!subtask) return { changed: false, task: null, subtask: null };
+  subtask.done = !subtask.done;
+  task.updatedAt = now;
+  return { changed: true, task, subtask };
+}
+
+export function buildTaskLaunchPrompt(task) {
+  const desc = String(task?.description ?? "").trim();
+  const unchecked = (Array.isArray(task?.subtasks) ? task.subtasks : []).filter(
+    (item) => item && !item.done && String(item.text ?? "").trim(),
+  );
+  if (!desc && unchecked.length === 0) return "";
+  let prompt = `${task.id}: ${task.title}`;
+  if (desc) prompt += `\n\n${desc}`;
+  if (unchecked.length > 0) {
+    prompt += `\n\nChecklist:\n${unchecked.map((item) => `- [ ] ${item.text}`).join("\n")}`;
+  }
+  return prompt;
+}
+
+const MARKDOWN_PRIORITY_LABELS = {
+  en: { high: "High", medium: "Medium", low: "Low" },
+  zh: { high: "高", medium: "中", low: "低" },
+};
+
+const MARKDOWN_COLUMN_LABELS = {
+  en: { todo: "Todo", in_progress: "In Progress", in_review: "In Review", done: "Done" },
+  zh: { todo: "待办", in_progress: "进行中", in_review: "待评审", done: "已完成" },
+};
+
+export function formatTaskMarkdown(task, { lang = "en" } = {}) {
+  if (!task || typeof task !== "object") return "";
+  const zh = lang === "zh";
+  const box = task.column === "done" ? "[x]" : "[ ]";
+  const id = String(task.id ?? "").trim();
+  const title = String(task.title ?? "").replace(/\s+/g, " ").trim();
+  const priorityKey = VALID_PRIORITIES.has(task.priority) ? task.priority : "medium";
+  const priorityLabel = MARKDOWN_PRIORITY_LABELS[zh ? "zh" : "en"][priorityKey];
+  const tags = normalizeTags(task.tags);
+  const deps = (Array.isArray(task.dependsOn) ? task.dependsOn : [])
+    .map((dep) => String(dep ?? "").trim())
+    .filter(Boolean);
+  const meta = [`[${priorityLabel}]`, ...tags.map((tag) => `#${tag}`)];
+  if (deps.length > 0) {
+    meta.push(zh ? `（前置依赖：${deps.join(", ")}）` : `(depends on: ${deps.join(", ")})`);
+  }
+  const headerParts = [`- ${box} **${id}**`];
+  if (title) headerParts.push(title);
+  const lines = [`${headerParts.join(" ")} · ${meta.join(" ")}`];
+  const subtasks = Array.isArray(task.subtasks) ? task.subtasks : [];
+  for (const item of subtasks) {
+    if (!item || !String(item.text ?? "").trim()) continue;
+    lines.push(`  - [${item.done ? "x" : " "}] ${String(item.text).trim()}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatBoardMarkdown(
+  tasks,
+  { lang = "en", title = "", filterSummary = "", columnKey = null } = {},
+) {
+  const zh = lang === "zh";
+  const list = Array.isArray(tasks) ? tasks : [];
+  const columns =
+    columnKey && VALID_COLUMNS.has(columnKey) ? COLUMNS.filter((col) => col.key === columnKey) : COLUMNS;
+  const labels = MARKDOWN_COLUMN_LABELS[zh ? "zh" : "en"];
+  const headingTitle = String(title ?? "").trim() || (zh ? "Herdr 看板" : "Herdr Kanban");
+  const blocks = [`# ${headingTitle}`];
+  const summary = String(filterSummary ?? "").trim();
+  if (summary) blocks.push(`> ${summary}`);
+  let matched = 0;
+  for (const col of columns) {
+    const colTasks = list.filter((task) => task && typeof task === "object" && task.column === col.key);
+    if (colTasks.length === 0) continue;
+    matched += colTasks.length;
+    const columnLines = [
+      `## ${labels[col.key]} (${colTasks.length})`,
+      ...colTasks.map((task) => formatTaskMarkdown(task, { lang })),
+    ];
+    blocks.push(columnLines.join("\n"));
+  }
+  if (matched === 0) {
+    blocks.push(zh ? "_当前视图暂无任务。_" : "_No tasks match the current view._");
+  }
+  return blocks
+    .join("\n\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .join("\n")
+    .trim();
+}
+
+export function normalizeTemplate(raw, fallbackId = "") {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const name = sliceGraphemes(
+    typeof raw.name === "string" ? raw.name.replace(/\s+/g, " ").trim() : "",
+    MAX_TEMPLATE_NAME_LENGTH,
+  );
+  if (!name) return null;
+  const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+  const fallback = typeof fallbackId === "string" ? fallbackId.trim() : "";
+  return {
+    id: rawId || fallback,
+    name,
+    priority: VALID_PRIORITIES.has(raw.priority) ? raw.priority : "medium",
+    role: typeof raw.role === "string" ? raw.role.trim() : "",
+    tags: normalizeTags(raw.tags),
+    description: typeof raw.description === "string" ? raw.description.trim() : "",
+    subtasks: normalizeSubtasks(raw.subtasks).map((subtask) => ({ ...subtask, done: false })),
+  };
+}
+
+export function normalizeTemplates(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const reserved = new Set();
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== "object") continue;
+    const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (rawId) reserved.add(rawId);
+  }
+  const result = [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+  let nextId = 1;
+  for (const raw of rawList) {
+    if (result.length >= MAX_TASK_TEMPLATES) break;
+    const template = normalizeTemplate(raw);
+    if (!template) continue;
+    const nameKey = template.name.toLowerCase();
+    if (seenNames.has(nameKey)) continue;
+    if (template.id && seenIds.has(template.id)) continue;
+    if (!template.id) {
+      do {
+        template.id = `tpl-${nextId}`;
+        nextId += 1;
+      } while (seenIds.has(template.id) || reserved.has(template.id));
+    }
+    seenIds.add(template.id);
+    seenNames.add(nameKey);
+    result.push(template);
+  }
+  return result;
+}
+
+export function getBuiltinTemplates(lang = "en") {
+  const zh = lang === "zh";
+  return [
+    {
+      id: "builtin-bug",
+      name: zh ? "修复缺陷" : "Bug Fix",
+      priority: "high",
+      role: "",
+      tags: ["bug"],
+      description: zh
+        ? "复现问题并确认触发条件，定位根因，实施最小化安全修复，并补充回归测试防止再次发生。"
+        : "Reproduce the issue, isolate the root cause, apply the smallest safe fix, and add a regression test to prevent recurrence.",
+      subtasks: [
+        { id: "s1", text: zh ? "复现问题并确认触发条件" : "Reproduce the bug and confirm the trigger", done: false },
+        { id: "s2", text: zh ? "定位并修复根因" : "Isolate and fix the root cause", done: false },
+        { id: "s3", text: zh ? "补充回归测试" : "Add a regression test", done: false },
+      ],
+      builtin: true,
+    },
+    {
+      id: "builtin-review",
+      name: zh ? "代码评审" : "Code Review",
+      priority: "medium",
+      role: "",
+      tags: ["review"],
+      description: zh
+        ? "检查当前改动的正确性、不变量、边界条件与测试覆盖，给出带文件引用的简洁可执行评审意见。"
+        : "Review current changes for correctness, invariants, edge cases, and test coverage. Report concise, actionable findings with file references.",
+      subtasks: [
+        { id: "s1", text: zh ? "检查不变量与边界条件" : "Check invariants and edge cases", done: false },
+        { id: "s2", text: zh ? "验证相关测试" : "Verify relevant tests", done: false },
+        { id: "s3", text: zh ? "汇总可执行的评审意见" : "Summarize actionable findings", done: false },
+      ],
+      builtin: true,
+    },
+    {
+      id: "builtin-refactor",
+      name: zh ? "重构整理" : "Refactor",
+      priority: "low",
+      role: "",
+      tags: ["refactor"],
+      description: zh
+        ? "在不改变行为的前提下重构目标区域，保持改动最小，并提升关键接缝的可读性。"
+        : "Refactor the target area without changing behavior, keeping the change minimal and clarifying the right seam.",
+      subtasks: [
+        { id: "s1", text: zh ? "确认基线测试" : "Capture baseline tests", done: false },
+        {
+          id: "s2",
+          text: zh ? "在不改变行为的前提下简化目标接缝" : "Simplify the target seam without behavior changes",
+          done: false,
+        },
+        { id: "s3", text: zh ? "重新运行完整验证" : "Re-run full verification", done: false },
+      ],
+      builtin: true,
+    },
+  ];
+}
+
+export function saveTaskTemplate(data, draft) {
+  const normalized = normalizeTemplate(draft);
+  if (!normalized) return { ok: false, reason: "empty_name", template: null };
+  data.templates = Array.isArray(data.templates) ? data.templates : [];
+  const allocateId = () => {
+    const used = new Set(
+      data.templates.map((item) => (item && typeof item.id === "string" ? item.id.trim() : "")).filter(Boolean),
+    );
+    let n = 1;
+    while (used.has(`tpl-${n}`)) n += 1;
+    return `tpl-${n}`;
+  };
+  const nameKey = normalized.name.toLowerCase();
+  const matchIndex = data.templates.findIndex((item) => {
+    if (!item || typeof item !== "object") return false;
+    if (normalized.id && item.id === normalized.id) return true;
+    return typeof item.name === "string" && item.name.trim().toLowerCase() === nameKey;
+  });
+  if (matchIndex !== -1) {
+    const existing = data.templates[matchIndex];
+    const updated = { ...normalized, id: existing.id || normalized.id || allocateId() };
+    data.templates[matchIndex] = updated;
+    return { ok: true, updated: true, template: updated };
+  }
+  if (data.templates.length >= MAX_TASK_TEMPLATES) {
+    return { ok: false, reason: "limit", template: null };
+  }
+  const created = { ...normalized, id: normalized.id || allocateId() };
+  data.templates.unshift(created);
+  return { ok: true, updated: false, template: created };
+}
+
+export function deleteTaskTemplate(data, templateId) {
+  if (!data || !Array.isArray(data.templates)) return { changed: false, removed: null };
+  const index = data.templates.findIndex((item) => item && item.id === templateId);
+  if (index === -1) return { changed: false, removed: null };
+  const [removed] = data.templates.splice(index, 1);
+  return { changed: true, removed };
+}
+
+export function applyTemplateToDraft(template, currentDraft = {}, installedRoles = []) {
+  const source = template && typeof template === "object" ? template : {};
+  const draft = currentDraft && typeof currentDraft === "object" ? currentDraft : {};
+  const fallbackPriority = VALID_PRIORITIES.has(draft.priority) ? draft.priority : "medium";
+  const priority = VALID_PRIORITIES.has(source.priority) ? source.priority : fallbackPriority;
+  const templateRole = typeof source.role === "string" ? source.role.trim() : "";
+  const roles = Array.isArray(installedRoles) ? installedRoles.filter((role) => typeof role === "string") : [];
+  const roleAllowed = templateRole === "shell" || (roles.length > 0 && roles.includes(templateRole));
+  const fallbackRole = typeof draft.role === "string" && draft.role.trim() ? draft.role.trim() : "shell";
+  const role = templateRole && roleAllowed ? templateRole : fallbackRole;
+  return {
+    priority,
+    role,
+    tags: normalizeTags(source.tags),
+    description: String(source.description ?? ""),
+    subtasks: normalizeSubtasks(source.subtasks).map((subtask) => ({ ...subtask, done: false })),
+  };
 }
 
 const QUICK_ADD_PRIORITY_TOKENS = new Map([
@@ -193,7 +503,7 @@ export function moveBoardSelection(columnsCards, currentTaskId, direction) {
 }
 
 export function emptyStore() {
-  return { version: 2, nextSeq: 1, tasks: [], archived: [] };
+  return { version: 2, nextSeq: 1, tasks: [], archived: [], templates: [] };
 }
 
 export function normalizeTask(raw) {
@@ -226,6 +536,7 @@ export function normalizeTask(raw) {
     folder: typeof raw.folder === "string" ? raw.folder : "",
     dependsOn,
     tags: normalizeTags(raw.tags),
+    subtasks: normalizeSubtasks(raw.subtasks),
     tabName: typeof raw.tabName === "string" ? raw.tabName : "",
     runCount: typeof raw.runCount === "number" && raw.runCount >= 0 ? Math.floor(raw.runCount) : raw.tabName ? 1 : 0,
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now(),
@@ -258,7 +569,7 @@ export function normalizeStore(parsed) {
   const parsedSeq = Number.isFinite(rawSeq) && rawSeq >= 1 ? Math.floor(rawSeq) : 1;
   const nextSeq = Math.max(parsedSeq, maxNum + 1);
   sanitizeDependencies(tasks);
-  return { version: 2, nextSeq, tasks, archived };
+  return { version: 2, nextSeq, tasks, archived, templates: normalizeTemplates(parsed.templates) };
 }
 
 export function cloneStoreSnapshot(store) {
@@ -268,7 +579,12 @@ export function cloneStoreSnapshot(store) {
 export function hasStoreContentChanged(prevStore, nextStore) {
   const canonical = (store) => {
     const normalized = cloneStoreSnapshot(store);
-    return JSON.stringify({ nextSeq: normalized.nextSeq, tasks: normalized.tasks, archived: normalized.archived });
+    return JSON.stringify({
+      nextSeq: normalized.nextSeq,
+      tasks: normalized.tasks,
+      archived: normalized.archived,
+      templates: normalized.templates,
+    });
   };
   return canonical(prevStore) !== canonical(nextStore);
 }
@@ -355,7 +671,8 @@ export function summarizeStoreDiff(prevStore, nextStore) {
       old.role !== task.role ||
       old.spaceId !== task.spaceId ||
       JSON.stringify(old.dependsOn ?? []) !== JSON.stringify(task.dependsOn ?? []) ||
-      JSON.stringify(old.tags ?? []) !== JSON.stringify(task.tags ?? [])
+      JSON.stringify(old.tags ?? []) !== JSON.stringify(task.tags ?? []) ||
+      JSON.stringify(old.subtasks ?? []) !== JSON.stringify(task.subtasks ?? [])
     ) {
       updated += 1;
     }
@@ -431,6 +748,7 @@ export function buildAiPlannerPrompt({
     "- spaceId, spaceName, folder: workspace binding (see Space)",
     "- dependsOn: array of task ids this task waits for; every id must exist in tasks",
     '- tags: optional array of up to 8 short module/area labels (e.g. ["auth", "ui"])',
+    '- subtasks: optional checklist array, e.g. ["step 1", "step 2"] or [{ "text": "...", "done": false }]',
     "- tabName: linked terminal tab name; keep unchanged",
     "- runCount: number of runs so far; keep unchanged",
     "- createdAt, updatedAt: epoch milliseconds",
@@ -595,6 +913,7 @@ export function duplicateTaskInStore(data, sourceTaskId, now = Date.now()) {
     folder: source.folder,
     dependsOn: [...(source.dependsOn ?? [])],
     tags: [...(source.tags ?? [])],
+    subtasks: normalizeSubtasks(source.subtasks).map((subtask) => ({ ...subtask, done: false })),
     tabName: "",
     runCount: 0,
     createdAt: now,
@@ -1079,6 +1398,7 @@ export function matchesTaskSearch(task, query = "") {
     task.role,
     ...(task.tags ?? []),
     ...(task.tags ?? []).map((tg) => `#${tg}`),
+    ...(Array.isArray(task.subtasks) ? task.subtasks : []).map((subtask) => subtask?.text ?? ""),
   ]
     .map((value) => String(value ?? ""))
     .join(" ")
@@ -1194,11 +1514,17 @@ export function buildReviewTabName(task) {
 export function buildReviewerPrompt(task, focusNote = "") {
   const notes = String(task.description ?? "").trim();
   const focus = String(focusNote ?? "").trim();
+  const subtasks = (Array.isArray(task?.subtasks) ? task.subtasks : []).filter(
+    (item) => item && String(item.text ?? "").trim(),
+  );
   return [
     `Review task ${task.id}: ${task.title}`,
     "",
     "Original task prompt notes:",
     notes || "(none provided)",
+    ...(subtasks.length > 0
+      ? ["", "Checklist:", ...subtasks.map((item) => `- [${item.done ? "x" : " "}] ${item.text}`)]
+      : []),
     ...(focus ? ["", "Review focus:", focus] : []),
     "",
     "Review the uncommitted and branch changes for this task. Verify correctness, edge cases, and relevant tests.",
