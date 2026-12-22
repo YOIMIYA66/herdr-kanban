@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, props, run, window, settings, keys, closeOverlay, shared, setShared, home, updates } from "herdr";
 import { tr } from "./i18n.js";
 import { PRIORITIES, resolveEffectiveDensity, computeProgramInkColors, normalizeHeaderWidth, computeCompletionProgress, computeSpacePickerLayout, SPACE_PICKER_VIEWPORT_CHROME_OFFSET, SPACE_PICKER_ROW_HEIGHT, SPACE_PICKER_ROW_GAP, computeNewMenuLayout, buildNewMenuChoices, formatHerdrShortcut, normalizeNavKey, NEW_MENU_VIEWPORT_CHROME_OFFSET, NEW_MENU_ROW_HEIGHT, NEW_MENU_ROW_GAP, computeRowRevealScrollY, computeHeaderLayout, hasPendingHerdrUpdate, filterTasks, normalizeTags, formatTerminalTabLabel, planCloseAction } from "./store.js";
-import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, NEW_MENU_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn, pulseSpringScrollActivity, handleSpringThumbMove, handleSpringThumbUp, renderSpringScrollViewport, renderHorizontalSpringStrip, surfaceOf, withAlpha } from "./ui.js";
+import { STATUS_META, SCOPE_KEY, PRIO_KEY, TAG_KEY, QUERY_KEY, FOCUS_SEARCH_KEY, FOCUS_BOARD_KEY, LANG_KEY, DENSITY_KEY, SPACE_PICKER_OPEN_KEY, NEW_MENU_OPEN_KEY, dot, breathingDot, normSlash, headerMacInset, getLang, readLayoutOptions, isSmoothMotion, icon, machineChip, spaceMark, tabStatusOf, segmented, headerBtn, ghostIconBtn, winBtn, pulseSpringScrollActivity, handleSpringThumbMove, handleSpringThumbUp, renderSpringScrollViewport, renderHorizontalSpringStrip, surfaceOf, withAlpha, planPaneClose } from "./ui.js";
 
 export function renderHeader(view, t, cx) {
   view.syncIfStale(cx);
@@ -1429,23 +1429,7 @@ export function renderPaneHeader(view, t) {
               tr(lang, "paneCloseTip"),
               (_e, cx) => {
                 cx.stop_propagation();
-                const allSpaces = spaces();
-                const allPanes = panes();
-                const hostSpace = allSpaces.find((s) => (s.tabs ?? []).some((tb) => tb.id === p.tab)) ?? null;
-                const hostTabs = hostSpace?.tabs ?? [];
-                const hostTab = hostTabs.find((tb) => tb.id === p.tab) ?? null;
-                const tabIds = new Set(hostTabs.map((tb) => tb.id));
-                const tabPanes = allPanes.filter((item) => item.tab === p.tab);
-                const spacePanes = allPanes.filter((item) => tabIds.has(item.tab));
-                const plan = planCloseAction({
-                  kind: "pane",
-                  space: hostSpace,
-                  tab: hostTab ? { ...hostTab, name: hostTab.named ? hostTab.name : paneTitle } : null,
-                  pane: p,
-                  spaceTabs: hostTabs,
-                  tabPanes,
-                  spacePanes,
-                });
+                const plan = planPaneClose(p, paneTitle);
                 if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan, { skipBoardRefocus: true });
                 else if (plan?.command?.name) run(plan.command.name, plan.command.args ?? {});
               },

@@ -605,6 +605,45 @@ export function duplicateTaskInStore(data, sourceTaskId, now = Date.now()) {
   return copy;
 }
 
+export function planWithinColumnReorder(tasks, taskId, delta, visibleColIds = null) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const task = list.find((t) => t?.id === taskId);
+  if (!task || !Number.isFinite(delta) || delta === 0) return null;
+  const colIds = list.filter((t) => t?.column === task.column).map((t) => t.id);
+  const navIds =
+    Array.isArray(visibleColIds) && visibleColIds.length > 0
+      ? visibleColIds.filter((id) => colIds.includes(id))
+      : colIds;
+  const idx = navIds.indexOf(taskId);
+  if (idx === -1) return null;
+  const step = delta < 0 ? -1 : 1;
+  const nextIdx = idx + step;
+  if (nextIdx < 0 || nextIdx >= navIds.length) return null;
+  if (step < 0) {
+    return {
+      targetCol: task.column,
+      beforeTaskId: navIds[nextIdx],
+      appendToEnd: false,
+      nextRowIdx: nextIdx,
+    };
+  }
+  const afterAnchorStoreIdx = colIds.indexOf(navIds[nextIdx]);
+  if (afterAnchorStoreIdx !== -1 && afterAnchorStoreIdx + 1 < colIds.length) {
+    return {
+      targetCol: task.column,
+      beforeTaskId: colIds[afterAnchorStoreIdx + 1],
+      appendToEnd: false,
+      nextRowIdx: nextIdx,
+    };
+  }
+  return {
+    targetCol: task.column,
+    beforeTaskId: null,
+    appendToEnd: true,
+    nextRowIdx: nextIdx,
+  };
+}
+
 export function moveOrReorderTask(data, taskId, targetCol, beforeTaskId = null, now = Date.now(), options = null) {
   const check = canMoveTask(data.tasks, taskId, targetCol);
   if (!check.ok) return { changed: false, blocked: check.unmet };

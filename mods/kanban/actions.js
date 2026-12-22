@@ -30,6 +30,7 @@ import {
   clearStarterTasks,
   appendDroppedPathsToPrompt,
   parseTagsInput,
+  batchDeleteTasks,
 } from "./store.js";
 import {
   REV_KEY,
@@ -713,12 +714,9 @@ export const actionMethods = {
       try {
         let removedTask = null;
         const updated = await mutateStore((data) => {
-          const found = data.tasks.find((t) => t.id === targetId);
-          if (!found) return false;
-          removedTask = found;
-          data.tasks = data.tasks
-            .filter((t) => t.id !== targetId)
-            .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((d) => d !== targetId) }));
+          const res = batchDeleteTasks(data, [targetId]);
+          if (!res.changed) return false;
+          removedTask = res.removedTasks[0] ?? null;
         }, getLang(), { kind: "delete", id: targetId });
         if (updated && removedTask) {
           closeLinkedTerminal(removedTask);
@@ -868,11 +866,9 @@ export const actionMethods = {
       try {
         let removed = null;
         const updated = await mutateStore((data) => {
-          removed = data.tasks.find((t) => t.id === task.id) ?? null;
-          if (!removed) return false;
-          data.tasks = data.tasks
-            .filter((t) => t.id !== task.id)
-            .map((t) => ({ ...t, dependsOn: (t.dependsOn ?? []).filter((depId) => depId !== task.id) }));
+          const res = batchDeleteTasks(data, [task.id]);
+          if (!res.changed) return false;
+          removed = res.removedTasks[0] ?? null;
         }, getLang(), { kind: "delete", id: task.id });
         if (updated && removed) {
           closeLinkedTerminal(removed);

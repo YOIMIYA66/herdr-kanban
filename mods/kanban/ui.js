@@ -2,7 +2,7 @@ import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, Scrollbar } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, window, layout, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify, layoutOptions, terminalRows } from "herdr";
 import { tr } from "./i18n.js";
-import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta, withAlpha, mixColors, computeSurfacePalette } from "./store.js";
+import { emptyStore, normalizeStore, extractTerminalTailLines, normalizeMotionMode, fingerprintText, formatSpaceMark, truncateGraphemes, computeSegmentedThumbGeometry, computeSmoothScrollMetrics, applySmoothWheelDelta, applyHorizontalWheelDelta, withAlpha, mixColors, computeSurfacePalette, planCloseAction } from "./store.js";
 
 const SURFACE_THEME_FIELDS = [
   "canvas",
@@ -516,6 +516,32 @@ export function closeLinkedTerminals(tasks) {
 
 export function closeLinkedTerminal(task) {
   return closeLinkedTerminals(task ? [task] : []) > 0;
+}
+
+export function planPaneClose(paneOrId, fallbackTitle = "") {
+  const allSpaces = spaces();
+  const allPanes = panes();
+  const paneInfo =
+    paneOrId && typeof paneOrId === "object"
+      ? allPanes.find((entry) => entry?.pane === paneOrId.pane) ?? paneOrId
+      : allPanes.find((entry) => entry?.pane === paneOrId) ?? null;
+  const tabId = paneInfo?.tab ?? (typeof paneOrId === "object" ? paneOrId?.tab : null) ?? null;
+  const hostSpace = tabId ? (allSpaces.find((s) => (s.tabs ?? []).some((tb) => tb.id === tabId)) ?? null) : null;
+  const hostTabs = hostSpace?.tabs ?? [];
+  const hostTab = tabId ? (hostTabs.find((tb) => tb.id === tabId) ?? null) : null;
+  const tabIds = new Set(hostTabs.map((tb) => tb.id));
+  const tabPanes = tabId ? allPanes.filter((entry) => entry.tab === tabId) : [];
+  const spacePanes = allPanes.filter((entry) => tabIds.has(entry.tab));
+  const paneTitle = fallbackTitle || paneInfo?.name || paneInfo?.program?.name || paneInfo?.title || "";
+  return planCloseAction({
+    kind: "pane",
+    space: hostSpace,
+    tab: hostTab ? { ...hostTab, name: hostTab.named ? hostTab.name : paneTitle } : null,
+    pane: paneInfo ?? (typeof paneOrId === "string" ? { pane: paneOrId } : paneOrId),
+    spaceTabs: hostTabs,
+    tabPanes,
+    spacePanes,
+  });
 }
 
 export function tabStatusOf(tab, paneList, termByAddr, panesByTabId = null) {

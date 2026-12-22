@@ -2766,3 +2766,249 @@ test("launchInWorktree copies the prompt and notifies only after a successful mu
     delete globalThis[runtimeKey];
   }
 });
+
+test("board Alt+Arrow/j/k reorders the selected card within its column and stops propagation at edges", async () => {
+  const runtimeKey = "__kanbanAltReorderTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    globalThis[runtimeKey] = {
+      props: () => ({ role: "board", lang: "en" }),
+      shared: () => undefined,
+      setShared: () => {},
+      checking: () => false,
+      spaces: () => [],
+      panes: () => [],
+    };
+    const tasks = [
+      { id: "T-1", title: "One", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", tabName: "", runCount: 0, createdAt: 1, updatedAt: 1 },
+      { id: "T-2", title: "Two", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+      { id: "T-3", title: "Three", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", tabName: "", runCount: 0, createdAt: 3, updatedAt: 3 },
+      { id: "T-4", title: "Four", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", tabName: "", runCount: 0, createdAt: 4, updatedAt: 4 },
+    ];
+    const moves = [];
+    const scrolls = [];
+    let stopCalls = 0;
+    const cx = { stop_propagation: () => { stopCalls += 1; } };
+    const board = new Kanban();
+    Object.assign(board, {
+      role: "board",
+      disposed: false,
+      store: { tasks },
+      selectedIds: new Set(),
+      selectedTaskId: "T-1",
+      quickAddOpen: false,
+      quickAddFocused: false,
+      batchTagOpen: false,
+      batchTagFocused: false,
+      moveTask: (...args) => moves.push(args.slice(1)),
+      colScrollHandles: { todo: { scroll_to_item: (idx) => scrolls.push(idx) } },
+    });
+    const liveByTaskId = new Map();
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const press = (key, modifiers, filtered = tasks) => {
+      board.handleBoardKeyDown({ key, modifiers }, cx, filtered, liveByTaskId, byId);
+    };
+
+    // Alt+ArrowDown moves the first card before the card after the next one
+    press("ArrowDown", { alt: true });
+    assert.deepEqual(moves.at(-1), ["T-1", "todo", "T-3", null, null]);
+    assert.equal(scrolls.at(-1), 1);
+
+    // Alt+ArrowUp at the top edge is a no-op but still consumes the key
+    press("ArrowUp", { alt: true });
+    assert.equal(moves.length, 1);
+    assert.equal(scrolls.length, 1);
+
+    // Alt+j on the second-to-last card appends to the end of the column
+    board.selectedTaskId = "T-3";
+    press("j", { alt: true });
+    assert.deepEqual(moves.at(-1), ["T-3", "todo", null, null, { appendToEnd: true }]);
+    assert.equal(scrolls.at(-1), 3);
+
+    // Alt+k moves up before the previous card
+    press("k", { alt: true });
+    assert.deepEqual(moves.at(-1), ["T-3", "todo", "T-2", null, null]);
+    assert.equal(scrolls.at(-1), 1);
+
+    // Alt+ArrowDown at the bottom edge is a no-op without throwing
+    board.selectedTaskId = "T-4";
+    press("ArrowDown", { alt: true });
+    assert.equal(moves.length, 3);
+    assert.equal(scrolls.length, 3);
+
+    // Filtered board passes visible column ids so hidden cards are skipped
+    board.selectedTaskId = "T-1";
+    const filtered = tasks.filter((t) => t.id !== "T-2");
+    press("ArrowDown", { alt: true }, filtered);
+    assert.deepEqual(moves.at(-1), ["T-1", "todo", "T-4", null, null]);
+    assert.equal(scrolls.at(-1), 1);
+
+    assert.equal(stopCalls, 6);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("planPaneClose resolves pane IDs and pane objects into space, tab, and pane close plans", async () => {
+  const runtimeKey = "__kanbanPlanPaneCloseTest";
+  const { importModule, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const { planPaneClose } = await importModule("ui");
+    let spacesList = [];
+    let panesList = [];
+    globalThis[runtimeKey] = {
+      spaces: () => spacesList,
+      panes: () => panesList,
+      props: () => ({ lang: "en" }),
+      shared: () => undefined,
+      setShared: () => {},
+      checking: () => false,
+    };
+
+    // Pane ID string resolves to a single-tab space close confirmation
+    spacesList = [{ id: "sp-1", name: "App", tabs: [{ id: "tb-1", name: "pwsh", panes: 1, status: "idle" }] }];
+    panesList = [{ pane: "p-1", tab: "tb-1", terminal: "t-1", name: "pwsh", status: "idle" }];
+    assert.deepEqual(planPaneClose("p-1"), {
+      confirm: { kind: "close_space", name: "App", tabCount: 1, termCount: 1 },
+      command: { name: "space.close", args: { id: "sp-1", confirmed: true } },
+    });
+
+    // Plain split pane closes directly even when given a header pane object
+    panesList = [
+      { pane: "p-1", tab: "tb-1", terminal: "t-1", name: "pwsh", status: "idle" },
+      { pane: "p-2", tab: "tb-1", terminal: "t-2", name: "pwsh", status: "idle" },
+    ];
+    assert.deepEqual(planPaneClose({ pane: "p-1", tab: "tb-1", name: "pwsh", title: "pwsh" }), {
+      confirm: null,
+      command: { name: "pane.close", args: { pane: "p-1" } },
+    });
+
+    // Busy agent pane in a non-last unnamed tab asks close_tab confirmation named from the pane
+    spacesList = [
+      {
+        id: "sp-2",
+        name: "Dev",
+        tabs: [
+          { id: "tb-1", name: "Main", panes: 1, status: "idle" },
+          { id: "tb-2", name: "codex", panes: 1, status: "working" },
+        ],
+      },
+    ];
+    panesList = [
+      {
+        pane: "p-3",
+        tab: "tb-2",
+        terminal: "t-3",
+        name: "Codex CLI",
+        program: { name: "codex", agent: true },
+        status: "working",
+      },
+    ];
+    assert.deepEqual(
+      planPaneClose({ pane: "p-3", tab: "tb-2", name: "Codex CLI", program: { name: "codex", agent: true } }),
+      {
+        confirm: { kind: "close_tab", name: "Codex CLI", paneCount: 1, hasBusyAgent: true },
+        command: { name: "tab.close", args: { id: "tb-2", confirmed: true } },
+      },
+    );
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});
+
+test("single-task deletes strip dangling dependsOn via batchDeleteTasks and close linked terminals", async () => {
+  const runtimeKey = "__kanbanSingleDeleteDedupeTest";
+  const { Kanban, deregister } = await loadKanbanModule(runtimeKey);
+  try {
+    const initial = {
+      version: 2,
+      nextSeq: 4,
+      tasks: [
+        { id: "T-1", title: "Gone", column: "todo", priority: "medium", dependsOn: [], tags: [], role: "shell", spaceId: "s1", spaceName: "acme", folder: "", tabName: "T-1 Gone", runCount: 1, createdAt: 1, updatedAt: 1 },
+        { id: "T-2", title: "Dependent", column: "todo", priority: "medium", dependsOn: ["T-1"], tags: [], role: "shell", spaceId: "s1", spaceName: "acme", folder: "", tabName: "", runCount: 0, createdAt: 2, updatedAt: 2 },
+        { id: "T-3", title: "Chained", column: "todo", priority: "medium", dependsOn: ["T-1", "T-2"], tags: [], role: "shell", spaceId: "s1", spaceName: "acme", folder: "", tabName: "", runCount: 0, createdAt: 3, updatedAt: 3 },
+      ],
+      archived: [],
+    };
+    const runs = [];
+    const closed = [];
+    const sharedValues = {};
+    const runtime = {
+      raw: JSON.stringify(initial),
+      props: () => ({ lang: "en", overlay: "ov-del" }),
+      shared: (key) => sharedValues[key],
+      setShared: (key, value) => { sharedValues[key] = value; },
+      checking: () => false,
+      appHome: () => "/tmp",
+      spaces: () => [{ id: "s1", name: "acme", active: true, tabs: [{ id: "tab-1", name: "T-1 Gone" }] }],
+      panes: () => [{ tab: "tab-1", terminal: "term-1" }],
+      agents: () => [],
+      terminals: () => [{ address: "term-1", status: "idle" }],
+      run: (cmd, args) => runs.push({ cmd, args }),
+      closeOverlay: (id) => closed.push(id),
+      notify: () => {},
+      readTextFile: async () => runtime.raw,
+      writeTextFile: async (_p, text) => { runtime.raw = text; },
+    };
+    globalThis[runtimeKey] = runtime;
+
+    const jobs = [];
+    const cx = {
+      spawn: (job) => jobs.push(job),
+      notify: () => {},
+      timer: { after: () => ({ cancel() {} }) },
+    };
+
+    const editor = new Kanban();
+    Object.assign(editor, {
+      role: "editor",
+      disposed: false,
+      saving: false,
+      confirmDelete: true,
+      confirmDeleteTimer: null,
+      editingId: "T-1",
+      editingTask: initial.tasks[0],
+    });
+    editor.deleteEditorTask(cx);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+
+    let saved = JSON.parse(runtime.raw);
+    assert.deepEqual(saved.tasks.map((t) => t.id), ["T-2", "T-3"]);
+    assert.deepEqual(saved.tasks.find((t) => t.id === "T-2").dependsOn, []);
+    assert.deepEqual(saved.tasks.find((t) => t.id === "T-3").dependsOn, ["T-2"]);
+    assert.ok(runs.some((entry) => entry.cmd === "tab.close" && entry.args.id === "tab-1"));
+    assert.deepEqual(closed, ["ov-del"]);
+    assert.equal(editor.saving, false);
+    assert.equal(sharedValues["kanban.lastMutation"].kind, "delete");
+    assert.equal(sharedValues["kanban.lastMutation"].id, "T-1");
+
+    // Card-menu single delete performs the same deduplicated cleanup
+    runtime.raw = JSON.stringify(initial);
+    runs.length = 0;
+    closed.length = 0;
+    const menu = new Kanban();
+    Object.assign(menu, {
+      role: "card-menu",
+      disposed: false,
+      menuBusy: false,
+      confirmDelete: true,
+      confirmDeleteTimer: null,
+    });
+    menu.deleteCardMenuTask(cx, { id: "T-1" });
+    assert.equal(jobs.length, 1);
+    await jobs.shift()(cx);
+
+    saved = JSON.parse(runtime.raw);
+    assert.deepEqual(saved.tasks.map((t) => t.id), ["T-2", "T-3"]);
+    assert.deepEqual(saved.tasks.find((t) => t.id === "T-2").dependsOn, []);
+    assert.deepEqual(saved.tasks.find((t) => t.id === "T-3").dependsOn, ["T-2"]);
+    assert.ok(runs.some((entry) => entry.cmd === "tab.close" && entry.args.id === "tab-1"));
+    assert.deepEqual(closed, ["ov-del"]);
+  } finally {
+    deregister();
+    delete globalThis[runtimeKey];
+  }
+});

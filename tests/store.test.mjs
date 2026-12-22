@@ -22,6 +22,7 @@ import {
   hasExceededDragDeadzone,
   duplicateTaskInStore,
   moveOrReorderTask,
+  planWithinColumnReorder,
   hasActiveFilters,
   computeHeaderLayout,
   hasPendingHerdrUpdate,
@@ -2090,4 +2091,106 @@ test("moveOrReorderTask supports opt-in same-column appendToEnd without no-op ti
   assert.deepEqual(alreadyLast, { changed: false, blocked: [] });
   assert.equal(t1.updatedAt, 500);
   assert.deepEqual(store.tasks.map((t) => t.id), ["T-2", "T-3", "T-1"]);
+});
+
+test("planWithinColumnReorder computes within-column targets and rejects edges", () => {
+  const makeStore = () =>
+    normalizeStore({
+      tasks: [
+        { id: "T-1", title: "A", column: "todo", updatedAt: 1 },
+        { id: "T-2", title: "B", column: "todo", updatedAt: 2 },
+        { id: "T-3", title: "C", column: "todo", updatedAt: 3 },
+        { id: "T-4", title: "D", column: "todo", updatedAt: 4 },
+      ],
+    });
+  const tasks = makeStore().tasks;
+
+  assert.equal(planWithinColumnReorder(tasks, "T-404", -1), null);
+  assert.equal(planWithinColumnReorder(tasks, "T-2", 0), null);
+  assert.equal(planWithinColumnReorder(tasks, "T-2", Number.NaN), null);
+  // Column edges return null
+  assert.equal(planWithinColumnReorder(tasks, "T-1", -1), null);
+  assert.equal(planWithinColumnReorder(tasks, "T-4", 1), null);
+
+  // Moving up inserts before the previous card
+  const upPlan = planWithinColumnReorder(tasks, "T-2", -1);
+  assert.deepEqual(upPlan, { targetCol: "todo", beforeTaskId: "T-1", appendToEnd: false, nextRowIdx: 0 });
+  const upStore = makeStore();
+  assert.equal(moveOrReorderTask(upStore, "T-2", upPlan.targetCol, upPlan.beforeTaskId, 10).changed, true);
+  assert.deepEqual(upStore.tasks.map((t) => t.id), ["T-2", "T-1", "T-3", "T-4"]);
+
+  // Moving down inserts before the card after the next card
+  const downPlan = planWithinColumnReorder(tasks, "T-2", 1);
+  assert.deepEqual(downPlan, { targetCol: "todo", beforeTaskId: "T-4", appendToEnd: false, nextRowIdx: 2 });
+  const downStore = makeStore();
+  assert.equal(moveOrReorderTask(downStore, "T-2", downPlan.targetCol, downPlan.beforeTaskId, 10).changed, true);
+  assert.deepEqual(downStore.tasks.map((t) => t.id), ["T-1", "T-3", "T-2", "T-4"]);
+
+  // Second-to-last moving down appends to the end of the column
+  const appendPlan = planWithinColumnReorder(tasks, "T-3", 1);
+  assert.deepEqual(appendPlan, { targetCol: "todo", beforeTaskId: null, appendToEnd: true, nextRowIdx: 3 });
+  const appendStore = makeStore();
+  const applied = moveOrReorderTask(
+    appendStore,
+    "T-3",
+    appendPlan.targetCol,
+    appendPlan.beforeTaskId,
+    10,
+    appendPlan.appendToEnd ? { appendToEnd: true } : null,
+  );
+  assert.equal(applied.changed, true);
+  assert.deepEqual(appendStore.tasks.map((t) => t.id), ["T-1", "T-2", "T-4", "T-3"]);
+});
+
+test("planWithinColumnReorder steps across filtered visible cards with interleaved and hidden tasks", () => {
+  const makeStore = () =>
+    normalizeStore({
+      tasks: [
+        { id: "T-1", title: "Hidden head", column: "todo", updatedAt: 1 },
+        { id: "T-10", title: "Other lane", column: "in_progress", updatedAt: 1 },
+        { id: "T-2", title: "Visible A", column: "todo", updatedAt: 2 },
+        { id: "T-11", title: "Done lane", column: "done", updatedAt: 1 },
+        { id: "T-3", title: "Hidden middle", column: "todo", updatedAt: 3 },
+        { id: "T-4", title: "Visible B", column: "todo", updatedAt: 4 },
+        { id: "T-12", title: "Other lane 2", column: "in_progress", updatedAt: 1 },
+        { id: "T-5", title: "Hidden tail", column: "todo", updatedAt: 5 },
+      ],
+    });
+  const visibleColIds = ["T-2", "T-4"];
+  const tasks = makeStore().tasks;
+
+  // Visible A moves past Visible B, landing before the hidden tail card
+  const downPlan = planWithinColumnReorder(tasks, "T-2", 1, visibleColIds);
+  assert.deepEqual(downPlan, { targetCol: "todo", beforeTaskId: "T-5", appendToEnd: false, nextRowIdx: 1 });
+  const downStore = makeStore();
+  assert.equal(
+    moveOrReorderTask(downStore, "T-2", downPlan.targetCol, downPlan.beforeTaskId, 10).changed,
+    true,
+  );
+  assert.deepEqual(
+    downStore.tasks.filter((t) => t.column === "todo").map((t) => t.id),
+    ["T-1", "T-3", "T-4", "T-2", "T-5"],
+  );
+  assert.deepEqual(
+    downStore.tasks.filter((t) => visibleColIds.includes(t.id)).map((t) => t.id),
+    ["T-4", "T-2"],
+  );
+
+  // Visible B moves up before Visible A while hidden cards stay in place
+  const upPlan = planWithinColumnReorder(tasks, "T-4", -1, visibleColIds);
+  assert.deepEqual(upPlan, { targetCol: "todo", beforeTaskId: "T-2", appendToEnd: false, nextRowIdx: 0 });
+  const upStore = makeStore();
+  assert.equal(moveOrReorderTask(upStore, "T-4", upPlan.targetCol, upPlan.beforeTaskId, 10).changed, true);
+  assert.deepEqual(
+    upStore.tasks.filter((t) => t.column === "todo").map((t) => t.id),
+    ["T-1", "T-4", "T-2", "T-3", "T-5"],
+  );
+  assert.deepEqual(
+    upStore.tasks.filter((t) => visibleColIds.includes(t.id)).map((t) => t.id),
+    ["T-4", "T-2"],
+  );
+
+  // Visible edges stay put when filtered
+  assert.equal(planWithinColumnReorder(tasks, "T-2", -1, visibleColIds), null);
+  assert.equal(planWithinColumnReorder(tasks, "T-4", 1, visibleColIds), null);
 });

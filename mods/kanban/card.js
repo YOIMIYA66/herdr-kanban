@@ -209,8 +209,9 @@ export function renderCard(
         })
         .on_mouse_move((e, cx) => {
           view.promoteArmedDrag(e, cx);
-          if (!view.dragTaskId || view.dragTaskId === task.id) return;
+          if (!view.dragTaskId) return;
           if (e.pressed_button !== "left") return;
+          cx.stop_propagation();
           if (view.dragOverCol !== task.column || view.dragOverTaskId !== task.id) {
             view.dragOverCol = task.column;
             view.dragOverTaskId = task.id;

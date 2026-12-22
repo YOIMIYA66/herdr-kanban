@@ -59,7 +59,6 @@ import {
   parseQuickAddInput,
   isTaskVisibleUnderFilters,
   resolveEditorCreateDefaults,
-  planCloseAction,
   buildTerminalMenuItems,
   CARD_MENU_ROW_HEIGHT,
   CARD_MENU_PADDING_Y,
@@ -104,6 +103,7 @@ import {
   createSpringScrollState,
   createHorizontalScrollState,
   disposeSpringScrollState,
+  planPaneClose,
 } from "./ui.js";
 import { renderHeader, renderSpacePicker, renderNewMenu, renderTerminalsBar, renderPaneHeader } from "./chrome.js";
 import { renderEditor, renderAiPlanner } from "./editor.js";
@@ -1383,7 +1383,7 @@ export default class Kanban extends View {
       mod: "kanban",
       kind: "dialog",
       width: 460,
-      height: 684,
+      height: 710,
       props: { role: "shortcuts" },
     });
   }
@@ -1463,25 +1463,7 @@ export default class Kanban extends View {
       return;
     }
     if (item.kind === "close") {
-      const allSpaces = spaces();
-      const allPanes = panes();
-      const paneInfo = allPanes.find((pane) => pane?.pane === tg.pane) ?? null;
-      const hostSpace = paneInfo ? (allSpaces.find((s) => (s.tabs ?? []).some((tb) => tb.id === paneInfo.tab)) ?? null) : null;
-      const hostTabs = hostSpace?.tabs ?? [];
-      const hostTab = paneInfo ? (hostTabs.find((tb) => tb.id === paneInfo.tab) ?? null) : null;
-      const tabIds = new Set(hostTabs.map((tb) => tb.id));
-      const tabPanes = paneInfo ? allPanes.filter((entry) => entry.tab === paneInfo.tab) : [];
-      const spacePanes = allPanes.filter((entry) => tabIds.has(entry.tab));
-      const paneTitle = paneInfo?.name || paneInfo?.program?.name || paneInfo?.title || "";
-      const plan = planCloseAction({
-        kind: "pane",
-        space: hostSpace,
-        tab: hostTab ? { ...hostTab, name: hostTab.named ? hostTab.name : paneTitle } : null,
-        pane: paneInfo ?? { pane: tg.pane },
-        spaceTabs: hostTabs,
-        tabPanes,
-        spacePanes,
-      });
+      const plan = planPaneClose(tg.pane);
       this.requestCloseAction(plan, { skipBoardRefocus: true });
       return;
     }
