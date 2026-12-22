@@ -104,7 +104,7 @@ The layout declares six native options, read by the mod through `layoutOptions()
 ## Done when
 
 - `herdr-app check mods/kanban` exits `0` with no errors or warnings.
-- `node scripts/verify.mjs --with-herdr` exits `0` with all 152 unit tests (across `tests/*.test.mjs`) and `herdr-app check` passing.
+- `node scripts/verify.mjs --with-herdr` exits `0` with all 172 unit tests (across `tests/*.test.mjs`) and `herdr-app check` passing.
 - Creating a task places it in **Todo**; dragging across and within columns persists across restarts via `kanban-tasks.json`; `Ctrl/⌘ + Z` reverts the move without touching a running terminal.
 - Launching a task opens its tab in the seamless dock, reflects live runtime status on the card, and deleting or archiving the task cleanly closes its linked terminal without closing the host Space.
 - `Space` opens Quick-Look, `?` opens the shortcuts dialog, and the Space switcher opens directly below its trigger button.

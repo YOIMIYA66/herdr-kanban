@@ -348,7 +348,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # 纯单色上箭头图标（空间切换器展开态）
 │   └── preview.svg              # Settings -> Look 预览缩略图
 ├── scripts/                     # 安全安装/卸载脚本与统一 verify.mjs 门禁
-├── tests/                       # 152 项零依赖 Node.js 单元测试（store、batch-tags、renderers、controller、helpers）
+├── tests/                       # 172 项零依赖 Node.js 单元测试（store、batch-tags、renderers、controller、helpers）
 └── .github/                     # CI 工作流、Issue 表单与 PR 模板
 ```
 
