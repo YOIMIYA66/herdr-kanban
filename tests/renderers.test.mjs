@@ -869,7 +869,7 @@ test("renderCardMenu balances shortcut hints and crimson confirm state while ren
           if (prop === "id") { curId = String(args[0] ?? ""); flush(); }
           else if (prop === "child") globalThis.${runtimeKey}.captureText(args[0]);
           else if (prop === "when") { if (args[0] && typeof args[1] === "function") args[1](el); }
-          else if (["w", "h", "bg", "text_color", "flex_none", "flex_1", "items_center"].includes(prop)) {
+          else if (["w", "h", "bg", "text_color", "text_size", "flex_none", "flex_1", "items_center"].includes(prop)) {
             const value = args.length > 0 ? args[0] : true;
             pending[prop] = value;
             if (curId) globalThis.${runtimeKey}.record(curId, prop, value);
@@ -907,10 +907,11 @@ test("renderCardMenu balances shortcut hints and crimson confirm state while ren
       solid_foreground: "#111317", working: "#e5b567", blocked: "#ef6b73", idle: "#6b7280", ansi2: "#7bc88f",
     };
     const m = computeSurfacePalette(t);
-    const cmView = { handle: {}, popupRevealed: true, cardMenuCursor: -1, confirmDelete: false, executors: [{ key: "codex", name: "Codex", installed: true }] };
+    const cmView = { handle: {}, cardMenuCursor: -1, confirmDelete: false, executors: [{ key: "codex", name: "Codex", installed: true }] };
     renderCardMenu(cmView, t);
-    assert.equal(recorded.get("kb-card-menu-card")?.w, 256);
-    assert.equal(recorded.get("kb-card-menu-card")?.h, 417);
+    assert.equal(recorded.get("kb-card-menu")?.bg, t.popover);
+    assert.equal(recorded.get("kb-card-menu")?.text_size, 12.8);
+    assert.equal(recorded.get("kb-menu-quick-look")?.h, 31);
     assert.equal(recorded.get("kb-menu-move-T-7-todo")?.flex_1, true);
     assert.equal(recorded.get("kb-menu-prio-T-7-high")?.flex_1, true);
     for (const hint of ["Enter", "Space", "x", "e", "Del", "Codex"]) {

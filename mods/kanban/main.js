@@ -183,15 +183,6 @@ export default class Kanban extends View {
       this.confirmDelete = false;
       this.menuBusy = false;
       this.cardMenuCursor = -1;
-      this.popupRevealed = checking() || !isSmoothMotion();
-      if (!this.popupRevealed) {
-        cx.timer.after(0, (cx) => {
-          if (!this.disposed) {
-            this.popupRevealed = true;
-            cx.notify();
-          }
-        });
-      }
       return;
     }
 
@@ -1253,24 +1244,15 @@ export default class Kanban extends View {
   openCardMenu(task, live, unmet, isChecked = false) {
     const lang = getLang();
     const cardWidth = computeCardMenuWidth(lang);
-    const padX = 8;
-    const padTop = 2;
-    const padBottom = 16;
     const cardHeight = computeCardMenuHeight({ task, live });
     openOverlay({
       mod: "kanban",
       kind: "popup",
-      frame: "none",
       at: "pointer",
-      width: cardWidth + padX * 2,
-      height: cardHeight + padTop + padBottom,
+      width: cardWidth,
+      height: cardHeight,
       props: {
         role: "card-menu",
-        cardWidth,
-        cardHeight,
-        padX,
-        padTop,
-        padBottom,
         task,
         live,
         unmet,

@@ -463,15 +463,16 @@ export function unmetDepsOf(task, byId) {
   });
 }
 
-export const CARD_MENU_ROW_HEIGHT = 30;
-export const CARD_MENU_ROW_GAP = 2;
+export const CARD_MENU_ROW_HEIGHT = 31;
+export const CARD_MENU_ROW_GAP = 0;
 export const CARD_MENU_HEADER_HEIGHT = 24;
 export const CARD_MENU_INLINE_ROW_HEIGHT = 26;
+export const CARD_MENU_INLINE_BLOCK_HEIGHT = CARD_MENU_INLINE_ROW_HEIGHT * 2 + 6;
 export const CARD_MENU_DIVIDER_HEIGHT = 9;
-export const CARD_MENU_PADDING_Y = 7;
+export const CARD_MENU_PADDING_Y = 5;
 
 export function computeCardMenuWidth(lang = "en") {
-  return lang === "zh" ? 256 : 280;
+  return lang === "zh" ? 260 : 284;
 }
 
 export function computeCardMenuHeight({ task, live } = {}) {
@@ -488,14 +489,12 @@ export function computeCardMenuHeight({ task, live } = {}) {
     Number(!isDoneCol) +
     Number(Boolean(task?.tabName));
   const totalRows = runtimeRows + operationRows;
-  // border(2) + padding(14) + header(24) + 3*divider(27) + 2*inline(52) + fixedGaps(10) = 129
+  // padding(10) + header(24) + 3*divider(27) + inlineBlock(58) = 119
   const fixedChromeHeight =
-    2 +
     CARD_MENU_PADDING_Y * 2 +
     CARD_MENU_HEADER_HEIGHT +
     CARD_MENU_DIVIDER_HEIGHT * 3 +
-    CARD_MENU_INLINE_ROW_HEIGHT * 2 +
-    CARD_MENU_ROW_GAP * 5;
+    CARD_MENU_INLINE_BLOCK_HEIGHT;
   return fixedChromeHeight + totalRows * (CARD_MENU_ROW_HEIGHT + CARD_MENU_ROW_GAP);
 }
 
@@ -1928,7 +1927,7 @@ export function computeSurfacePalette(t = {}) {
   const thumbBg = isDark
     ? mixColors(t.raised, t.foreground, 0.075, t.raised)
     : (t.popover || t.background);
-  const popoverBg = isDark ? mixColors(t.popover, t.raised, 0.24, t.popover) : t.popover;
+  const popoverBg = t.popover || t.surface;
 
   return {
     isDark,
@@ -1972,8 +1971,8 @@ export function computeSurfacePalette(t = {}) {
     pillHover: withAlpha(t.foreground, isDark ? 0.12 : 0.10, t.hover),
     chipBg: withAlpha(t.foreground, isDark ? 0.055 : 0.05, t.chrome),
     chipHover: withAlpha(t.foreground, isDark ? 0.105 : 0.09, t.hover),
-    rowHover: withAlpha(t.foreground, isDark ? 0.075 : 0.06, t.hover),
-    rowActive: withAlpha(t.foreground, isDark ? 0.12 : 0.10, t.selected),
+    rowHover: t.hover || withAlpha(t.foreground, isDark ? 0.09 : 0.06, t.hover),
+    rowActive: t.selected || withAlpha(t.foreground, isDark ? 0.14 : 0.10, t.selected),
 
     // iOS tinted semantic materials
     accentTint: withAlpha(accent, isDark ? 0.14 : 0.10, t.raised),

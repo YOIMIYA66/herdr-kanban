@@ -1334,21 +1334,21 @@ test("countOpenTasksBySpace aggregates open tasks per space and skips done or un
 
 test("computeCardMenuHeight and computeCardMenuWidth match exact rendered card-menu geometry", () => {
   const base = { id: "T-1", title: "Ship fix", column: "todo", tabName: "" };
-  assert.equal(computeCardMenuWidth("zh"), 256);
-  assert.equal(computeCardMenuWidth("en"), 280);
-  assert.equal(computeCardMenuWidth(), 280);
-  assert.equal(computeCardMenuHeight({ task: base, live: null }), 385);
-  assert.equal(computeCardMenuHeight({ task: { ...base, tabName: "T-1 Ship fix" }, live: { status: "blocked", address: "term-1" } }), 449);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked", address: "term-1" } }), 449);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 417);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 449);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 417);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 449);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 449);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 385);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 417);
-  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 449);
-  assert.equal(computeCardMenuHeight(), 385);
+  assert.equal(computeCardMenuWidth("zh"), 260);
+  assert.equal(computeCardMenuWidth("en"), 284);
+  assert.equal(computeCardMenuWidth(), 284);
+  assert.equal(computeCardMenuHeight({ task: base, live: null }), 367);
+  assert.equal(computeCardMenuHeight({ task: { ...base, tabName: "T-1 Ship fix" }, live: { status: "blocked", address: "term-1" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked", address: "term-1" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "blocked" } }), 398);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_progress" }, live: { status: "done" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: null }), 398);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review" }, live: { status: "done" } }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "in_review", tabName: "T-1 Ship fix" }, live: null }), 429);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: null }), 367);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done" }, live: { status: "idle" } }), 398);
+  assert.equal(computeCardMenuHeight({ task: { ...base, column: "done", tabName: "T-1 Ship fix" }, live: { status: "idle" } }), 429);
+  assert.equal(computeCardMenuHeight(), 367);
 });
 
 test("orderEligibleDependencies keeps selected dependencies first without truncation", () => {
@@ -1683,6 +1683,7 @@ test("computeSurfacePalette adapts dark and light themes with translucent hairli
   };
   const dark = computeSurfacePalette(darkTheme);
   assert.equal(dark.isDark, true);
+  assert.equal(dark.popoverBg, darkTheme.popover);
   assert.equal(dark.danger, "#ef6b73");
   assert.equal(dark.dangerSolidInk, "#ffffff");
   assert.match(dark.hairlineFaint, /^#e6e8ed[0-9a-f]{2}$/);

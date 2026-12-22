@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
 import { agents, spaces, panes, terminals, props, run, settings, notify, closeOverlay, shared, setShared } from "herdr";
 import { tr, trCount } from "./i18n.js";
-import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_ROW_GAP, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, computeCardMenuWidth, computeCardMenuHeight, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
+import { COLUMNS, PRIORITIES, CARD_MENU_ROW_HEIGHT, CARD_MENU_HEADER_HEIGHT, CARD_MENU_INLINE_ROW_HEIGHT, CARD_MENU_PADDING_Y, unmetDepsOf, findUnblockedDependents, filterArchivedTasks, normalizeTags, normalizeNavKey, truncateGraphemes, toggleArchiveTagQuery, stepQuickLookTask } from "./store.js";
 import { STATUS_META, TAG_KEY, TOGGLE_SELECT_TASK_KEY, dot, breathingDot, getLang, readTerminalTail, isSmoothMotion, executorLabel, shortExecutorLabel, matchLiveTask, closeLinkedTerminal, ghostIconBtn, cardPillBtn, tagPill, sheetSectionLabel, sheetTextField, sheetEscBtn, sheetPill, sheetFooterBtn, scrollableSection, surfaceOf, withAlpha } from "./ui.js";
 
 export function renderCardMenu(view, t) {
@@ -14,15 +14,8 @@ export function renderCardMenu(view, t) {
   const live = p.live ?? null;
   const unmet = Array.isArray(p.unmet) ? p.unmet : [];
   const isDoneCol = task.column === "done";
-  const smooth = isSmoothMotion();
-  const revealed = Boolean(view.popupRevealed) || !smooth;
-  const cardWidth = Number(p.cardWidth) || computeCardMenuWidth(lang);
-  const cardHeight = Number(p.cardHeight) || computeCardMenuHeight({ task, live });
-  const padX = Number(p.padX ?? 8);
-  const padTop = Number(p.padTop ?? 2);
-  const padBottom = Number(p.padBottom ?? 16);
-  const labelColW = lang === "zh" ? 40 : 46;
-  const divider = () => div().h(1).my(4).mx(6).bg(m.divider).flex_none();
+  const labelColW = lang === "zh" ? 42 : 48;
+  const divider = () => div().h(1).mx(7).my(4).bg(m.divider).flex_none();
   const rows = [];
   const addRow = (id, iconPath, label, onClick, opts = {}) =>
     rows.push({
@@ -93,12 +86,12 @@ export function renderCardMenu(view, t) {
       .h(CARD_MENU_ROW_HEIGHT)
       .px(8)
       .gap(9)
-      .rounded(7.5)
+      .rounded(7)
       .items_center()
       .flex_none()
       .when(r.dangerSolid, (el) => el.bg(m.danger).shadow_xs())
-      .when(!r.dangerSolid && focused, (el) => el.bg(r.danger ? m.dangerTint : m.rowHover))
-      .text_size(12.25)
+      .when(!r.dangerSolid && focused, (el) => el.bg(r.danger ? m.dangerTint : m.rowActive))
+      .text_size(12.8)
       .when(r.medium, (el) => el.font_medium())
       .text_color(r.dangerSolid ? m.dangerSolidInk : r.color)
       .cursor_pointer()
@@ -116,11 +109,11 @@ export function renderCardMenu(view, t) {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((e, cx) => r.onClick(e, cx))
       .when(Boolean(r.iconPath), (el) =>
-        el.child(svg(r.iconPath).size(13.5).text_color(r.dangerSolid ? m.dangerSolidInk : r.iconColor).flex_none()),
+        el.child(svg(r.iconPath).size(14).text_color(r.dangerSolid ? m.dangerSolidInk : r.iconColor).flex_none()),
       )
       .child(div().flex_1().min_w(0).truncate().child(r.label))
       .when(Boolean(r.shortcut), (el) =>
-        el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(r.shortcut)),
+        el.child(div().flex_none().text_size(11).text_color(t.dim).child(r.shortcut)),
       );
   };
 
@@ -290,7 +283,6 @@ export function renderCardMenu(view, t) {
   return v_flex()
     .id("kb-card-menu")
     .track_focus(view.handle)
-    .on_mouse_down("left", () => closeOverlay(p.overlay))
     .on_key_down((e, cx) => {
       const key = normalizeNavKey(e.key);
       if (key === "escape") {
@@ -312,126 +304,104 @@ export function renderCardMenu(view, t) {
         cx.stop_propagation();
       }
     })
-    .size_full()
-    .pl(padX)
-    .pr(padX)
-    .pt(padTop)
-    .pb(padBottom)
+    .w_full()
+    .min_h(0)
+    .p(CARD_MENU_PADDING_Y)
+    .bg(m.popoverBg)
+    .text_size(12.8)
+    .child(
+      h_flex()
+        .h(CARD_MENU_HEADER_HEIGHT)
+        .px(8)
+        .gap(8)
+        .items_center()
+        .flex_none()
+        .tooltip(`${task.id} · ${task.title}`)
+        .child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(5)
+            .items_center()
+            .child(div().text_size(11).font_semibold().text_color(t.dim).flex_none().child(task.id))
+            .child(div().text_size(11).text_color(t.dim).opacity(0.6).flex_none().child("·"))
+            .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(shortTitle)),
+        )
+        .when(Boolean(execText), (el) =>
+          el.child(div().flex_none().text_size(10.5).text_color(t.dim).opacity(0.85).child(execText)),
+        ),
+    )
+    .children(rows.slice(0, runtimeCount).map((_r, idx) => row(idx)))
+    .child(divider())
     .child(
       v_flex()
-        .id("kb-card-menu-card")
-        .relative()
-        .w(cardWidth)
-        .h(cardHeight)
-        .top(revealed ? 0 : -5)
-        .opacity(revealed ? 1 : 0.15)
-        .rounded(12)
-        .bg(m.popoverBg)
-        .border(1)
-        .border_color(m.popoverBorder)
-        .shadow_xl()
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .when(smooth, (el) =>
-          el
-            .spring("top", { response: 135, damping: 1 })
-            .transition("opacity", { duration: 130, easing: "ease-out" }),
+        .flex_none()
+        .py(1)
+        .gap(4)
+        .child(
+          h_flex()
+            .h(CARD_MENU_INLINE_ROW_HEIGHT)
+            .px(8)
+            .gap(6)
+            .items_center()
+            .flex_none()
+            .child(div().w(labelColW).flex_none().text_size(11).font_medium().text_color(t.dim).child(tr(lang, "moveToMenu")))
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(4)
+                .items_center()
+                .children(
+                  COLUMNS.map((col) =>
+                    pill(
+                      `kb-menu-move-${task.id}-${col.key}`,
+                      tr(lang, menuColumnKeys[col.key]),
+                      task.column === col.key,
+                      (_e, cx) => {
+                        if (task.column === col.key) return;
+                        view.moveTask(cx, task.id, col.key, null, p.overlay);
+                      },
+                      col.key === "todo" ? null : t[col.token],
+                    ),
+                  ),
+                ),
+            ),
         )
         .child(
-          v_flex()
-            .size_full()
-            .rounded(11)
-            .overflow_hidden()
-            .p(CARD_MENU_PADDING_Y)
-            .gap(CARD_MENU_ROW_GAP)
+          h_flex()
+            .h(CARD_MENU_INLINE_ROW_HEIGHT)
+            .px(8)
+            .gap(6)
+            .items_center()
+            .flex_none()
+            .child(div().w(labelColW).flex_none().text_size(11).font_medium().text_color(t.dim).child(tr(lang, "fieldPriority")))
             .child(
               h_flex()
-                .h(CARD_MENU_HEADER_HEIGHT)
-                .px(8)
-                .gap(8)
+                .flex_1()
+                .min_w(0)
+                .gap(4)
                 .items_center()
-                .flex_none()
-                .tooltip(`${task.id} · ${task.title}`)
-                .child(
-                  h_flex()
-                    .flex_1()
-                    .min_w(0)
-                    .gap(5)
-                    .items_center()
-                    .child(div().text_size(10.5).font_semibold().text_color(t.dim).flex_none().child(task.id))
-                    .child(div().text_size(10.5).text_color(t.dim).opacity(0.6).flex_none().child("·"))
-                    .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(shortTitle)),
-                )
-                .when(Boolean(execText), (el) =>
-                  el.child(div().flex_none().text_size(10).text_color(t.dim).opacity(0.85).child(execText)),
-                ),
-            )
-            .children(rows.slice(0, runtimeCount).map((_r, idx) => row(idx)))
-            .child(divider())
-            .child(
-              h_flex()
-                .h(CARD_MENU_INLINE_ROW_HEIGHT)
-                .px(8)
-                .gap(6)
-                .items_center()
-                .flex_none()
-                .child(div().w(labelColW).flex_none().text_size(10.5).font_medium().text_color(t.dim).child(tr(lang, "moveToMenu")))
-                .child(
-                  h_flex()
-                    .flex_1()
-                    .min_w(0)
-                    .gap(4)
-                    .items_center()
-                    .children(
-                      COLUMNS.map((col) =>
-                        pill(
-                          `kb-menu-move-${task.id}-${col.key}`,
-                          tr(lang, menuColumnKeys[col.key]),
-                          task.column === col.key,
-                          (_e, cx) => {
-                            if (task.column === col.key) return;
-                            view.moveTask(cx, task.id, col.key, null, p.overlay);
-                          },
-                          col.key === "todo" ? null : t[col.token],
-                        ),
-                      ),
+                .children(
+                  PRIORITIES.map((prio) =>
+                    pill(
+                      `kb-menu-prio-${task.id}-${prio.key}`,
+                      tr(lang, priorityLabelKeys[prio.key]),
+                      task.priority === prio.key,
+                      (_e, cx) => {
+                        if (task.priority === prio.key) return;
+                        view.setCardMenuPriority(cx, task, prio.key);
+                      },
+                      t[prio.token],
                     ),
+                  ),
                 ),
-            )
-            .child(
-              h_flex()
-                .h(CARD_MENU_INLINE_ROW_HEIGHT)
-                .px(8)
-                .gap(6)
-                .items_center()
-                .flex_none()
-                .child(div().w(labelColW).flex_none().text_size(10.5).font_medium().text_color(t.dim).child(tr(lang, "fieldPriority")))
-                .child(
-                  h_flex()
-                    .flex_1()
-                    .min_w(0)
-                    .gap(4)
-                    .items_center()
-                    .children(
-                      PRIORITIES.map((prio) =>
-                        pill(
-                          `kb-menu-prio-${task.id}-${prio.key}`,
-                          tr(lang, priorityLabelKeys[prio.key]),
-                          task.priority === prio.key,
-                          (_e, cx) => {
-                            if (task.priority === prio.key) return;
-                            view.setCardMenuPriority(cx, task, prio.key);
-                          },
-                          t[prio.token],
-                        ),
-                      ),
-                    ),
-                ),
-            )
-            .child(divider())
-            .children(rows.slice(runtimeCount, -1).map((_r, i) => row(runtimeCount + i)))
-            .when(rows.length > runtimeCount, (el) => el.child(divider()).child(row(rows.length - 1))),
+            ),
         ),
-    );
+    )
+    .child(divider())
+    .children(rows.slice(runtimeCount, -1).map((_r, i) => row(runtimeCount + i)))
+    .when(rows.length > runtimeCount, (el) => el.child(divider()).child(row(rows.length - 1)));
 }
 
 export function renderArchive(view, t, cx) {
