@@ -26,6 +26,7 @@ export function renderCardMenu(view, t) {
       color: opts.color ?? t.foreground,
       iconColor: opts.iconColor ?? (opts.color ?? t.muted),
       shortcut: opts.shortcut ?? "",
+      hotkey: opts.hotkey ?? "",
       medium: Boolean(opts.medium),
       danger: Boolean(opts.danger),
       dangerSolid: Boolean(opts.dangerSolid),
@@ -140,7 +141,7 @@ export function renderCardMenu(view, t) {
         run("terminal.peek", { terminal: live.address });
         closeOverlay(p.overlay);
       },
-      { color: t.blocked, iconColor: t.blocked, shortcut: "p", tooltipText: tr(lang, "peekTip") },
+      { color: t.blocked, iconColor: t.blocked, shortcut: "p", hotkey: "p", tooltipText: tr(lang, "peekTip") },
     );
   }
   if (task.column === "in_progress" && live?.status === "done") {
@@ -206,7 +207,7 @@ export function renderCardMenu(view, t) {
       closeOverlay(p.overlay);
       view.openQuickLook(task);
     },
-    { shortcut: "Space", tooltipText: tr(lang, "quickLookTip") },
+    { shortcut: "Space", hotkey: "space", tooltipText: tr(lang, "quickLookTip") },
   );
   addRow(
     "kb-menu-select",
@@ -216,7 +217,7 @@ export function renderCardMenu(view, t) {
       setShared(TOGGLE_SELECT_TASK_KEY, { rev: Date.now() + Math.random(), taskId: task.id });
       closeOverlay(p.overlay);
     },
-    { color: p.isChecked ? t.accent : t.foreground, iconColor: p.isChecked ? t.accent : t.muted, shortcut: "x" },
+    { color: p.isChecked ? t.accent : t.foreground, iconColor: p.isChecked ? t.accent : t.muted, shortcut: "x", hotkey: "x" },
   );
   if (task.column === "in_progress" || task.column === "in_review") {
     addRow("kb-menu-handoff", "mods/workspace-chrome/git-compare.svg", tr(lang, "handoffMenu"), () => {
@@ -239,7 +240,7 @@ export function renderCardMenu(view, t) {
       closeOverlay(p.overlay);
       view.openEditor(task, "", view.allTasks);
     },
-    { shortcut: "e" },
+    { shortcut: "e", hotkey: "e" },
   );
   addRow("kb-menu-duplicate", "mods/workspace-chrome/plus.svg", tr(lang, "duplicateTask"), (_e, cx) =>
     view.duplicateCardMenuTask(cx, task),
@@ -269,6 +270,7 @@ export function renderCardMenu(view, t) {
       dangerSolid: Boolean(view.confirmDelete),
       medium: Boolean(view.confirmDelete),
       shortcut: view.confirmDelete ? "" : "Del",
+      hotkey: "delete",
     },
   );
 
@@ -285,6 +287,8 @@ export function renderCardMenu(view, t) {
     .track_focus(view.handle)
     .on_key_down((e, cx) => {
       const key = normalizeNavKey(e.key);
+      const ch = String(e.key_char ?? "");
+      const mod = Boolean(e.modifiers?.control || e.modifiers?.platform || e.modifiers?.alt);
       if (key === "escape") {
         closeOverlay(p.overlay);
         cx.stop_propagation();
@@ -302,6 +306,18 @@ export function renderCardMenu(view, t) {
       } else if (key === "enter") {
         invokeRow(cursor >= 0 ? cursor : 0, cx);
         cx.stop_propagation();
+      } else if (!mod) {
+        const hotkey =
+          key === "space" || key === " " || ch === " "
+            ? "space"
+            : key === "delete" || key === "backspace"
+              ? "delete"
+              : key;
+        const matchIdx = rows.findIndex((item) => item.hotkey && item.hotkey === hotkey);
+        if (matchIdx >= 0) {
+          invokeRow(matchIdx, cx);
+          cx.stop_propagation();
+        }
       }
     })
     .w_full()
@@ -449,6 +465,7 @@ export function renderArchive(view, t, cx) {
     .text_color(t.foreground)
     .child(
       h_flex()
+        .flex_none()
         .items_center()
         .gap(7)
         .child(div().text_size(15.5).font_semibold().child(tr(lang, "archiveTitle")))
@@ -467,6 +484,11 @@ export function renderArchive(view, t, cx) {
         .border(1)
         .border_color(view.archiveSearchFocused ? m.accentFocusRing : m.inputBorder)
         .bg(m.wellBg)
+        .cursor_text()
+        .on_mouse_down("left", (_e, cx) => {
+          cx.stop_propagation();
+          if (!view.archiveSearchFocused) view.archiveSearchInput?.focus?.();
+        })
         .child(
           svg("mods/workspace-chrome/search.svg")
             .size(12.5)
@@ -512,7 +534,7 @@ export function renderArchive(view, t, cx) {
         v_flex()
           .gap(7)
           .when(filtered.length === 0, (el) =>
-          el.child(div().p(18).rounded(11).bg(m.emptyWellBg).text_size(11.5).text_color(t.dim).child(tr(lang, archived.length === 0 ? "archiveEmpty" : "archiveNoMatches"))),
+          el.child(div().flex_none().p(18).rounded(11).bg(m.emptyWellBg).text_size(11.5).text_color(t.dim).child(tr(lang, archived.length === 0 ? "archiveEmpty" : "archiveNoMatches"))),
         )
         .children(filtered.map((task) =>
           v_flex()
@@ -560,7 +582,7 @@ export function renderArchive(view, t, cx) {
                           px: 5,
                           maxW: 96,
                           textSize: 9.5,
-                          radius: 4,
+                          radius: 5.5,
                           tooltip: tr(lang, "archiveTagFilterTip", { tag }),
                           onClick: (_e, cx) => {
                             const next = toggleArchiveTagQuery(view.archiveQuery, tag);
@@ -1156,13 +1178,15 @@ export function renderConfirm(view, t) {
     .text_color(t.foreground)
     .child(
       h_flex()
+        .flex_none()
         .items_center()
         .child(div().flex_1().text_size(15.5).font_semibold().child(title))
         .child(sheetEscBtn(t, "kb-confirm-esc", () => closeOverlay(p.overlay))),
     )
-    .child(div().flex_1().min_h(0).text_size(12.5).text_color(t.muted).child(detail))
+    .child(div().flex_1().min_h(0).pt(2).text_size(12.5).text_color(t.muted).child(detail))
     .child(
       h_flex()
+        .flex_none()
         .justify_end()
         .gap(8)
         .items_center()

@@ -325,7 +325,7 @@ export function renderCard(
                     px: 5,
                     maxW: compact ? 74 : 88,
                     textSize: compact ? 9.5 : 10,
-                    radius: 4,
+                    radius: 5.5,
                     tooltip: tr(lang, "tagFilterTip", { tag }),
                     onClick: (_e, cx) => {
                       cx.stop_propagation();

@@ -526,13 +526,27 @@ test("Quick-Look, Space Picker, and Card Menu handle GPUI native arrow keys and 
     assert.equal(spView.spaceCursor, 7);
     assert.ok(spView.spaceScroll.y > 0, `expected spaceScroll.y (${spView.spaceScroll.y}) to advance to reveal row 7`);
 
-    // Card Menu starts unfocused (-1) and activates keyboard focus on "down"
-    const cmView = { handle: {}, popupRevealed: true, cardMenuCursor: -1, confirmDelete: false };
+    // Card Menu starts unfocused (-1), activates keyboard focus on "down", and dispatches advertised hotkeys live
+    const cmEvents = [];
+    const cmView = {
+      handle: {},
+      popupRevealed: true,
+      cardMenuCursor: -1,
+      confirmDelete: false,
+      allTasks: tasks,
+      openQuickLook: (task) => cmEvents.push(`ql:${task.id}`),
+      openEditor: (task) => cmEvents.push(`edit:${task.id}`),
+      deleteCardMenuTask: (_cx, task) => cmEvents.push(`delete:${task.id}`),
+    };
     renderCardMenu(cmView, t);
     const cmKey = capturedKeyHandlers.get("kb-card-menu");
     assert.equal(typeof cmKey, "function");
     cmKey({ key: "down", modifiers: {} }, cx);
     assert.equal(cmView.cardMenuCursor, 0);
+    cmKey({ key: "space", key_char: " ", modifiers: {} }, cx);
+    cmKey({ key: "e", modifiers: {} }, cx);
+    cmKey({ key: "delete", modifiers: {} }, cx);
+    assert.deepEqual(cmEvents, ["ql:T-1", "edit:T-1", "delete:T-1"]);
   } finally {
     hooks.deregister();
     delete globalThis[runtimeKey];

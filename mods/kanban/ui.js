@@ -537,7 +537,11 @@ export function ghostIconBtn(t, id, iconPath, tooltipText, onClick, opts = {}) {
     .when(!disabled, (el) =>
       el
         .cursor_pointer()
-        .hover((s) => s.bg(active ? m.accentTintHover : m.controlHover).text_color(opts.hoverColor ?? (active ? t.accent : t.foreground)))
+        .hover((s) =>
+          s
+            .bg(opts.hoverBg ?? (active ? m.accentTintHover : m.controlHover))
+            .text_color(opts.hoverColor ?? (active ? t.accent : t.foreground)),
+        )
         .active((s) => s.opacity(0.76))
         .on_click(onClick),
     )

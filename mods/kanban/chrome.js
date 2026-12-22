@@ -226,8 +226,12 @@ export function renderHeader(view, t, cx) {
         .bg(m.wellBg)
         .border(1)
         .border_color(view.searchFocused ? m.accentFocusRing : m.inputBorder)
+        .cursor_text()
         .when(smooth, (el) => el.spring("width", { response: 155, damping: 1 }))
-        .on_mouse_down("left", stop)
+        .on_mouse_down("left", (_e, cx) => {
+          cx.stop_propagation();
+          if (!view.searchFocused) activeSearch?.focus?.();
+        })
         .on_key_down((e, cx) => {
           if (e.key !== "escape") return;
           if (query) {
@@ -423,7 +427,7 @@ export function renderSpacePicker(view, t) {
       .when(!active && keyFocused, (el) => el.bg(m.rowActive))
       .text_size(12.8)
       .when(active, (el) => el.font_medium())
-      .text_color(active || keyFocused ? t.foreground : t.muted)
+      .text_color(t.foreground)
       .cursor_pointer()
       .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
       .hover((s) => s.bg(active ? m.rowActive : m.rowHover).text_color(t.foreground))
@@ -607,7 +611,7 @@ export function renderSpacePicker(view, t) {
                 .child(
                   row(
                     "kb-sp-open-folder",
-                    svg("mods/workspace-chrome/folder-plus.svg").size(13).text_color(t.muted).flex_none(),
+                    svg("mods/workspace-chrome/folder-plus.svg").size(14).text_color(t.muted).flex_none(),
                     tr(lang, "openFolder"),
                     null,
                     {
@@ -620,7 +624,7 @@ export function renderSpacePicker(view, t) {
                 .child(
                   row(
                     "kb-sp-new",
-                    svg("mods/workspace-chrome/plus.svg").size(13).text_color(t.muted).flex_none(),
+                    svg("mods/workspace-chrome/plus.svg").size(14).text_color(t.muted).flex_none(),
                     tr(lang, "newSpace"),
                     null,
                     {
@@ -711,7 +715,7 @@ export function renderNewMenu(view, t) {
       .child(leading)
       .child(div().flex_1().min_w(0).truncate().child(label))
       .when(Boolean(hint), (el) =>
-        el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(hint)),
+        el.child(div().flex_none().text_size(11).text_color(t.dim).child(hint)),
       );
   };
 
@@ -906,7 +910,7 @@ export function renderNewMenu(view, t) {
                   row(
                     "kb-nm-space",
                     svg("mods/workspace-chrome/plus.svg")
-                      .size(13)
+                      .size(14)
                       .text_color(cursor === footerStartIndex ? t.foreground : t.muted)
                       .flex_none(),
                     tr(lang, "newMenuNewSpace"),
@@ -918,7 +922,7 @@ export function renderNewMenu(view, t) {
                   row(
                     "kb-nm-worktree-new",
                     svg("mods/workspace-chrome/branch.svg")
-                      .size(13)
+                      .size(14)
                       .text_color(!activeSpace ? t.dim : cursor === footerStartIndex + 1 ? t.foreground : t.muted)
                       .flex_none(),
                     tr(lang, "newMenuNewWorktree"),
@@ -930,7 +934,7 @@ export function renderNewMenu(view, t) {
                   row(
                     "kb-nm-worktree-open",
                     svg("mods/workspace-chrome/branch.svg")
-                      .size(13)
+                      .size(14)
                       .text_color(!activeSpace ? t.dim : cursor === footerStartIndex + 2 ? t.foreground : t.muted)
                       .flex_none(),
                     tr(lang, "newMenuOpenWorktree"),
@@ -1405,7 +1409,7 @@ export function renderPaneHeader(view, t) {
                 if (typeof view.requestCloseAction === "function") view.requestCloseAction(plan);
                 else if (plan?.command?.name) run(plan.command.name, plan.command.args ?? {});
               },
-              { size: 22, iconSize: 11, color: pt.dim, hoverColor: pt.blocked },
+              { size: 22, iconSize: 11, color: pt.dim, hoverColor: pt.blocked, hoverBg: withAlpha(pt.blocked, 0.16, pt.hover) },
             ),
           ),
         ),

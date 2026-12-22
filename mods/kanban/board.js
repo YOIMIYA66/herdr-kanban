@@ -590,7 +590,7 @@ export function renderBoard(view, t, cx) {
                                           px: 5,
                                           maxW: 78,
                                           textSize: 9.5,
-                                          radius: 4,
+                                          radius: 5.5,
                                         }),
                                       ),
                                     )

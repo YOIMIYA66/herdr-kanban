@@ -456,17 +456,21 @@ export function renderBoardBottomBars(
                 .child(
                   h_flex()
                     .id("kb-batch-tag-input-box")
-                    .w(176)
-                    .h(24)
-                    .px(7)
+                    .w(184)
+                    .h(26)
+                    .px(8)
                     .gap(4)
                     .flex_none()
                     .items_center()
                     .rounded(7)
                     .bg(m.wellBg)
                     .border(1)
-                    .border_color(view.batchTagFocused ? m.accentFocusRing : m.hairline)
-                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                    .border_color(view.batchTagFocused ? m.accentFocusRing : m.inputBorder)
+                    .cursor_text()
+                    .on_mouse_down("left", (_e, cx) => {
+                      cx.stop_propagation();
+                      if (!view.batchTagFocused) view.activeBatchTagInput()?.focus?.();
+                    })
                     .on_key_down((e, cx) => {
                       if (e.key !== "escape") return;
                       view.closeBatchTagMode(cx, true);
