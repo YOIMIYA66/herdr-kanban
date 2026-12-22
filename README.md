@@ -349,7 +349,7 @@ herdr-kanban/
 │   ├── chevron-up.svg           # Monochrome upward chevron for the open Space switcher
 │   └── preview.svg              # Settings -> Look preview thumbnail
 ├── scripts/                     # Safe install/uninstall scripts + unified verify.mjs gate
-├── tests/                       # 137 zero-dependency Node.js tests (store, batch-tags, renderers, controller, helpers)
+├── tests/                       # 152 zero-dependency Node.js tests (store, batch-tags, renderers, controller, helpers)
 └── .github/                     # CI workflow, Issue forms, and PR template
 ```
 
