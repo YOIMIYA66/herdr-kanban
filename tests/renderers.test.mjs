@@ -1087,3 +1087,596 @@ test("terminal right-click menu resolves terminal-menu role, localizes ZH/EN lab
     delete globalThis[runtimeKey];
   }
 });
+
+function createRecordingElementBaseSource(runtimeKey) {
+  return `
+    const createElement = () => {
+      const state = {
+        id: "",
+        styles: {},
+        texts: [],
+        tooltips: [],
+        children: [],
+        events: [],
+        calls: [],
+      };
+      const rt = () => globalThis.${runtimeKey};
+      rt().__records.push(state);
+      let el;
+      el = new Proxy({}, {
+        get: (_target, prop) => {
+          if (prop === "__state") return state;
+          return (...args) => {
+            if (prop === "id") {
+              state.id = String(args[0] ?? "");
+            } else if (prop === "child") {
+              const child = args[0];
+              if (typeof child === "string" || typeof child === "number") state.texts.push(String(child));
+              else if (child && child.__state) state.children.push(child.__state);
+            } else if (prop === "children") {
+              for (const child of args[0] ?? []) {
+                if (typeof child === "string" || typeof child === "number") state.texts.push(String(child));
+                else if (child && child.__state) state.children.push(child.__state);
+              }
+            } else if (prop === "tooltip") {
+              state.tooltips.push(args[0]);
+            } else if (prop === "when") {
+              if (args[0] && typeof args[1] === "function") args[1](el);
+            } else if (prop === "on_key_down") {
+              state.events.push(["key", args[0]]);
+              if (state.id) rt().__handlers.set("key:" + state.id, args[0]);
+            } else if (prop === "on_mouse_up") {
+              state.events.push(["mouseup", args[0], args[1]]);
+              if (state.id) rt().__handlers.set("mouseup:" + state.id + ":" + args[0], args[1]);
+            } else if (prop === "on_mouse_down") {
+              state.events.push(["mousedown", args[0], args[1]]);
+              if (state.id) rt().__handlers.set("mousedown:" + state.id + ":" + args[0], args[1]);
+            } else if (prop === "on_click") {
+              state.events.push(["click", args[0]]);
+              if (state.id) rt().__handlers.set("click:" + state.id, args[0]);
+            } else if (prop === "on_drop") {
+              state.events.push(["drop", args[0]]);
+              if (state.id) rt().__handlers.set("drop:" + state.id, args[0]);
+            } else if (prop === "bg" || prop === "text_color" || prop === "border_color") {
+              state.styles[prop] = args[0];
+            } else if (prop === "spring" || prop === "transition" || prop === "loop" || prop === "spin") {
+              state.calls.push(String(prop));
+              rt().__calls.push(String(prop));
+            }
+            return el;
+          };
+        },
+      });
+      return el;
+    };
+  `;
+}
+
+function collectRecordTexts(state, out = []) {
+  out.push(...(state?.texts ?? []));
+  for (const child of state?.children ?? []) collectRecordTexts(child, out);
+  return out;
+}
+
+async function useRecordingRendererRuntime(runtimeKey, runtime, fn) {
+  const { registerHooks } = await import("node:module");
+  const state = {
+    ...runtime,
+    __records: [],
+    __handlers: new Map(),
+    __calls: [],
+  };
+  globalThis[runtimeKey] = state;
+  const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const elementBase = createRecordingElementBaseSource(runtimeKey);
+  const herdrExports = [
+    "agents", "spaces", "panes", "terminals", "focused", "props", "run", "theme", "window", "layout",
+    "settings", "keys", "knownAgents", "openOverlay", "closeOverlay", "pickFolder", "pickFiles", "setAgentOrder", "appHome",
+    "readTextFile", "writeTextFile", "shared", "setShared", "checking", "notify", "nextCommand", "watchFolder",
+    "setBadge", "setWindowTitle", "layoutOptions", "home", "terminalRows", "updates",
+  ];
+  const herdrSource = `
+    const runtime = () => globalThis.${runtimeKey};
+    ${herdrExports.map((name) => `export const ${name} = (...args) => runtime().${name}(...args);`).join("\n")}
+  `;
+  const gpuiKitSource = `${elementBase}
+    export class View {};
+    export const div = createElement;
+    export const svg = createElement;
+    export const image = createElement;
+  `;
+  const gpuiBaseSource = `${elementBase}
+    export const h_flex = createElement;
+    export const v_flex = createElement;
+    export const Input = { new: createElement };
+    export const Textarea = { new: createElement };
+    export const TextView = { markdown: createElement };
+    export const Scrollbar = { new: createElement, vertical: createElement, horizontal: createElement };
+  `;
+  const urls = new Map([
+    ["herdr", dataUrl(herdrSource)],
+    ["gpui-kit", dataUrl(gpuiKitSource)],
+    ["gpui-base", dataUrl(gpuiBaseSource)],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const url = urls.get(specifier);
+      if (url) return { url, shortCircuit: true };
+      if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/mods/kanban/")) {
+        const resolved = new URL(specifier, context.parentURL);
+        resolved.search = runtimeKey;
+        return { url: resolved.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    return await fn({
+      runtime: state,
+      importModule: (name) => import(`../mods/kanban/${name}.js?${runtimeKey}`),
+    });
+  } finally {
+    hooks.deregister();
+    delete globalThis[runtimeKey];
+  }
+}
+
+function baseRendererRuntime(overrides = {}) {
+  return {
+    agents: () => [],
+    spaces: () => [],
+    panes: () => [],
+    terminals: () => [],
+    focused: () => null,
+    props: () => ({ lang: "en" }),
+    run: () => {},
+    window: () => ({ platform: "windows", titlebar: "none", fullscreen: false, maximized: false }),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1, wsl: "" }),
+    keys: () => [],
+    shared: () => undefined,
+    setShared: () => {},
+    checking: () => false,
+    notify: () => {},
+    closeOverlay: () => {},
+    pickFiles: async () => [],
+    setAgentOrder: () => {},
+    setBadge: () => {},
+    setWindowTitle: () => {},
+    layoutOptions: () => ({ motion: "reduced", space_marks: "color", card_density: "comfortable", blocked_preview: "on" }),
+    home: () => "/home/user",
+    terminalRows: () => ({ total: 0, rows: [] }),
+    updates: () => ({ app: {}, mode: "auto" }),
+    ...overrides,
+  };
+}
+
+test("renderBoard same-column background drop appends non-last cards to end and skips already-last cards", async () => {
+  const runtimeKey = "__kanbanBoardSameColEndDropTest";
+  const tasks = [
+    { id: "T-1", title: "First", description: "", column: "todo", priority: "medium", role: "shell", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 1, updatedAt: 1 },
+    { id: "T-2", title: "Second", description: "", column: "todo", priority: "medium", role: "shell", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 2, updatedAt: 2 },
+  ];
+  const moves = [];
+  const stops = [];
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      spaces: () => [{ id: "s-1", name: "acme", active: true, folder: "/work", tabs: [] }],
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderBoard } = await importModule("board");
+      const t = createMockTheme();
+      const cx = { ...createMockCx(), stop_propagation: () => stops.push(true) };
+      const view = {
+        boardHandle: {},
+        store: { tasks },
+        executors: [],
+        selectedIds: new Set(),
+        selectMode: false,
+        undoStack: [],
+        redoStack: [],
+        undoBanner: null,
+        quickAddOpen: false,
+        batchTagOpen: false,
+        boardRawWidth: 1200,
+        tagBarScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+        unlinkedAgentsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+        syncIfStale: () => {},
+        clearDragState: () => {
+          view.dragTaskId = null;
+          view.dragOriginCol = null;
+        },
+        moveTask: (...args) => moves.push(args),
+      };
+      renderBoard(view, t, cx);
+      const colDrop = runtime.__handlers.get("mouseup:kb-col-todo:left");
+      assert.equal(typeof colDrop, "function");
+
+      view.dragTaskId = "T-1";
+      view.dragOriginCol = "todo";
+      colDrop({}, cx);
+      assert.equal(moves.length, 1);
+      assert.equal(moves[0][0], cx);
+      assert.equal(moves[0][1], "T-1");
+      assert.equal(moves[0][2], "todo");
+      assert.equal(moves[0][3], null);
+      assert.equal(moves[0][4], null);
+      assert.deepEqual(moves[0][5], { appendToEnd: true });
+      assert.ok(stops.length >= 1);
+
+      moves.length = 0;
+      stops.length = 0;
+      view.dragTaskId = "T-2";
+      view.dragOriginCol = "todo";
+      colDrop({}, cx);
+      assert.equal(moves.length, 0);
+      assert.equal(stops.length, 0);
+    },
+  );
+});
+
+test("renderCard honors hoisted lang/smooth/showBlockedPreview options and preserves executor badge/tooltip", async () => {
+  const runtimeKey = "__kanbanCardHoistedPropsTest";
+  const executorName = "Extremely Long Executor Name";
+  const expectedBadge = "Extremely Lon…";
+  let langProp = "en";
+  let layoutOpt = { motion: "reduced", blocked_preview: "off" };
+  const tailCalls = [];
+  const task = { id: "T-1", title: "Ship", description: "", column: "todo", priority: "medium", role: "codex", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 1, updatedAt: 1 };
+  const shellTask = { ...task, id: "T-2", title: "Shell task", role: "shell" };
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      props: () => ({ lang: langProp }),
+      layoutOptions: () => layoutOpt,
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderCard } = await importModule("card");
+      const t = createMockTheme();
+      const view = {
+        store: { tasks: [task], archived: [] },
+        executors: [{ key: "codex", name: executorName, installed: true }],
+        selectedTaskId: null,
+        dragTaskId: null,
+        dragOverCol: null,
+        dragOverTaskId: null,
+        readCachedTail: (live) => {
+          tailCalls.push(live);
+          return "cached whisper";
+        },
+      };
+      const byId = new Map([[task.id, task]]);
+      const render = (targetTask, live, opts) => {
+        runtime.__records.length = 0;
+        runtime.__calls.length = 0;
+        renderCard(view, t, targetTask, byId, live, null, false, false, null, opts);
+        return runtime.__records;
+      };
+
+      const defaultRecords = render(task, null, undefined);
+      const defaultBadges = defaultRecords.filter((r) => r.texts.includes(expectedBadge));
+      assert.equal(defaultBadges.length, 1);
+      assert.ok(defaultBadges[0].tooltips.includes(executorName));
+
+      const explicitRecords = render(task, null, { lang: "en", smooth: false, showBlockedPreview: false });
+      const explicitBadges = explicitRecords.filter((r) => r.texts.includes(expectedBadge));
+      assert.equal(explicitBadges.length, 1);
+      assert.ok(explicitBadges[0].tooltips.includes(executorName));
+
+      runtime.__records.length = 0;
+      renderCard(view, t, shellTask, byId, null, null, false, false, null, { lang: "zh" });
+      assert.ok(runtime.__records.some((r) => r.texts.includes("终端 Shell")));
+
+      layoutOpt = { motion: "reduced", blocked_preview: "off" };
+      render(task, null, { smooth: true });
+      assert.ok(runtime.__calls.includes("spring"));
+
+      layoutOpt = { motion: "smooth", blocked_preview: "off" };
+      render(task, null, { smooth: false });
+      assert.equal(runtime.__calls.includes("spring"), false);
+
+      const live = { status: "blocked", address: "term-1", isAgent: true };
+      layoutOpt = { motion: "reduced", blocked_preview: "off" };
+      tailCalls.length = 0;
+      const previewOn = render(task, live, { showBlockedPreview: true });
+      assert.equal(tailCalls.length, 1);
+      assert.ok(previewOn.some((r) => r.texts.includes("cached whisper")));
+
+      layoutOpt = { motion: "reduced", blocked_preview: "on" };
+      tailCalls.length = 0;
+      const previewOff = render(task, live, { showBlockedPreview: false });
+      assert.equal(tailCalls.length, 0);
+      assert.equal(previewOff.some((r) => r.texts.includes("cached whisper")), false);
+    },
+  );
+});
+
+test("renderEditor attach-files swallows picker rejection and blocks double-click re-entry", async () => {
+  const runtimeKey = "__kanbanEditorAttachFilesGuardTest";
+  let pickImpl = () => Promise.resolve([]);
+  const task = { id: "T-1", title: "Ship", description: "", column: "todo", priority: "medium", role: "codex", spaceId: "", dependsOn: [], tags: [], runCount: 0, tabName: "", createdAt: 1, updatedAt: 1 };
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      props: () => ({ lang: "en", overlay: "ov-ed" }),
+      pickFiles: (...args) => pickImpl(...args),
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderEditor } = await importModule("editor");
+      const t = createMockTheme();
+      const attachCalls = [];
+      const spawnPromises = [];
+      const cx = {
+        ...createMockCx(),
+        spawn: (fn) => {
+          const promise = Promise.resolve(fn(cx));
+          spawnPromises.push(promise);
+          return promise;
+        },
+      };
+      const view = {
+        handle: {},
+        allTasks: [task],
+        executors: [{ key: "codex", name: "Codex", installed: true }],
+        editingId: null,
+        titleInput: {},
+        descInput: {},
+        tagsInput: {},
+        titleFocused: false,
+        descFocused: false,
+        tagsFocused: false,
+        tagsList: [],
+        colValue: "todo",
+        prioValue: "medium",
+        roleValue: "codex",
+        spaceIdValue: "",
+        dependsOn: [],
+        hadLinkedTab: false,
+        unlinkRequested: false,
+        saving: false,
+        error: "",
+        disposed: false,
+        pickingFiles: false,
+        attachPathsToEditor: (paths, cxArg) => attachCalls.push([paths, cxArg]),
+      };
+      renderEditor(view, t, cx);
+      const attachClick = runtime.__handlers.get("click:ed-attach-files");
+      assert.equal(typeof attachClick, "function");
+
+      let pickCalls = 0;
+      pickImpl = () => {
+        pickCalls += 1;
+        return Promise.reject(new Error("dialog cancelled"));
+      };
+      attachClick({}, cx);
+      assert.equal(view.pickingFiles, true);
+      assert.equal(spawnPromises.length, 1);
+      await spawnPromises[0];
+      assert.equal(view.pickingFiles, false);
+      assert.equal(pickCalls, 1);
+      assert.equal(attachCalls.length, 0);
+
+      pickCalls = 0;
+      spawnPromises.length = 0;
+      let resolvePick;
+      pickImpl = () => {
+        pickCalls += 1;
+        return new Promise((resolve) => {
+          resolvePick = resolve;
+        });
+      };
+      attachClick({}, cx);
+      attachClick({}, cx);
+      assert.equal(pickCalls, 1);
+      assert.equal(spawnPromises.length, 1);
+      assert.equal(view.pickingFiles, true);
+      resolvePick(["src/a.js"]);
+      await spawnPromises[0];
+      assert.equal(view.pickingFiles, false);
+      assert.equal(attachCalls.length, 1);
+      assert.deepEqual(attachCalls[0][0], ["src/a.js"]);
+
+      view.disposed = true;
+      spawnPromises.length = 0;
+      pickImpl = () => Promise.resolve(["src/b.js"]);
+      attachClick({}, cx);
+      await spawnPromises[0];
+      assert.equal(view.pickingFiles, false);
+      assert.equal(attachCalls.length, 1);
+    },
+  );
+});
+
+test("renderQuickLook guards single-key hotkeys against modifiers and uses cached tail lines", async () => {
+  const runtimeKey = "__kanbanQuickLookModifiersTest";
+  const task = { id: "T-1", title: "Blocked task", description: "Prompt body", column: "todo", priority: "high", role: "codex", spaceId: "s-1", dependsOn: [], tags: [], runCount: 0, tabName: "T-1", createdAt: 1, updatedAt: 1 };
+  const tasks = [task];
+  const space = { id: "s-1", name: "acme", active: true, folder: "/work", tabs: [{ id: "tab-1", name: "T-1", active: true }] };
+  const pane = { pane: "p-1", tab: "tab-1", focused: true, terminal: "term-1", title: "", program: { name: "codex", agent: true, key: "codex" } };
+  const terminal = { address: "term-1", status: "blocked" };
+  let terminalRowsCalls = 0;
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      props: () => ({ lang: "en", overlay: "ov-quick-look", task, taskId: "T-1" }),
+      spaces: () => [space],
+      panes: () => [pane],
+      terminals: () => [terminal],
+      focused: () => ({ pane: "p-1", tab: "tab-1", terminal: "term-1" }),
+      terminalRows: () => {
+        terminalRowsCalls += 1;
+        return { total: 0, rows: [] };
+      },
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderQuickLook } = await importModule("overlays");
+      const t = createMockTheme();
+      const closed = [];
+      const runCalls = [];
+      const editCalls = [];
+      const cachedCalls = [];
+      const results = { closed, runCalls, editCalls, loadCalls: 0, stops: 0 };
+      Object.assign(runtime, {
+        run: (...args) => runCalls.push(args),
+        closeOverlay: (id) => closed.push(id),
+      });
+      const cx = {
+        ...createMockCx(),
+        stop_propagation: () => {
+          results.stops += 1;
+        },
+      };
+      const view = {
+        handle: {},
+        store: { tasks, archived: [] },
+        allTasks: tasks,
+        executors: [],
+        qlTaskId: "T-1",
+        qlHistory: [],
+        syncIfStale: () => {},
+        readCachedTailLines: (liveArg, lines) => {
+          cachedCalls.push([liveArg, lines]);
+          return ["cached-line"];
+        },
+        skipBoardRefocusOnClose: false,
+        openEditor: (...args) => editCalls.push(args),
+        load: () => {
+          results.loadCalls += 1;
+        },
+        runOrFocusTask: () => {},
+        openHandoff: () => {},
+        launchInWorktree: () => {},
+      };
+      renderQuickLook(view, t, cx);
+      const keyHandler = runtime.__handlers.get("key:kanban-quick-look");
+      assert.equal(typeof keyHandler, "function");
+      assert.equal(cachedCalls.length, 1);
+      assert.equal(cachedCalls[0][1], 6);
+      assert.equal(cachedCalls[0][0].address, "term-1");
+      assert.equal(terminalRowsCalls, 0);
+      assert.ok(runtime.__records.some((r) => r.texts.includes("cached-line")));
+
+      const reset = () => {
+        results.closed.length = 0;
+        results.runCalls.length = 0;
+        results.editCalls.length = 0;
+        results.loadCalls = 0;
+        results.stops = 0;
+        view.qlTaskId = "T-1";
+        view.qlHistory = [];
+        view.skipBoardRefocusOnClose = false;
+      };
+      const fire = (key, modifiers = {}, key_char = "") => keyHandler({ key, key_char, modifiers }, cx);
+
+      reset();
+      fire("e", { control: true });
+      fire("r", { control: true });
+      fire("p", { control: true });
+      fire("r", { platform: true });
+      fire("e", { alt: true });
+      fire("space", { control: true }, " ");
+      assert.equal(results.closed.length, 0);
+      assert.equal(results.runCalls.length, 0);
+      assert.equal(results.editCalls.length, 0);
+      assert.equal(results.loadCalls, 0);
+      assert.equal(view.skipBoardRefocusOnClose, false);
+      assert.equal(results.stops, 0);
+
+      reset();
+      fire("e");
+      assert.deepEqual(results.closed, ["ov-quick-look"]);
+      assert.equal(results.editCalls.length, 1);
+      assert.equal(results.editCalls[0][0], task);
+      assert.equal(results.editCalls[0][1], "");
+      assert.equal(results.editCalls[0][2], tasks);
+      assert.equal(view.skipBoardRefocusOnClose, true);
+
+      reset();
+      fire("r");
+      assert.equal(results.loadCalls, 1);
+
+      reset();
+      fire("p");
+      assert.deepEqual(results.runCalls, [["terminal.peek", { terminal: "term-1" }]]);
+
+      reset();
+      fire(" ", {}, " ");
+      assert.deepEqual(results.closed, ["ov-quick-look"]);
+
+      reset();
+      fire("space");
+      assert.deepEqual(results.closed, ["ov-quick-look"]);
+
+      reset();
+      fire("escape", { control: true });
+      assert.deepEqual(results.closed, ["ov-quick-look"]);
+    },
+  );
+});
+
+test("renderTerminalsBar groups panes by tab with lead and rank precedence", async () => {
+  const runtimeKey = "__kanbanTerminalsPanesByTabTest";
+  const space = {
+    id: "s-1",
+    name: "acme",
+    active: true,
+    folder: "/work",
+    tabs: [
+      { id: "tab-blocked", name: "pwsh", named: false, active: false },
+      { id: "tab-working", name: "shell", named: false, active: true },
+    ],
+  };
+  const panesList = [
+    { pane: "p-b1", tab: "tab-blocked", focused: false, terminal: "t-b1", title: "", program: { name: "codex-cli", agent: true, key: "codex" } },
+    { pane: "p-b2", tab: "tab-blocked", focused: false, terminal: "t-b2", title: "", program: { name: "pwsh" } },
+    { pane: "p-w1", tab: "tab-working", focused: false, terminal: "t-w1", title: "", program: { name: "pwsh" } },
+    { pane: "p-w2", tab: "tab-working", focused: true, terminal: "t-w2", title: "", program: { name: "claude-code", agent: true, key: "claude" } },
+  ];
+  const terminalsList = [
+    { address: "t-b1", status: "working" },
+    { address: "t-b2", status: "blocked" },
+    { address: "t-w1", status: "idle" },
+    { address: "t-w2", status: "working" },
+  ];
+  await useRecordingRendererRuntime(
+    runtimeKey,
+    baseRendererRuntime({
+      spaces: () => [space],
+      panes: () => panesList,
+      terminals: () => terminalsList,
+    }),
+    async ({ importModule, runtime }) => {
+      const { renderTerminalsBar } = await importModule("chrome");
+      const { computeSurfacePalette } = await importModule("store");
+      const t = {
+        canvas: "#101114", background: "#121316", chrome: "#15171b", surface: "#1b1d22", raised: "#252830",
+        popover: "#1e2026", border: "#2e323c", input: "#2e323c", hover: "#2a2e38", selected: "#313644",
+        foreground: "#e6e8ed", muted: "#9ca3af", dim: "#6b7280", accent: "#7aa2f7", solid: "#f3f4f6",
+        solid_foreground: "#111317", working: "#e5b567", blocked: "#ef6b73", idle: "#6b7280", ansi2: "#7bc88f",
+      };
+      const m = computeSurfacePalette(t);
+      const view = {
+        dockTabsScroll: { x: 0, viewportW: 600, contentW: 800, kind: "wheel", active: false },
+        isDockCollapsed: () => false,
+        activeInspectorTab: () => null,
+        currentWorkspaceMode: () => "split",
+      };
+      renderTerminalsBar(view, t);
+      const blockedEl = runtime.__records.find((r) => r.id === "kb-dock-tab-tab-blocked");
+      const workingEl = runtime.__records.find((r) => r.id === "kb-dock-tab-tab-working");
+      assert.ok(blockedEl, "blocked tab rendered");
+      assert.ok(workingEl, "working tab rendered");
+      assert.ok(collectRecordTexts(blockedEl).includes("codex-cli"));
+      assert.ok(collectRecordTexts(workingEl).includes("claude-code"));
+      assert.equal(blockedEl.styles.bg, m.dangerTint);
+      assert.equal(blockedEl.styles.border_color, m.dangerRim);
+      assert.notEqual(workingEl.styles.bg, m.dangerTint);
+      assert.ok(workingEl.children.some((child) => child.calls.includes("spin")));
+      const urgentBadge = runtime.__records.find(
+        (r) => !r.id && r.styles.bg === m.dangerTint && collectRecordTexts(r).includes("Terminals"),
+      );
+      assert.ok(urgentBadge, "urgent dock badge reflects blocked rank precedence");
+    },
+  );
+});
