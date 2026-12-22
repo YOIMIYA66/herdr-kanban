@@ -68,7 +68,7 @@
 - **任务 ↔ 终端生命周期清理**：
   - 删除含运行中终端的任务时，二次确认提示 **删除并关终端**，确认后安全关闭对应标签（若为该空间最后一个标签，会先建一个空白标签保住工作空间）。
   - 归档已完成任务（单卡或批量）时，自动关闭归档任务关联的残留终端。
-- **可绑定 Mod 命令（`nextCommand()`）**：即 `mods/kanban/mod.json` 中声明的全部 14 条命令：`kanban.new`、`kanban.ai_plan`、`kanban.search`、`kanban.spaces`、`kanban.toggle_changes`、`kanban.toggle_files`、`kanban.shortcuts`、`kanban.toggle_dock`、`kanban.toggle_density`、`kanban.select_mode`、`kanban.archive`、`kanban.undo`、`kanban.redo`、`kanban.lang`。
+- **可绑定 Mod 命令（`nextCommand()`）**：即 `mods/kanban/mod.json` 中声明的全部 15 条命令：`kanban.new`、`kanban.ai_plan`、`kanban.search`、`kanban.spaces`、`kanban.toggle_changes`、`kanban.toggle_files`、`kanban.shortcuts`、`kanban.toggle_dock`、`kanban.toggle_density`、`kanban.select_mode`、`kanban.archive`、`kanban.undo`、`kanban.redo`、`kanban.lang`、`kanban.export_markdown`。
 
 ## 组成与技术依赖
 
@@ -84,9 +84,10 @@
   - `chrome.js`：顶栏、弹出选择器与停靠栏视图（`renderHeader`、`renderSpacePicker`、`renderNewMenu`、`renderTerminalsBar`、`renderPaneHeader`）。
   - `editor.js`：任务编辑与 AI 规划器弹窗（`renderEditor`、`renderAiPlanner`）。
   - `overlays.js`：右键菜单、归档浏览、评审交接、快速查看与快捷键面板（`renderCardMenu`、`renderArchive`、`renderHandoff`、`renderQuickLook`、`renderShortcuts`）。
-  - `store.js`：零运行时依赖纯业务逻辑（数据归一化 `normalizeStore`、标签解析与统计 `normalizeTags` / `parseTagsInput` / `parseQuickAddInput` / `collectTagCounts`、新建默认筛选继承 `resolveEditorCreateDefaults`、多词组合搜索 `tokenizeSearchQuery` / `matchesTaskSearch`、外部依赖自动破环 `sanitizeDependencies`、DAG 防环与候选排序 `wouldCycle` / `unmetDepsOf` / `orderEligibleDependencies` / `canMoveTask`、跨列/同列移序 `moveOrReorderTask`、单列优先级稳定排序 `isColumnSortedByPriority` / `sortColumnByPriority`、批量多选与原子操作 `computeRangeSelection` / `computeColumnSelectionState` / `batchMoveTasks` / `resolveBatchSelectionAfterMove` / `batchStepTasks` / `batchSetPriority` / `batchAddTag` / `batchRemoveTag` / `batchArchiveTasks` / `archiveSingleTask` / `batchDeleteTasks`、二维选择与翻卡 `moveBoardSelection` / `orderTasksByBoardColumns` / `stepQuickLookTask`、筛选 `filterTasks` / `shouldShowFilterStrip` / `isTaskVisibleUnderFilters`、归档、撤销/重做栈 `pushUndoEntry` / `popUndoEntry` / `cloneStoreSnapshot` / `hasStoreContentChanged`、拖拽死区、复制任务、耗时格式化、内容指纹/差异统计、AI 规划提示词、评审交接、Worktree 分支名、归档检索/标签切换/恢复/删除 `filterArchivedTasks` / `toggleArchiveTagQuery` / `restoreArchivedTask` / `removeArchivedTask`、示例任务 `buildStarterTasks` / `shouldShowWelcomeCard` / `clearStarterTasks`、拖入文件路径、终端尾部行提取、停靠栏启动菜单与平滑滚动（`buildNewMenuChoices` / `formatHerdrShortcut` / `isNewMenuScrollable` / `computeNewMenuLayout` / `computeSmoothScrollMetrics` / `applySmoothWheelDelta` / `computeRowRevealScrollY`）、空间任务计数 `countOpenTasksBySpace`、空间切换器与响应式布局 `computeSpacePickerLayout` / `computeHeaderLayout` / `computeBatchBarLayout`、分段滑块几何、完成度、窗格头墨色、空间标记、窗口标题、看板活动汇总）。
+  - `store.js`：零运行时依赖纯业务逻辑（数据归一化 `normalizeStore`、子步骤清单 `normalizeSubtasks` / `summarizeSubtasks` / `toggleTaskSubtask` / `buildTaskLaunchPrompt`、Markdown 导出 `formatTaskMarkdown` / `formatBoardMarkdown`、本地任务模板 `normalizeTemplate` / `getBuiltinTemplates` / `saveTaskTemplate` / `deleteTaskTemplate` / `applyTemplateToDraft`、标签解析与统计、新建默认筛选继承、多词组合搜索、DAG 防环与候选排序、跨列/同列移序 `planWithinColumnReorder` / `moveOrReorderTask`、单列优先级排序、批量多选与原子操作、二维选择与翻卡、筛选、归档、撤销/重做栈、AI 规划提示词、评审交接、Worktree 分支名、示例任务、终端关闭规划与右键菜单项，以及来自 `./layout-math.js` 的兼容重导出）。
+  - `layout-math.js`：零导入纯叶子模块，负责字素与按键格式化（`sliceGraphemes`、`truncateGraphemes`、`formatSpaceMark`、`formatHerdrShortcut`、`normalizeNavKey`）、顶栏/批量栏/弹出菜单几何计算、弹簧滚动物理（`computeSmoothScrollMetrics`、`applySmoothWheelDelta`、`applyHorizontalWheelDelta`、`computeRowRevealScrollY`）以及色彩/缎面材质数学（`computeProgramInkColors`、`withAlpha`、`mixColors`、`computeSurfacePalette`）。
   - `i18n.js`：英文（`en`）与简体中文（`zh`）双语词典（`DICT`、`tr`、`trCount`、`normalizeLang`）。
-  - `mod.json`：`{ "place": "none", "focusable": true }` 与 14 条命令的 `palette`；配套资源包括 `preview.svg`（`Settings › Look` 缩略图）以及采用 `currentColor` 的纯单色图标 `arrow-down-wide-narrow.svg`、`sparkle.svg`、`chevron-up.svg`。
+  - `mod.json`：`{ "place": "none", "focusable": true }` 与 15 条命令的 `palette`；配套资源包括 `preview.svg`（`Settings › Look` 缩略图）以及采用 `currentColor` 的纯单色图标 `arrow-down-wide-narrow.svg`、`sparkle.svg`、`chevron-up.svg`。
 - **依赖导入**：
   - `gpui-kit`：`View`、`div`、`svg`、`image`。
   - `gpui-base`：`h_flex`、`v_flex`、`InputState`、`Input`、`TextareaState`、`Textarea`、`ScrollHandle`、`Scrollbar`、`TextView`。
@@ -104,7 +105,7 @@
 ## 验收标准
 
 - `herdr-app check mods/kanban` 返回退出码 `0`，无报错或警告。
-- `node scripts/verify.mjs --with-herdr` 返回退出码 `0`，全部 172 项单元测试（分布于 `tests/*.test.mjs`）与 `herdr-app check` 通过。
+- `node scripts/verify.mjs --with-herdr` 返回退出码 `0`，全部 205 项单元测试（分布于 `tests/*.test.mjs`）与 `herdr-app check` 通过。
 - 新建任务落入 **待办**；跨列与同列拖拽在重启 Herdr 后仍从 `kanban-tasks.json` 正确恢复；`Ctrl/⌘ + Z` 可还原移动且不影响运行中的终端。
 - 启动任务后在一体融合面板中打开对应终端并实时同步状态；删除任务或归档已完成时自动安全关闭关联终端且不误关宿主空间。
 - `Space` 打开快速查看，`?` 打开快捷键面板，空间切换器正好在触发按钮正下方展开。

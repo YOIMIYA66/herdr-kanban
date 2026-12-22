@@ -230,7 +230,7 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 
 ## 命令面板
 
-本 Mod 共注册 14 条命令，全部显示在 Herdr 命令面板的 **Kanban** 分组下，定义见 [`mods/kanban/mod.json`](mods/kanban/mod.json)：
+本 Mod 共注册 15 条命令，全部显示在 Herdr 命令面板的 **Kanban** 分组下，定义见 [`mods/kanban/mod.json`](mods/kanban/mod.json)：
 
 | Mod 命令 | 面板标题 | 说明 |
 |---|---|---|
@@ -248,6 +248,7 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 | `kanban.undo` | Kanban: Undo Last Change | 撤销上一次看板改动（最多 10 步） |
 | `kanban.redo` | Kanban: Redo Last Change | 重做上一次撤销的看板改动（最多 10 步） |
 | `kanban.lang` | Kanban: Switch Language (EN/中文) | 切换 简体中文 / English |
+| `kanban.export_markdown` | Kanban: Export Board as Markdown | 将当前看板视图复制为 Markdown |
 
 ### 可选快捷键配置
 
@@ -279,6 +280,7 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 |---|---|
 | `↑ ↓ ← →` / `h j k l` | 选择卡片（二维移动） |
 | `Shift + ← / →` | 跨阶段移动卡片（支持多选） |
+| `Alt + ↑ / ↓` | 在列内上下调整卡片顺序（也支持 `Alt + j / k`） |
 | `Shift + ↑ / ↓` | 上下连选多张卡片（也支持 `Shift + j / k`） |
 | `x` | 勾选/取消多选当前卡片 |
 | `Ctrl/⌘ + A` | 全选当前可见卡片 |
@@ -295,6 +297,7 @@ herdr-app check ~/.config/herdr-app/mods/kanban
 | `c` | 标准 / 紧凑密度 |
 | `Ctrl/⌘ + Z` | 撤销上次改动（最多 10 步） |
 | `Ctrl/⌘ + Shift + Z` | 重做上次改动（也支持 `Ctrl + Y`） |
+| `Ctrl/⌘ + Shift + C` | 导出当前视图为 Markdown |
 | `Ctrl/⌘ + Enter` | 保存 / 启动当前弹窗 |
 | `?` | 打开快捷键面板 |
 | `Esc` | 清除选择 / 关闭 |
@@ -340,15 +343,16 @@ herdr-kanban/
 │   ├── chrome.js                # 顶栏、空间切换下拉、可滚动停靠栏启动菜单、融合终端停靠栏与窗格头视图
 │   ├── editor.js                # 任务编辑弹窗与 AI 规划与整理弹窗视图
 │   ├── overlays.js              # 卡片右键菜单、归档浏览、评审交接、快速查看与快捷键面板
-│   ├── store.js                 # 纯业务逻辑（数据规范化、标签、多词搜索、优先级排序、批量操作、快速添加解析、DAG、撤销栈与 AI 提示词）
+│   ├── store.js                 # 纯业务逻辑（数据规范化、子步骤清单、任务模板、Markdown 导出、标签、多词搜索、批量操作、DAG、撤销栈与 AI 提示词）
+│   ├── layout-math.js           # 零导入纯几何、弹簧滚动物理、色彩/缎面材质数学与字素工具
 │   ├── i18n.js                  # 中英双语词典
-│   ├── mod.json                 # Mod 配置清单（14 条命令面板命令）
+│   ├── mod.json                 # Mod 配置清单（15 条命令面板命令）
 │   ├── arrow-down-wide-narrow.svg # 纯单色排序图标（列头按优先级排序）
 │   ├── sparkle.svg              # 纯单色四角星芒图标（AI 规划与整理入口）
 │   ├── chevron-up.svg           # 纯单色上箭头图标（空间切换器展开态）
 │   └── preview.svg              # Settings -> Look 预览缩略图
 ├── scripts/                     # 安全安装/卸载脚本与统一 verify.mjs 门禁
-├── tests/                       # 172 项零依赖 Node.js 单元测试（store、batch-tags、renderers、controller、helpers）
+├── tests/                       # 205 项零依赖 Node.js 单元测试（store、batch-tags、renderers、controller、helpers）
 └── .github/                     # CI 工作流、Issue 表单与 PR 模板
 ```
 

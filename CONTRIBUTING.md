@@ -50,14 +50,14 @@ These rules are what make the board trustworthy. Every change must keep them tru
 | **Side-effect-free checks** | Guard file reads/writes, `knownAgents()`, and `nextCommand()` loops with `if (checking()) return;` so `herdr-app check` stays clean. |
 | **Safe undo** | The undo stack is in memory only. Only tiny `{ rev, kind, id, count }` metadata may pass through `shared()`; never persist store snapshots. Undo must not close a running terminal. |
 
-Pure logic belongs in `mods/kanban/store.js`, which has no runtime imports and is unit-testable. Keep `View` lifecycle, persistence/sync, and role dispatch in `mods/kanban/main.js`, action/batch controllers in `mods/kanban/actions.js` and `mods/kanban/batch.js`, shared GPUI primitives in `mods/kanban/ui.js`, and role renderers split cleanly across `mods/kanban/board.js`, `mods/kanban/board-bars.js`, `mods/kanban/card.js`, `mods/kanban/chrome.js`, `mods/kanban/editor.js`, and `mods/kanban/overlays.js`.
+Pure domain logic belongs in `mods/kanban/store.js`, and pure geometry/spring/color/grapheme math belongs in zero-import `mods/kanban/layout-math.js`; neither has runtime imports and both are directly unit-testable. Keep `View` lifecycle, persistence/sync, and role dispatch in `mods/kanban/main.js`, action/batch controllers in `mods/kanban/actions.js` and `mods/kanban/batch.js`, shared GPUI primitives in `mods/kanban/ui.js`, and role renderers split cleanly across `mods/kanban/board.js`, `mods/kanban/board-bars.js`, `mods/kanban/card.js`, `mods/kanban/chrome.js`, `mods/kanban/editor.js`, and `mods/kanban/overlays.js`.
 
 ## Verification Before Opening a PR
 
 Run all of the following locally and make sure they pass:
 
 ```sh
-# Run the full zero-dependency gate (mirrors CI: 172 tests across tests/*.test.mjs, JSON, security, #hex, SVG, installer parity & shell LF, doc links)
+# Run the full zero-dependency gate (mirrors CI: 205 tests across tests/*.test.mjs, JSON, security, #hex, SVG, installer parity & shell LF, doc links)
 node scripts/verify.mjs
 
 # Same gate plus native Herdr static/runtime mod check
